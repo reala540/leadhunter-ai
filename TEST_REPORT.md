@@ -6,7 +6,7 @@
 | --- | --- |
 | `npm run lint` | Passed |
 | `npm run typecheck` | Passed |
-| `npm test` | 23 passed, 0 failed |
+| `npm test` | 24 passed, 0 failed |
 | `npm run build` | Passed (17 routes) |
 | `npm run test:e2e` | 1 passed, 0 failed |
 

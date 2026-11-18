@@ -11,7 +11,7 @@ import { accessToken, sendEmail, threadState } from "../lib/gmail";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
 import { complianceFooter, generateDraft } from "../lib/outreach";
 import { braveSearch, searchConfigured } from "../lib/search";
-import { notify } from "../lib/telegram";
+import { notify, sendTelegram } from "../lib/telegram";
 import { verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
@@ -393,8 +393,8 @@ export async function disconnectGmail() {
 
 export async function testTelegram() {
   await requireAdmin(true);
-  const ok = await notify("👋 LeadHunter AI test notification.");
-  return go("/settings", ok ? "Telegram test message sent." : "Telegram is not configured or the message failed.", ok ? "notice" : "error");
+  const result = await sendTelegram("👋 LeadHunter AI test notification.");
+  return go("/settings", result.ok ? "Telegram test message sent. Check your Telegram." : result.reason, result.ok ? "notice" : "error");
 }
 
 export async function addSuppression(form: FormData) {

@@ -79,3 +79,19 @@ test("AI drafts try free providers in order and fall back to the template", asyn
   delete process.env.GEMINI_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
 });
+
+test("Telegram reports a clear reason when a message fails", async () => {
+  const { sendTelegram } = await import("../lib/telegram");
+  process.env.TELEGRAM_BOT_TOKEN = " 123456789:AAAbbbCCCdddEEEfffGGGhhh_iii \n";
+  process.env.TELEGRAM_CHAT_ID = "987654321\n";
+  let sent = "";
+  assert.deepEqual(await sendTelegram("hi", async (url) => { sent = String(url); return Response.json({ ok: true }); }), { ok: true });
+  assert.match(sent, /bot123456789:AAAbbbCCCdddEEEfffGGGhhh_iii\/sendMessage$/);
+  const notFound = await sendTelegram("hi", async () => Response.json({ ok: false, description: "Bad Request: chat not found" }, { status: 400 }));
+  assert.ok(!notFound.ok && /chat not found.*press Start/.test(notFound.reason));
+  process.env.TELEGRAM_CHAT_ID = "@me";
+  const badChat = await sendTelegram("hi", async () => { throw new Error("must not call"); });
+  assert.ok(!badChat.ok && /only digits/.test(badChat.reason));
+  delete process.env.TELEGRAM_BOT_TOKEN;
+  delete process.env.TELEGRAM_CHAT_ID;
+});
