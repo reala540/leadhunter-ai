@@ -24,6 +24,14 @@
 | Import → qualify → draft → approve; unapproved and suppressed sends refused | Verified in a rolled-back transaction; the message never left `approved` |
 | Security advisor | Remaining findings are intentional: SECURITY DEFINER RPCs check the admin profile; `unsubscribe` is public by design and token-gated |
 
+## Production (Cloudflare Workers, https://leadhunter-ai.atonymutembei.workers.dev)
+
+| Check | Result |
+| --- | --- |
+| Build and deploy from `main` with OpenNext | Passed (build dc9071f9) |
+| Administrator sign-in on the deployed app | Passed (last sign-in 2026-11-18 12:30 UTC) |
+| OpenStreetMap search, Gmail connect, Telegram | Failed on the first deploy: Workers rejects `redirect: "error"`. Fixed in aa0f42d; awaiting redeploy |
+
 ## Not yet verified
 
 - Hosted sign-in in a browser (requires the administrator password and a deployed URL).
