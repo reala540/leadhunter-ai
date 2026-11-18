@@ -7,6 +7,7 @@ contacted, redirects are re-checked, robots.txt is honoured, and time and size a
 
 Result statuses:
   owned          a page that belongs to the business was found
+  exists         a website listed for the business responds but blocks automated checks
   broken         a listed website exists but is unreachable or parked, and no other site was found
   ambiguous      a page looks related but ownership is not confirmed
   no_site_found  nothing was found
@@ -36,6 +37,8 @@ GENERIC = {"cafe", "restaurant", "shop"}
 STREET_WORDS = {"street", "st", "road", "rd", "avenue", "ave", "lane", "ln", "drive", "dr", "boulevard", "blvd", "north", "south", "east", "west"}
 PARKED = re.compile(r"(domain (name )?(is|may be) for sale|buy this domain|this domain is parked|parked (free|domain)|domain parking|hugedomains|"
                     r"sedoparking|sedo\.com|afternic|dan\.com/buy|is available for purchase|related searches|this web page is parked)", re.I)
+# Responses that mean "a server is there but refuses or limits automated visitors".
+BLOCKING_STATUSES = {401, 403, 405, 406, 409, 423, 429, 451, 503, 520, 521, 522, 523, 524, 525, 526}
 TLDS = {"US": ["com", "net", "us"], "GB": ["co.uk", "com", "uk"], "CA": ["ca", "com"], "AU": ["com.au", "au", "com"]}
 
 
@@ -65,14 +68,28 @@ def slug_tokens(name: str) -> list[str]:
     return [token for token in re.split(r"[^a-z0-9]+", text) if token and token not in STOPWORDS]
 
 
+# Words too generic to identify a business on their own (used when shortening names to guess domains).
+GENERIC_WORDS = {"cafe", "restaurant", "shop", "nails", "nail", "salon", "spa", "beauty", "hair", "studio", "bar", "grill", "city",
+                 "lounge", "center", "centre", "store", "supply", "market", "services", "service", "group", "company", "medspa",
+                 "barber", "barbers", "auto", "repair", "dental", "clinic", "texas", "austin", "houston", "dallas", "academy"}
+
+
 def domain_candidates(name: str, country: str) -> list[str]:
     tokens = slug_tokens(name)
     distinctive = [t for t in tokens if t not in GENERIC] if len(tokens) > 1 else tokens
-    slugs = []
-    for slug in ("".join(tokens), "".join(distinctive), "-".join(tokens)):
+    slugs: list[str] = []
+    options = ["".join(tokens), "".join(distinctive), "-".join(tokens)]
+    if len(tokens) > 2:
+        options.append("".join(tokens[:2]))  # "Brow Wow! A Threading Salon" -> browwow
+    first = next((t for t in tokens if t not in GENERIC_WORDS), "")
+    if len(first) >= 6:
+        options.append(first)  # "Kalologie Medspa" -> kalologie
+    for slug in options:
         if 4 <= len(slug) <= 50 and slug not in slugs:
             slugs.append(slug)
-    return [f"{slug}.{tld}" for slug in slugs for tld in TLDS.get(country, ["com"])][:6]
+    tlds = TLDS.get(country, ["com"])
+    # Most likely first: every slug on the main TLD, then the other TLDs.
+    return ([f"{slug}.{tlds[0]}" for slug in slugs] + [f"{slug}.{tld}" for slug in slugs for tld in tlds[1:]])[:9]
 
 
 def safe_url(value: str) -> str | None:
@@ -177,7 +194,10 @@ def assess(business: dict, page: Page) -> tuple[str, int, list[str]]:
     if signals["city"]:
         score += 1
         reasons.append(f"The page mentions {business['city']}.")
-    hard = signals["phone"] or signals["address"]
+    # A matching phone or address alone can come from a shopping-centre or directory page that lists
+    # neighbouring businesses, so ownership also needs the business's name in the title, text or domain.
+    named = signals["name_in_title"] or signals["name_in_text"] or signals["domain_matches_name"]
+    hard = (signals["phone"] or signals["address"]) and named
     verdict = "owned" if (hard and score >= 4) or (signals["name_in_title"] and signals["city"] and signals["domain_matches_name"]) else \
         "ambiguous" if score >= 2 else "unrelated"
     return verdict, score, reasons or ["No matching name, telephone, address or city was found."]
@@ -213,8 +233,8 @@ class Checker:
 
     async def __aenter__(self):
         connector = aiohttp.TCPConnector(resolver=PublicResolver(self.allow_private), limit=200, limit_per_host=2, ttl_dns_cache=300)
-        self.session = aiohttp.ClientSession(connector=connector, headers={"User-Agent": USER_AGENT,
-                                             "Accept": "text/html,application/xhtml+xml,text/plain;q=0.8"})
+        self.session = aiohttp.ClientSession(connector=connector, max_line_size=32_768, max_field_size=32_768,
+                                             headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,text/plain;q=0.8"})
         return self
 
     async def __aexit__(self, *exc):
@@ -301,9 +321,22 @@ class Checker:
             tried.add(host)
             try:
                 page = await self.fetch(url, country)
+                if page.status in (404, 410) and urlparse(page.url).path not in ("", "/"):
+                    root = urlparse(page.url)._replace(path="/", query="").geturl()
+                    page = await self.fetch(root, country)  # the deep link is gone; is the website itself alive?
+            except PermissionError as error:
+                if method == "listed" and "robots" in str(error):
+                    notes.append({"url": url, "method": method, "verdict": "exists", "reason": "The listed website exists but its robots.txt asks bots not to read it."})
+                    return "exists"
+                notes.append({"url": url, "method": method, "verdict": "unreachable", "reason": str(error)[:120]})
+                return "unreachable"
             except Exception as error:  # noqa: BLE001
                 notes.append({"url": url, "method": method, "verdict": "unreachable", "reason": str(error)[:120]})
                 return "unreachable"
+            if page.status in BLOCKING_STATUSES and method == "listed":
+                notes.append({"url": page.final_url, "method": method, "verdict": "exists",
+                              "reason": f"The listed website responds (HTTP {page.status}) but blocks automated checks, so it exists."})
+                return "exists"
             if page.status >= 400:
                 notes.append({"url": page.final_url, "method": method, "verdict": "unreachable", "reason": f"HTTP {page.status}"})
                 return "unreachable"
@@ -316,8 +349,11 @@ class Checker:
             return verdict
 
         for url in listed_ok:
-            if await inspect(url, "listed") == "owned":
+            outcome = await inspect(url, "listed")
+            if outcome == "owned":
                 return result("owned", notes)
+        if any(note["verdict"] == "exists" for note in notes):
+            return result("exists", notes)
         for domain in domain_candidates(business["name"], country):
             if await self.resolves(domain) and await inspect("https://" + domain + "/", "domain_guess") == "owned":
                 return result("owned", notes)
@@ -336,14 +372,15 @@ def assess_name_only(business: dict, page: Page) -> bool:
 
 
 def result(status: str, notes: list[dict]) -> dict:
-    owned = next((note for note in notes if note["verdict"] == "owned"), None)
+    owned = next((note for note in notes if note["verdict"] in ("owned", "exists")), None)
     focus = owned or next((note for note in notes if note["verdict"] == "ambiguous"), None) or (notes[0] if notes else None)
     summary = {
         "owned": "Found the business's own website.",
+        "exists": "The listed website exists but blocks automated checks.",
         "ambiguous": "Found a possibly related website; ownership is not confirmed.",
         "broken": "The listed website is unreachable or parked, and no other website was found.",
         "no_site_found": f"No website found after checking {len(notes)} candidate address{'es' if len(notes) != 1 else ''}." if notes
                          else "No listed website and no likely domain resolved.",
     }[status]
-    return {"status": status, "url": focus["url"] if focus and status in ("owned", "ambiguous", "broken") else None,
+    return {"status": status, "url": focus["url"] if focus and status in ("owned", "exists", "ambiguous", "broken") else None,
             "reason": (summary + " " + (focus.get("reason", "") if focus else "")).strip()[:1000], "signals": {"checks": notes[:8]}}

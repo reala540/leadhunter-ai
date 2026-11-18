@@ -45,7 +45,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install Python packages
-        run: pip install "pyarrow>=15" "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13"
+        run: pip install "pyarrow>=15" "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13" "brotli>=1.1"
       - name: Match Overture Maps Places
         run: python scripts/enrich_places.py --region "$REGION" overture ${{ inputs.force_overture && '--force' || '' }}
       - name: Check websites

@@ -71,6 +71,9 @@ class WebcheckUnitTest(unittest.TestCase):
         parked = wc.extract("https://bigcvanity.net/", 200, "<title>bigcvanity.net is for sale</title><p>Buy this domain</p>", "US")
         self.assertEqual(wc.assess(business, parked)[0], "parked")
         self.assertIn("bigcvanity.com", wc.domain_candidates("Big C Vanity", "US"))
+        self.assertIn("kalologie.com", wc.domain_candidates("Kalologie Medspa", "US"))
+        self.assertIn("browwow.com", wc.domain_candidates("Brow Wow! A Threading Salon", "US"))
+        self.assertNotIn("nails.com", wc.domain_candidates("Nails Euphoria", "US"), "generic first words are not guessed alone")
         self.assertTrue(all("ltd" not in d for d in wc.domain_candidates("Rosie's Bakery Ltd", "GB")))
 
 
@@ -91,9 +94,17 @@ class CheckerTest(unittest.IsolatedAsyncioTestCase):
         async def redirect_out(_):
             raise web.HTTPFound("http://127.0.0.1:1/admin")
 
+        async def forbidden(_):
+            return web.Response(status=403, text="Access denied")
+
+        async def neighbour(_):
+            return web.Response(text="<title>Avery Ranch Wine & Spirits</title><p>Our neighbours: nails 512 555 0100, Austin</p>"
+                                     "<p>2105 Justin Lane</p>", content_type="text/html")
+
         app = web.Application()
         app.add_routes([web.get("/owned", owned), web.get("/parked", parked), web.get("/robots.txt", robots),
-                        web.get("/private", private), web.get("/redirect", redirect_out)])
+                        web.get("/private", private), web.get("/redirect", redirect_out),
+                        web.get("/forbidden", forbidden), web.get("/neighbour", neighbour), web.get("/", owned)])
         self.runner = web.AppRunner(app)
         await self.runner.setup()
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
@@ -119,9 +130,16 @@ class CheckerTest(unittest.IsolatedAsyncioTestCase):
                 broken = await checker.check({**business, "website": self.url("/parked")})
                 self.assertEqual(broken["status"], "broken")
                 blocked = await checker.check({**business, "website": self.url("/private")})
-                self.assertEqual(blocked["status"], "broken", "robots.txt disallows /private, so the page is not read")
+                self.assertEqual(blocked["status"], "exists", "robots.txt disallows /private: the page is not read, but the site exists")
+                self.assertNotIn("Big C Vanity | Austin", str(blocked["signals"]), "the disallowed page was not fetched")
                 nothing = await checker.check(business)
                 self.assertEqual(nothing["status"], "no_site_found")
+                blocked_bot = await checker.check({**business, "overture_websites": [self.url("/forbidden")]})
+                self.assertEqual(blocked_bot["status"], "exists", "a listed site that answers 403 still exists")
+                deep = await checker.check({**business, "website": self.url("/old/location/page")})
+                self.assertEqual(deep["status"], "owned", "a dead deep link falls back to the home page")
+                wrong = await checker.check({**business, "overture_websites": [self.url("/neighbour")]})
+                self.assertNotEqual(wrong["status"], "owned", "a neighbour's page listing our phone and address is not our site")
             async with wc.Checker(allow_private=False) as strict:
                 strict.resolves = lambda host: asyncio.sleep(0, result=False)
                 refused = await strict.check({**business, "website": self.url("/owned")})

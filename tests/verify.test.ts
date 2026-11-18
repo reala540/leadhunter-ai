@@ -46,6 +46,8 @@ test("distinguishes parked, unrelated and ambiguous pages", () => {
   assert.equal(assessOwnership(lead, extractPage(page("<title>Acme Plumbing</title><p>Plumbers in Leeds</p>", "https://acme.example/"), "GB")).verdict, "unrelated");
   assert.equal(assessOwnership(lead, extractPage(page("<title>Rosie's Bakery</title><p>Cakes in Manchester</p>", "https://cakes.example/"), "GB")).verdict, "ambiguous");
   assert.equal(extractPage(page("<p>We do not accept unsolicited marketing emails.</p>"), "GB").noMarketing, true);
+  const neighbour = extractPage(page("<title>Avery Ranch Wine</title><p>Tenants: 0117 900 0000, 12 Park Street, Bristol</p>", "https://wine.example/"), "GB");
+  assert.notEqual(assessOwnership(lead, neighbour).verdict, "owned", "a matching phone and address without the business name is not ownership");
 });
 
 test("suggests country-specific domains from the business name", () => {

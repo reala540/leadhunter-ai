@@ -133,7 +133,10 @@ export function assessOwnership(lead: LeadFacts, page: PageEvidence): Assessment
   else if (signals.nameInText) { score += 1; reasons.push("The business name appears in the page text."); }
   if (signals.domainMatchesName) { score += 1; reasons.push("The domain contains the business name."); }
   if (signals.city) { score += 1; reasons.push("The page mentions " + lead.city + "."); }
-  const hard = signals.phone || signals.address || signals.email;
+  // A matching phone or address alone can come from a shopping-centre or directory page listing
+  // neighbouring businesses, so ownership also needs the business's name in the title, text or domain.
+  const named = signals.nameInTitle || signals.nameInText || signals.domainMatchesName;
+  const hard = (signals.phone || signals.address || signals.email) && named;
   const verdict = hard && score >= 4 ? "owned" :
     signals.nameInTitle && signals.city && signals.domainMatchesName ? "owned" :
     score >= 2 ? "ambiguous" : "unrelated";
