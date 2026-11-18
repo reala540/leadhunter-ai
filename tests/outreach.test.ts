@@ -45,7 +45,6 @@ test("builds safe MIME with unsubscribe headers and no header injection", () => 
 });
 
 test("drafts are grounded in verified facts and fall back to templates without AI", async () => {
-  delete process.env.ANTHROPIC_API_KEY;
   const facts = { name: "Rosie's Bakery", city: "Bristol", category: "bakery", verdict: "third_party_only", website: null,
     listedWebsite: "https://www.facebook.com/rosies", checkedAt: "2026-11-18T00:00:00Z", senderName: "Sam", senderBusiness: "Sam Sites", offer: "" };
   const draft = await generateDraft(facts);
@@ -53,4 +52,30 @@ test("drafts are grounded in verified facts and fall back to templates without A
   assert.match(draft.body, /facebook\.com/);
   assert.match(templateDraft({ ...facts, verdict: "no_website_found" }).body, /couldn't find a website/);
   assert.match(complianceFooter({ senderName: "Sam", businessName: "Sam Sites", postalAddress: "1 Main St" }, "https://u"), /1 Main St[\s\S]*https:\/\/u/);
+});
+
+test("AI drafts try free providers in order and fall back to the template", async () => {
+  const facts = { name: "Rosie's Bakery", city: "Bristol", category: "bakery", verdict: "no_website_found", website: null,
+    listedWebsite: null, checkedAt: null, senderName: "Sam", senderBusiness: "Sam Sites", offer: "" };
+  const good = JSON.stringify({ subject: "A website for Rosie's Bakery", body: "Hi Rosie's Bakery team, I couldn't find a website for your bakery in Bristol. Would you like to see a few examples?" });
+  process.env.GEMINI_API_KEY = "test-gemini";
+  process.env.OPENROUTER_API_KEY = "test-openrouter";
+  const calls: string[] = [];
+  const geminiFails: typeof fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("googleapis")) return new Response("quota", { status: 429 });
+    return Response.json({ choices: [{ message: { content: "Here you go:\n" + good } }] });
+  };
+  const draft = await generateDraft(facts, geminiFails);
+  assert.equal(draft.generatedBy, "ai");
+  assert.match(draft.subject, /Rosie/);
+  assert.ok(calls[0].includes("generativelanguage.googleapis.com") && calls[1].includes("openrouter.ai"));
+
+  const geminiWorks: typeof fetch = async () => Response.json({ candidates: [{ content: { parts: [{ text: good }] } }] });
+  assert.equal((await generateDraft(facts, geminiWorks)).generatedBy, "ai");
+
+  const allFail: typeof fetch = async () => new Response("down", { status: 503 });
+  assert.equal((await generateDraft(facts, allFail)).generatedBy, "template");
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
 });

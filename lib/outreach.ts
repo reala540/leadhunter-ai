@@ -1,4 +1,3 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 
 export interface DraftFacts {
@@ -28,39 +27,79 @@ export function templateDraft(facts: DraftFacts) {
 
 const draftSchema = z.object({ subject: z.string().min(3).max(120), body: z.string().min(40).max(2000) });
 
-// Optional AI drafting. The model only sees verified facts and must not invent claims;
-// any error, refusal or invalid output falls back to the template.
-export async function generateDraft(facts: DraftFacts): Promise<{ subject: string; body: string; generatedBy: "template" | "ai" }> {
-  const fallback = { ...templateDraft(facts), generatedBy: "template" as const };
-  if (!process.env.ANTHROPIC_API_KEY) return fallback;
+const systemPrompt = "You write short, honest, one-to-one cold emails offering website design to small local businesses. " +
+  "Use only the facts provided. Never invent reviews, statistics, prices, deadlines, mutual connections or claims about the business. " +
+  "Plain text, under 120 words, friendly and specific, one clear question at the end, no links, no emojis. " +
+  "Do not add an unsubscribe line or postal address; those are appended automatically. Sign off with the sender name and business. " +
+  'Reply with only a JSON object: {"subject": "...", "body": "..."}';
+
+function parseDraft(text: string) {
+  const match = /\{[\s\S]*\}/.exec(text);
+  if (!match) return null;
   try {
-    const client = new Anthropic({ timeout: 30_000, maxRetries: 1 });
-    const response = await client.beta.messages.create({
-      model: "claude-opus-5-5",
-      max_tokens: 2000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      output_config: {
-        effort: "low",
-        format: { type: "json_schema", schema: {
-          type: "object", additionalProperties: false, required: ["subject", "body"],
-          properties: { subject: { type: "string" }, body: { type: "string" } },
-        } },
-      },
-      system: "You write short, honest, one-to-one cold emails offering website design to small local businesses. " +
-        "Use only the facts provided. Never invent reviews, statistics, prices, deadlines, mutual connections or claims about the business. " +
-        "Plain text, under 120 words, friendly and specific, one clear question at the end, no links, no emojis. " +
-        "Do not add an unsubscribe line or postal address; those are appended automatically. Sign off with the sender name and business.",
-      messages: [{ role: "user", content: "Facts (JSON):\n" + JSON.stringify(facts) }],
-    });
-    if (response.stop_reason === "refusal") return fallback;
-    const text = response.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
-    const parsed = draftSchema.safeParse(JSON.parse(text));
-    return parsed.success ? { ...parsed.data, generatedBy: "ai" } : fallback;
-  } catch (error) {
-    console.error(JSON.stringify({ event: "ai_draft_failed", type: error instanceof Error ? error.constructor.name : "unknown" }));
-    return fallback;
+    const parsed = draftSchema.safeParse(JSON.parse(match[0]));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
   }
+}
+
+type Provider = { name: string; configured: () => boolean; run: (prompt: string, request: typeof fetch) => Promise<string> };
+
+// Free providers only: Google Gemini (AI Studio free tier), then OpenRouter's free model router.
+// Any failure moves on to the next provider, and finally to the built-in template.
+export const aiProviders: Provider[] = [
+  {
+    name: "Gemini",
+    configured: () => Boolean(process.env.GEMINI_API_KEY),
+    run: async (prompt, request) => {
+      const model = process.env.GEMINI_MODEL || "gemini-flash-lite-latest";
+      const response = await request(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY! },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: "application/json", maxOutputTokens: 2048 },
+        }),
+        signal: AbortSignal.timeout(30_000), redirect: "error", cache: "no-store",
+      });
+      if (!response.ok) throw new Error("Gemini HTTP " + response.status);
+      const json = await response.json() as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+      return (json.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? "").join("");
+    },
+  },
+  {
+    name: "OpenRouter",
+    configured: () => Boolean(process.env.OPENROUTER_API_KEY),
+    run: async (prompt, request) => {
+      const response = await request("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.OPENROUTER_API_KEY, "X-Title": "LeadHunter AI" },
+        body: JSON.stringify({ model: process.env.OPENROUTER_MODEL || "openrouter/free", max_tokens: 2048,
+          messages: [{ role: "system", content: systemPrompt }, { role: "user", content: prompt }] }),
+        signal: AbortSignal.timeout(45_000), redirect: "error", cache: "no-store",
+      });
+      if (!response.ok) throw new Error("OpenRouter HTTP " + response.status);
+      const json = await response.json() as { choices?: { message?: { content?: string } }[] };
+      return json.choices?.[0]?.message?.content ?? "";
+    },
+  },
+];
+
+// Optional AI drafting. Models only see verified facts and must not invent claims;
+// if every configured provider fails, the template is used.
+export async function generateDraft(facts: DraftFacts, request: typeof fetch = fetch): Promise<{ subject: string; body: string; generatedBy: "template" | "ai" }> {
+  const prompt = "Facts (JSON):\n" + JSON.stringify(facts);
+  for (const provider of aiProviders.filter((candidate) => candidate.configured())) {
+    try {
+      const draft = parseDraft(await provider.run(prompt, request));
+      if (draft) return { ...draft, generatedBy: "ai" };
+      console.error(JSON.stringify({ event: "ai_draft_invalid", provider: provider.name }));
+    } catch (error) {
+      console.error(JSON.stringify({ event: "ai_draft_failed", provider: provider.name, message: error instanceof Error ? error.message.slice(0, 120) : "unknown" }));
+    }
+  }
+  return { ...templateDraft(facts), generatedBy: "template" };
 }
 
 export function complianceFooter(sender: { senderName: string; businessName: string; postalAddress: string }, unsubscribeUrl: string) {

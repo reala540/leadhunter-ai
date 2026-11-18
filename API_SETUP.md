@@ -1,6 +1,6 @@
 # Service setup — step by step
 
-Everything below is free. Only steps 1–4 are required to run the full workflow; steps 5–7 are optional.
+Everything below is free. Only steps 1–4 are required to run the full workflow; steps 5–6 are optional. Every service used is free.
 Never paste keys into chat, Git, or CSV files. Enter them only as Cloudflare secrets (`npx wrangler secret put NAME` or dashboard → Worker → Settings → Variables & Secrets), or in `.env.local` for local development.
 
 | Variable | Required | Where it comes from |
@@ -9,11 +9,10 @@ Never paste keys into chat, Git, or CSV files. Enter them only as Cloudflare sec
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Supabase → Project Settings → API Keys (`sb_publishable_…`) |
 | `LEADHUNTER_ADMIN_ID` | Yes | Supabase → Authentication → Users → your user's UID |
 | `LEADHUNTER_SECRET` | For Gmail | You generate it (step 2) |
-| `APP_URL` | For Gmail | Your app URL, e.g. `https://leadhunter-ai.<subdomain>.workers.dev` |
+| `APP_URL` | Set | Already set in `wrangler.jsonc` to `https://leadhunter-ai.atonymutembei.workers.dev` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | For sending email | Google Cloud Console (step 4) |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Optional | Telegram @BotFather (step 5) |
-| `BRAVE_SEARCH_API_KEY` | Optional | Brave Search API (step 6) |
-| `ANTHROPIC_API_KEY` | Optional (paid) | Claude Console (step 7) |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Optional, free | Telegram @BotFather (step 5) |
+| `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | Optional, free | Google AI Studio, OpenRouter (step 6) |
 
 ## 1. Supabase (already done for the `leadhunter-ai` project)
 
@@ -36,7 +35,7 @@ The app is deployed to Cloudflare Workers with the OpenNext adapter (`wrangler.j
 1. `npm ci`
 2. `npx wrangler login`
 3. `npm run cf:deploy` — prints the URL, e.g. `https://leadhunter-ai.<your-subdomain>.workers.dev`.
-4. Set secrets (each command prompts for the value): `npx wrangler secret put LEADHUNTER_SECRET`, then `APP_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` as needed.
+4. Set secrets (each command prompts for the value): `npx wrangler secret put LEADHUNTER_SECRET`, then `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` as needed.
 
 **Or deploy automatically on every push:** Cloudflare dashboard → Workers & Pages → `leadhunter-ai` → Settings → Builds → Connect → choose `reala540/leadhunter-ai`, build command `npx opennextjs-cloudflare build`, deploy command `npx opennextjs-cloudflare deploy`. Runtime secrets go under Settings → Variables & Secrets.
 
@@ -46,7 +45,7 @@ The app is deployed to Cloudflare Workers with the OpenNext adapter (`wrangler.j
 2. APIs & Services → Library → enable **Gmail API**.
 3. APIs & Services → OAuth consent screen (Google Auth Platform): choose **External**, app name "LeadHunter", your email as support and developer contact. Under **Audience**, add your Gmail address as a **test user**.
 4. Data access / Scopes: add `https://www.googleapis.com/auth/gmail.send` and `https://www.googleapis.com/auth/gmail.metadata`.
-5. Clients → Create client → **Web application**. Authorized redirect URI: `APP_URL/api/gmail/callback` (e.g. `https://leadhunter-ai.<subdomain>.workers.dev/api/gmail/callback`). For local testing also add `http://localhost:3000/api/gmail/callback`.
+5. Clients → Create client → **Web application**. Authorized redirect URI: `APP_URL/api/gmail/callback` (`https://leadhunter-ai.atonymutembei.workers.dev/api/gmail/callback`). For local testing also add `http://localhost:3000/api/gmail/callback`.
 6. Copy the Client ID and Client secret into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, redeploy, then open **Settings → Connect Gmail** in the app.
 
 While the consent screen is in **Testing** mode, Google expires the refresh token after 7 days, so you reconnect weekly. To avoid this, publish the app (Audience → Publish app). Unverified apps show a warning screen to you only; that is acceptable for a single personal account.
@@ -60,15 +59,14 @@ Gmail's sending limits apply (about 500 messages/day for consumer accounts). The
 3. Visit `https://api.telegram.org/bot<TOKEN>/getUpdates` in your browser and copy `result[0].message.chat.id` into `TELEGRAM_CHAT_ID`.
 4. Use **Settings → Send a test notification** in the app. You are notified when verification jobs finish, emails are sent, replies arrive and deals are won.
 
-## 6. Brave Search API (optional)
+## 6. Free AI drafts (optional)
 
-Without a search key, verification checks the source link and likely domains derived from the business name. A search key also finds websites on unrelated domains. Brave replaced its free tier with a monthly credit in 2026 (roughly $5 ≈ 1,000 searches). It requires a card; set a spending limit of $0 above the credit to stay at $0.
-1. api-dashboard.search.brave.com → sign up → choose the Search plan → create an API key.
-2. Set `BRAVE_SEARCH_API_KEY` as a secret. Each verified lead uses one search.
+Drafts work without any key (built-in template). With a key, the app asks a free AI model to write a more natural draft from the verified facts only, and falls back to the template on any error.
+- **Gemini (tried first):** aistudio.google.com → sign in with Google → **Get API key** → **Create API key**. No card needed. Store it as the secret `GEMINI_API_KEY`. Free-tier limits are small (tens to hundreds of requests per day) and Google may use free-tier prompts to improve its products; prompts contain only public business facts.
+- **OpenRouter (tried second):** openrouter.ai → sign in → **Keys** → **Create Key** (leave the credit limit empty or 0). Store it as `OPENROUTER_API_KEY`. The app uses the free `openrouter/free` model (about 50 requests/day without buying credits).
+- Optional overrides: `GEMINI_MODEL` (default `gemini-flash-lite-latest`) and `OPENROUTER_MODEL` (default `openrouter/free`).
 
-## 7. AI-assisted drafts (optional, paid)
-
-Drafts use a built-in template grounded in verified facts. To use Claude instead, create a key at console.anthropic.com → API Keys and set `ANTHROPIC_API_KEY`. This is usage-billed (a fraction of a cent per draft) and therefore outside a strict $0 budget. Any failure falls back to the template.
+Web search (Brave) is not used: it now requires a payment card. Verification works without it.
 
 ## OpenStreetMap
 

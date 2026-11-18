@@ -6,11 +6,11 @@
 | --- | --- |
 | `npm run lint` | Passed |
 | `npm run typecheck` | Passed |
-| `npm test` | 21 passed, 0 failed |
+| `npm test` | 22 passed, 0 failed |
 | `npm run build` | Passed (17 routes) |
 | `npm run test:e2e` | 1 passed, 0 failed |
 
-**Unit and database tests** cover: CSV and OpenStreetMap normalization; IP-range blocking (private, loopback, link-local, CGNAT, IPv4-mapped, NAT64, documentation), unsafe URLs, robots.txt rules; HTML extraction of titles, emails, telephones and contact links; ownership verdicts (owned, parked, unrelated, ambiguous); domain guessing; end-to-end verification through domain guess, web search, social-only, unreachable and no-website paths with contact corroboration; country eligibility rules; AES-GCM token encryption and tamper detection; MIME header-injection resistance and unsubscribe headers; template drafts. The workflow migration was run in PGlite to verify audited review changes, draft-only inserts, blocked status jumps, immutable approved and sent messages, suppression, do-not-contact and daily-limit enforcement, reply recording, anonymous unsubscribe by token, deal auditing, and complete isolation from a second user.
+**Unit and database tests** cover: CSV and OpenStreetMap normalization; IP-range blocking (private, loopback, link-local, CGNAT, IPv4-mapped, NAT64, documentation), unsafe URLs, robots.txt rules; HTML extraction of titles, emails, telephones and contact links; ownership verdicts (owned, parked, unrelated, ambiguous); domain guessing; end-to-end verification through domain guess, web search, social-only, unreachable and no-website paths with contact corroboration; country eligibility rules; AES-GCM token encryption and tamper detection; MIME header-injection resistance and unsubscribe headers; template drafts; free AI providers tried in order (Gemini, then OpenRouter) with template fallback. The workflow migration was run in PGlite to verify audited review changes, draft-only inserts, blocked status jumps, immutable approved and sent messages, suppression, do-not-contact and daily-limit enforcement, reply recording, anonymous unsubscribe by token, deal auditing, and complete isolation from a second user.
 
 **HTTP end-to-end test** (production build against a Supabase-shaped fixture): all private routes, including `/jobs`, `/outreach`, `/pipeline`, `/settings` and `/api/gmail/connect`, redirect anonymous users to `/login`; the public unsubscribe page renders and rejects invalid tokens; sign-in, dashboard, leads, CSV import and attributed export work.
 
