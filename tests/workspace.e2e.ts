@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+test("the built app protects private routes and signs in the configured administrator and submits CSV evidence", { timeout: 25000 }, async () => {
+  const admin = { id: "aaaa1111-1111-4111-8111-111111111111", email: "fixture@example.org", app_metadata: {}, user_metadata: {} };
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const accessToken = encode({ alg: "HS256", typ: "JWT" }) + "." +
+    encode({ sub: admin.id, exp: Math.floor(Date.now() / 1000) + 3600 }) + ".Zml4dHVyZQ";
+  const jobId = "cccc1111-1111-4111-8111-111111111111";
+  let imported: { records?: { source_url: string }[] } | undefined;
+  const fixture = createServer(async (request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    if (request.url === "/auth/v1/token?grant_type=password") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const posted = JSON.parse(Buffer.concat(chunks).toString());
+      if (posted.email === admin.email && posted.password === "fixture-password") {
+        response.end(JSON.stringify({ access_token: accessToken, token_type: "bearer", expires_in: 3600, refresh_token: "fixture-refresh", user: admin }));
+        return;
+      }
+      response.writeHead(400).end(JSON.stringify({ message: "Invalid credentials", code: "invalid_credentials" }));
+      return;
+    }
+    if (request.headers.authorization !== "Bearer " + accessToken) {
+      response.writeHead(401).end(JSON.stringify({ message: "Unauthorized" }));
+      return;
+    }
+    if (request.url === "/auth/v1/user") {
+      response.end(JSON.stringify(admin));
+      return;
+    }
+    if (request.url === "/rest/v1/rpc/import_businesses") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      imported = JSON.parse(Buffer.concat(chunks).toString());
+      response.end(JSON.stringify(jobId));
+      return;
+    }
+    if (request.url?.startsWith("/rest/v1/discovery_jobs?") && request.method === "GET") {
+      response.end(JSON.stringify([{ scanned: 1, imported: 1, rejected: 0, excluded: 0, deduplicated: 0 }]));
+      return;
+    }
+    if (request.url?.startsWith("/rest/v1/")) {
+      response.setHeader("Content-Range", "*/0");
+      response.end("[]");
+      return;
+    }
+    response.writeHead(404).end("{}");
+  }).listen(0, "127.0.0.1");
+  await once(fixture, "listening");
+  const upstream = fixture.address();
+  assert.ok(upstream && typeof upstream === "object");
+  const next = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "0"], {
+    env: { ...process.env, NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:" + upstream.port,
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_fixture", LEADHUNTER_ADMIN_ID: admin.id },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let logs = "";
+  next.stdout.on("data", (chunk) => { logs += chunk; });
+  next.stderr.on("data", (chunk) => { logs += chunk; });
+  try {
+    let base: string | undefined;
+    for (let count = 0; count < 100; count++) {
+      base = /http:\/\/127\.0\.0\.1:\d+/.exec(logs)?.[0];
+      if (base && logs.includes("Ready")) break;
+      if (next.exitCode !== null) break;
+      await delay(100);
+    }
+    assert.ok(base, logs);
+    for (const route of ["/dashboard", "/discover", "/leads", "/leads/export"]) {
+      const result: Response = await fetch(base + route, { redirect: "manual" });
+      assert.ok([303, 307].includes(result.status), route + " returned " + result.status);
+      assert.equal(new URL(result.headers.get("location") ?? "", base).pathname, "/login");
+    }
+    const login = await fetch(base + "/login");
+    const action = /name="(\$ACTION_ID_[a-z\d]+)"/i.exec(await login.text())?.[1];
+    assert.ok(action, "Sign-in form action is present");
+    const submit = (password: string) => {
+      const form = new FormData();
+      form.set(action, "");
+      form.set("email", admin.email);
+      form.set("password", password);
+      return fetch(base + "/login", { method: "POST", body: form, redirect: "manual", headers: { Origin: base } });
+    };
+    assert.equal((await submit("wrong")).headers.get("location"), "/login?error=1");
+    const signedIn = await submit("fixture-password");
+    assert.equal(signedIn.headers.get("location"), "/dashboard");
+    const cookie = signedIn.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+    assert.match(cookie, /auth-token/);
+    const dashboard = await fetch(base + "/dashboard", { headers: { Cookie: cookie }, redirect: "manual" });
+    assert.equal(dashboard.status, 200, logs);
+    const html = await dashboard.text();
+    assert.match(html, /Discovered businesses/);
+    assert.match(html, />0<\/dd>/);
+    const leads = await fetch(base + "/leads", { headers: { Cookie: cookie } });
+    assert.match(await leads.text(), /No leads match this view/);
+    const discover = await fetch(base + "/discover", { headers: { Cookie: cookie } });
+    const discoverHtml = await discover.text();
+    const importAction = [...discoverHtml.matchAll(/name="(\$ACTION_ID_[a-z\d]+)"/gi)].at(-1)?.[1];
+    assert.ok(importAction);
+    const importForm = (csv: string) => {
+      const form = new FormData();
+      form.set(importAction, "");
+      form.set("csv", new File([csv], "fixture.csv", { type: "text/csv" }));
+      form.set("license", "Fixture license");
+      form.set("limit", "100");
+      return fetch(base + "/discover", { method: "POST", body: form, redirect: "manual", headers: { Cookie: cookie, Origin: base } });
+    };
+    assert.match((await importForm("wrong,header")).headers.get("location") ?? "", /^\/discover\?error=/);
+    assert.equal(imported, undefined);
+    const importedResponse = await importForm("name,country,city,category,source_url\nFixture,US,Albany,Books,https://example.org/source");
+    assert.equal(importedResponse.headers.get("location"), "/discover?job=" + jobId, logs);
+    assert.equal((imported as { records?: { source_url: string }[] } | undefined)?.records?.[0]?.source_url, "https://example.org/source");
+    const receipt = await fetch(base + "/discover?job=" + jobId, { headers: { Cookie: cookie } });
+    assert.match(await receipt.text(), /Import complete/);
+  } finally {
+    if (next.exitCode === null) {
+      const exited = once(next, "exit");
+      next.kill();
+      await exited;
+    }
+    fixture.closeAllConnections();
+    await new Promise<void>((resolve, reject) => fixture.close((error) => error ? reject(error) : resolve()));
+  }
+});

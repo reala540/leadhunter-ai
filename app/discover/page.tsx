@@ -1,0 +1,38 @@
+import { z } from "zod";
+import { requireAdmin } from "../../lib/auth";
+import { csvProvider, websiteLabels } from "../../lib/discovery";
+import { importCsv } from "../actions";
+import { Shell } from "../shell";
+import { Submit } from "./submit";
+
+export default async function Discover({ searchParams }: { searchParams: Promise<{ error?: string; job?: string }> }) {
+  const db = await requireAdmin();
+  const params = await searchParams;
+  const jobId = z.uuid().safeParse(params.job);
+  const job = jobId.success ? await db.from("discovery_jobs")
+    .select("scanned,imported,rejected,excluded,deduplicated,created_at").eq("id", jobId.data).maybeSingle() : null;
+  return <Shell>
+    <h1>Discover businesses</h1>
+    <p>Import public business records from a source that allows reuse. Apply filters before saving leads.</p>
+    {params.error && <p role="alert" className="notice">{String(params.error).slice(0, 300)}</p>}
+    {job?.error && <p role="alert" className="notice">Import results could not be loaded. Refresh to retry.</p>}
+    {job?.data && <section className="panel" role="status">
+      <h2>Import complete</h2>
+      <p>{job.data.scanned} scanned · {job.data.imported} imported · {job.data.rejected} invalid · {job.data.excluded} excluded · {job.data.deduplicated} duplicates</p>
+    </section>}
+    <form action={importCsv} className="panel grid gap-4 sm:grid-cols-2">
+      <label>Business CSV<input type="file" name="csv" accept=".csv,text/csv" required /></label>
+      <label>Source license or reuse permission<input name="license" required maxLength={200} /></label>
+      <p className="text-sm sm:col-span-2">Required headers are name, country, city, category and source_url. Supported optional headers are {csvProvider.fields.filter((field) => !["name","country","city","category","source_url"].includes(field)).join(", ")}.</p>
+      <label>Country<select name="country"><option value="">All countries</option><option value="US">United States</option><option value="GB">United Kingdom</option><option value="CA">Canada</option><option value="AU">Australia</option></select></label>
+      <label>Region<input name="region" maxLength={120} /></label>
+      <label>City<input name="city" maxLength={120} /></label>
+      <label>Category<input name="category" maxLength={120} /></label>
+      <label>Website status<select name="website"><option value="">Any status</option>{Object.entries(websiteLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <label>Record limit<input name="limit" type="number" defaultValue={100} min={1} max={500} required /></label>
+      <label className="flex-row"><input name="hasEmail" type="checkbox" /> Has public email</label>
+      <label className="flex-row"><input name="hasPhone" type="checkbox" /> Has public telephone</label>
+      <Submit />
+    </form>
+  </Shell>;
+}
