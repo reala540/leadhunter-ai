@@ -1,35 +1,14 @@
 import { z } from "zod";
+import categories from "../data/categories.json";
 import { normalizeBusinessRecords } from "./discovery";
 
 export const overpassUrl = "https://overpass-api.de/api/interpreter";
 // Public Overpass instances tried in order when the previous one is unreachable, busy or failing.
 export const overpassEndpoints = [overpassUrl, "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
 export const osmLicense = "OpenStreetMap contributors — Open Database License (ODbL)";
-export const osmCategories = {
-  restaurant: ["amenity", "restaurant"],
-  cafe: ["amenity", "cafe"],
-  bakery: ["shop", "bakery"],
-  hairdresser: ["shop", "hairdresser"],
-  florist: ["shop", "florist"],
-  car_repair: ["shop", "car_repair"],
-  dentist: ["amenity", "dentist"],
-  fast_food: ["amenity", "fast_food"],
-  pub: ["amenity", "pub"],
-  veterinary: ["amenity", "veterinary"],
-  beauty_salon: ["shop", "beauty"],
-  barber: ["shop", "hairdresser"],
-  butcher: ["shop", "butcher"],
-  clothes: ["shop", "clothes"],
-  laundry: ["shop", "laundry"],
-  car_wash: ["amenity", "car_wash"],
-  gym: ["leisure", "fitness_centre"],
-  plumber: ["craft", "plumber"],
-  electrician: ["craft", "electrician"],
-  carpenter: ["craft", "carpenter"],
-  painter: ["craft", "painter"],
-  photographer: ["craft", "photographer"],
-  tailor: ["craft", "tailor"],
-} as const;
+// Shared with the dataset importer (scripts/import_osm_extract.py). "barber" uses the same OSM tag as
+// "hairdresser", so stored datasets list those businesses under hairdresser.
+export const osmCategories = categories as unknown as Record<keyof typeof categories, readonly [string, string]>;
 export type OsmCategory = keyof typeof osmCategories;
 
 const searchSchema = z.object({

@@ -1,0 +1,94 @@
+{
+  "restaurant": [
+    "amenity",
+    "restaurant"
+  ],
+  "cafe": [
+    "amenity",
+    "cafe"
+  ],
+  "bakery": [
+    "shop",
+    "bakery"
+  ],
+  "hairdresser": [
+    "shop",
+    "hairdresser"
+  ],
+  "florist": [
+    "shop",
+    "florist"
+  ],
+  "car_repair": [
+    "shop",
+    "car_repair"
+  ],
+  "dentist": [
+    "amenity",
+    "dentist"
+  ],
+  "fast_food": [
+    "amenity",
+    "fast_food"
+  ],
+  "pub": [
+    "amenity",
+    "pub"
+  ],
+  "veterinary": [
+    "amenity",
+    "veterinary"
+  ],
+  "beauty_salon": [
+    "shop",
+    "beauty"
+  ],
+  "barber": [
+    "shop",
+    "hairdresser"
+  ],
+  "butcher": [
+    "shop",
+    "butcher"
+  ],
+  "clothes": [
+    "shop",
+    "clothes"
+  ],
+  "laundry": [
+    "shop",
+    "laundry"
+  ],
+  "car_wash": [
+    "amenity",
+    "car_wash"
+  ],
+  "gym": [
+    "leisure",
+    "fitness_centre"
+  ],
+  "plumber": [
+    "craft",
+    "plumber"
+  ],
+  "electrician": [
+    "craft",
+    "electrician"
+  ],
+  "carpenter": [
+    "craft",
+    "carpenter"
+  ],
+  "painter": [
+    "craft",
+    "painter"
+  ],
+  "photographer": [
+    "craft",
+    "photographer"
+  ],
+  "tailor": [
+    "craft",
+    "tailor"
+  ]
+}

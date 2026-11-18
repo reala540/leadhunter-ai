@@ -1,0 +1,57 @@
+name: Import business dataset
+
+on:
+  schedule:
+    - cron: "17 4 * * 0" # Sundays 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      region:
+        description: "Region to import"
+        type: choice
+        options: [us-texas, gb-england, ca-ontario, au-new-south-wales]
+        default: us-texas
+      dry_run:
+        description: "Process only; do not write to the database"
+        type: boolean
+        default: false
+
+concurrency:
+  group: import-places
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install osmium
+        run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python packages
+        run: pip install "shapely>=2.0" "psycopg[binary]>=3.1"
+      - name: Import
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          REGION: ${{ inputs.region || 'us-texas' }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: |
+          args=(--region "$REGION" --sample sample.json)
+          if [ "$DRY_RUN" = "true" ] || [ -z "$DATABASE_URL" ]; then
+            [ -z "$DATABASE_URL" ] && echo "::warning::SUPABASE_DB_URL secret is not set; running a dry run without database writes."
+            args+=(--dry-run)
+          fi
+          python scripts/import_osm_extract.py "${args[@]}"
+      - name: Keep a sample of processed records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: places-sample
+          path: sample.json
+          if-no-files-found: ignore
+          retention-days: 7
