@@ -16,6 +16,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   return <Shell>
     <h1>Settings</h1>
     <Flash error={flash.error} notice={flash.notice} />
+    {settings.error && <p role="alert" className="notice">Sender settings could not be loaded. Refresh to retry.</p>}
     <section className="panel space-y-3">
       <h2>Integrations</h2>
       <ul className="space-y-1">{integrationStatus().map((item) => <li key={item.name}>
@@ -40,6 +41,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
     </section>
     <section className="panel space-y-3">
       <h2>Telegram</h2>
+      <p className="text-sm">Send a test to confirm that a configured bot can reach your chat.</p>
       <form action={testTelegram}><button className="secondary">Send a test notification</button></form>
     </section>
     <section className="panel space-y-3">
@@ -47,7 +49,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
       <form action={addSuppression} className="flex flex-wrap items-end gap-4">
         <label>Email address<input name="email" type="email" required maxLength={320} /></label><button className="secondary">Suppress</button>
       </form>
-      {suppressions.data?.length ? <ul className="space-y-1 text-sm">{suppressions.data.map((row) => <li key={row.email} className="flex flex-wrap items-center gap-3">
+      {suppressions.error ? <p role="alert" className="notice">The suppression list could not be loaded. Refresh to retry.</p> : suppressions.data?.length ? <ul className="space-y-1 text-sm">{suppressions.data.map((row) => <li key={row.email} className="flex flex-wrap items-center gap-3">
         {row.email} <span className="badge">{row.reason}</span> {day(row.created_at)}
         {row.reason === "manual" && <form action={removeSuppression}><input type="hidden" name="email" value={row.email} /><button className="secondary">Remove</button></form>}
       </li>)}</ul> : <p>No suppressed addresses.</p>}

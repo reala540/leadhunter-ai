@@ -2,7 +2,7 @@ import Link from "next/link";
 import { requireAdmin } from "../../lib/auth";
 import { applyLeadFilters, parseLeadFilters } from "../../lib/lead-filters";
 import { websiteEvidenceLabels } from "../../lib/locations";
-import { prospectVerdicts, verdictLabels } from "../../lib/verify";
+import { verdictLabels } from "../../lib/verify";
 import { Flash } from "../flash";
 import { reviewLabels, stageLabels } from "../labels";
 import { Shell } from "../shell";
@@ -46,6 +46,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       <label className="flex-row"><input name="email" type="checkbox" value="1" defaultChecked={Boolean(email)} /> Has public email</label>
       <label>Sort by<select name="sort" defaultValue={sort}><option value="discovered_at">Newest first</option><option value="name">Business name</option></select></label>
       <button>Apply filters</button>
+      <Link href="/leads">Clear filters</Link>
     </form>
     {error ? <p role="alert" className="notice">Leads could not be loaded. Refresh to retry.</p> : data?.length ? <>
       <form id="bulk" action={bulkUpdate} className="panel flex flex-wrap items-end gap-4">
@@ -58,18 +59,18 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
         <p className="text-sm">{count} matching lead{count === 1 ? "" : "s"}.</p>
       </form>
       <div className="panel overflow-x-auto">
-        <table className="w-full text-sm"><caption className="sr-only">Business leads</caption>
+        <table className="lead-table w-full text-sm"><caption className="sr-only">Business leads</caption>
           <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Category</th><th>Website verdict</th><th>Review</th><th>Stage</th><th>Public contact</th></tr></thead>
           <tbody>{data.map((row) => <tr key={row.id}>
             <td><input type="checkbox" name="ids" value={row.id} form="bulk" aria-label={"Select " + row.name} /></td>
-            <th scope="row"><Link href={"/leads/" + row.id}>{row.name}</Link></th>
-            <td>{[row.city, row.region, row.country].filter(Boolean).join(", ")}</td>
-            <td>{row.category}</td>
-            <td><span className={"badge " + (prospectVerdicts.includes(row.website_verdict) ? "good" : row.website_verdict === "ambiguous" ? "warn" : "")}>
+            <th scope="row"><Link href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>{row.name}</Link></th>
+            <td data-label="Location">{[row.city, row.region, row.country].filter(Boolean).join(", ")}</td>
+            <td data-label="Category">{row.category}</td>
+            <td data-label="Verification"><span className={"badge " + (row.website_verdict === "no_website_found" ? "good" : ["ambiguous", "unreachable", "parked", "third_party_only"].includes(row.website_verdict) ? "warn" : "")}>
               {verdictLabels[row.website_verdict as keyof typeof verdictLabels]}</span></td>
-            <td>{reviewLabels[row.review_status as keyof typeof reviewLabels]}</td>
-            <td>{stageLabels[row.stage as keyof typeof stageLabels]}</td>
-            <td>{[row.email, row.phone].filter(Boolean).join(" · ") || "Unavailable"}</td>
+            <td data-label="Review">{reviewLabels[row.review_status as keyof typeof reviewLabels]}</td>
+            <td data-label="Stage">{stageLabels[row.stage as keyof typeof stageLabels]}</td>
+            <td data-label="Public contact">{[row.email, row.phone].filter(Boolean).join(" · ") || "Unavailable"}</td>
           </tr>)}</tbody>
         </table>
       </div></> : <p className="panel">No leads match this view. <Link href="/discover">Import business records</Link></p>}

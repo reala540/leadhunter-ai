@@ -16,7 +16,7 @@ Never paste keys into chat, Git, or CSV files. In Cloudflare always choose type 
 
 ## 1. Supabase (already done for the `leadhunter-ai` project)
 
-1. The three migrations in `supabase/migrations/` are applied in order. For a new project, run each file once in the SQL editor.
+1. For a new project, run every SQL file in `supabase/migrations/` once, in filename order, using the SQL editor.
 2. Authentication → Sign In / Providers: turn **off** "Allow new users to sign up". Authentication → Users: create your administrator with email and password, copy the UID, then run `insert into public.profiles (id) values ('YOUR_UID');`.
 3. Recommended: Authentication → Attack Protection → enable leaked password protection.
 4. Copy the project URL and the `sb_publishable_` key from Project Settings. A service-role key is **not** needed.

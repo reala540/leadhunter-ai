@@ -19,18 +19,20 @@ export default async function Pipeline({ searchParams }: { searchParams: Promise
     <Flash error={flash.error} notice={flash.notice} />
     <dl className="grid gap-3 sm:grid-cols-4 lg:grid-cols-7">
       {Object.entries(stageLabels).map(([stage, label], index) => <div key={stage} className="panel"><dt className="text-sm">{label}</dt>
-        <dd className="text-2xl font-semibold">{counts[index].count ?? 0}</dd></div>)}
+        <dd className="text-2xl font-semibold">{counts[index].count ?? "Unavailable"}</dd></div>)}
     </dl>
-    <div className="grid gap-4 lg:grid-cols-5">
+    {leads.error && <p role="alert" className="notice">Pipeline leads could not be loaded. Refresh to retry.</p>}
+    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
       {active.map((stage) => <section key={stage} className="panel space-y-2">
         <h2>{stageLabels[stage]}</h2>
+        <Link className="text-sm" href={"/leads?stage=" + stage}>View all {stageLabels[stage].toLowerCase()} leads</Link>
         {(leads.data ?? []).filter((lead) => lead.stage === stage).slice(0, 30).map((lead) =>
           <p key={lead.id} className="text-sm"><Link href={"/leads/" + lead.id}>{lead.name}</Link><br />{lead.city}, {lead.country}</p>)}
       </section>)}
     </div>
     <section className="space-y-3">
       <h2>Deals</h2>
-      {deals.data?.length ? <div className="panel overflow-x-auto"><table className="w-full text-sm">
+      {deals.error ? <p role="alert" className="notice">Deals could not be loaded. Refresh to retry.</p> : deals.data?.length ? <div className="panel overflow-x-auto"><table className="w-full text-sm">
         <thead><tr><th>Deal</th><th>Business</th><th>Amount</th><th>Status</th><th>Created</th><th>Closed</th><th>Update</th></tr></thead>
         <tbody>{deals.data.map((deal) => <tr key={deal.id}>
           <th scope="row">{deal.title}</th>

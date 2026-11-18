@@ -66,6 +66,11 @@ export default async function Discover({ searchParams }: { searchParams: Promise
 
   return <Shell>
     <h1>Discover businesses</h1>
+    <nav className="flex flex-wrap gap-4 text-sm" aria-label="Discovery methods">
+      {active.length > 0 && !loadError && <a href="#stored-heading">Indexed search</a>}
+      <Link href="/discover?method=live#live-search">Live OpenStreetMap</Link>
+      <Link href="/discover?method=csv#csv-import">CSV import</Link>
+    </nav>
     <Flash error={params.error} notice={params.notice} />
     {job?.data && <section className="panel" role="status">
       <h2>{job.data.provider === "openstreetmap" ? "OpenStreetMap import complete" : "Import complete"}</h2>
@@ -74,7 +79,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
 
     {loadError ? <p role="alert" className="notice">Indexed datasets could not be loaded. Refresh to retry.</p> : !active.length ? <section className="panel space-y-2">
       <h2>Indexed business data is not loaded yet</h2>
-      <p>The Texas import is ready but needs the <code>SUPABASE_DB_URL</code> secret in GitHub before it can save businesses here. Until then, use live OpenStreetMap search or CSV import below.</p>
+      <p>Use live OpenStreetMap search or CSV import while indexed data is unavailable.</p>
       {failures.slice(0, 1).map((dataset) => <p key={dataset.id} className="notice text-sm">The last import attempt failed on {day(dataset.finished_at)}: {dataset.error?.slice(0, 200)}</p>)}
     </section> : <>
     <section className="panel space-y-3" aria-labelledby="coverage-heading">
@@ -140,7 +145,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
               .map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
             <div className="panel flex flex-wrap items-end gap-3">
               <button name="mode" value="selected">Save selected as leads</button>
-              <button name="mode" value="all" className="secondary">Save all matching (first 200)</button>
+              <button name="mode" value="all" className="secondary">Save first 200 matches</button>
               <label className="flex-row items-center gap-2"><input type="checkbox" name="verify" defaultChecked /> Verify websites after saving</label>
             </div>
             <div className="panel overflow-x-auto">
@@ -184,7 +189,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
 
     </>}
 
-    <details className="panel" open={!active.length}>
+    <details className="panel" id="live-search" open={params.method === "live" || (!params.method && !active.length)}>
       <summary className="cursor-pointer font-semibold">Live OpenStreetMap search{active.length ? " (optional)" : ""}</summary>
       <form action={searchOpenStreetMap} className="mt-4 grid gap-4 sm:grid-cols-2">
         <p className="text-sm sm:col-span-2">Queries a shared public server for one city and category. It can be busy or unavailable; indexed search above keeps working when it is. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, ODbL.</p>
@@ -199,7 +204,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       </form>
     </details>
 
-    <details className="panel">
+    <details className="panel" id="csv-import" open={params.method === "csv" || undefined}>
       <summary className="cursor-pointer font-semibold">Import a CSV from another permitted source</summary>
       <form action={importCsv} className="mt-4 grid gap-4 sm:grid-cols-2">
         <label>Business CSV<input type="file" name="csv" accept=".csv,text/csv" required /></label>

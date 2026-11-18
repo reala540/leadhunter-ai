@@ -107,6 +107,8 @@ test("the built app protects private routes and signs in the configured administ
     assert.equal(dashboard.status, 200, logs);
     const html = await dashboard.text();
     assert.match(html, /Discovered businesses/);
+    assert.match(html, /Up next/);
+    assert.match(html, /aria-current="page" href="\/dashboard"/);
     assert.match(html, />0<\/dd>/);
     const leads = await fetch(base + "/leads", { headers: { Cookie: cookie } });
     assert.match(await leads.text(), /No leads match this view/);
@@ -119,7 +121,14 @@ test("the built app protects private routes and signs in the configured administ
     const discoverHtml = await discover.text();
     assert.match(discoverHtml, /Indexed business data is not loaded yet/);
     assert.doesNotMatch(discoverHtml, /Search indexed businesses/, "the empty stored search is hidden until data exists");
-    assert.match(discoverHtml, /<details class="panel" open="">/);
+    assert.match(discoverHtml, /<details class="panel" id="live-search" open="">/);
+    const csvTab = await fetch(base + "/discover?method=csv", { headers: { Cookie: cookie } });
+    assert.match(await csvTab.text(), /<details class="panel" id="csv-import" open="">/);
+    for (const [path, heading] of [["/jobs", "Verification jobs"], ["/outreach", "Ready to send"], ["/pipeline", "Sales pipeline"], ["/settings", "Sender identity"]]) {
+      const response: Response = await fetch(base + path, { headers: { Cookie: cookie }, redirect: "manual" });
+      assert.equal(response.status, 200, path);
+      assert.match(await response.text(), new RegExp(heading));
+    }
     const storedExport = await fetch(base + "/discover/export?country=US", { headers: { Cookie: cookie } });
     assert.equal(storedExport.status, 404);
     const importAction = [...discoverHtml.matchAll(/name="(\$ACTION_ID_[a-z\d]+)"/gi)].at(-1)?.[1];

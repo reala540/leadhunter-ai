@@ -13,11 +13,12 @@ import { addContact, createDeal, createDraft, setContactStatus, updateDeal, upda
 
 export const maxDuration = 60;
 
-export default async function Lead({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ error?: string; notice?: string }> }) {
+export default async function Lead({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ error?: string; notice?: string; from?: string }> }) {
   const db = await requireAdmin();
   const id = z.uuid().safeParse((await params).id);
   if (!id.success) notFound();
   const flash = await searchParams;
+  const back = flash.from?.startsWith("/leads?") ? flash.from : "/leads";
   const [business, sources, checks, contacts, events, deals, messages] = await Promise.all([
     db.from("businesses").select("*").eq("id", id.data).maybeSingle(),
     db.from("business_sources").select("id,source_url,source_id,evidence,collected_at,discovery_jobs(source_license)")
@@ -38,9 +39,18 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
   const verdict = lead.website_verdict as keyof typeof verdictLabels;
   const emails = (contacts.data ?? []).filter((contact) => contact.kind === "email" && contact.status !== "rejected");
   return <Shell>
-    <p><Link href="/leads">← All leads</Link></p>
+    <p><Link href={back}>← {back === "/leads" ? "All leads" : "Back to results"}</Link></p>
     <h1>{lead.name}</h1>
     <Flash error={flash.error} notice={flash.notice} />
+    <dl className="panel evidence-summary">
+      <div><dt>Original listing</dt><dd>{websiteLabels[status]}</dd></div>
+      <div><dt>Verification result</dt><dd>{verdictLabels[verdict]}</dd></div>
+      <div><dt>Last checked</dt><dd>{lead.verified_at ? day(lead.verified_at) : "Awaiting verification"}</dd></div>
+      <div><dt>Review status</dt><dd>{reviewLabels[lead.review_status as keyof typeof reviewLabels]}</dd></div>
+    </dl>
+    <nav className="flex flex-wrap gap-4 text-sm" aria-label="Lead sections">
+      <a href="#review">Review lead</a><a href="#contacts">Public contacts</a><a href="#history">Verification history</a><a href="#sources">Source evidence</a>
+    </nav>
     <div className="grid gap-6 lg:grid-cols-2">
       <section className="panel space-y-3">
         <h2>Business record</h2>
@@ -52,10 +62,10 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       </section>
       <section className="panel space-y-3">
         <h2>Website verification</h2>
-        <p><span className={"badge " + (prospectVerdicts.includes(verdict) ? "good" : verdict === "ambiguous" ? "warn" : "")}>{verdictLabels[verdict]}</span>
+        <p><span className={"badge " + (verdict === "no_website_found" ? "good" : ["ambiguous", "unreachable", "parked", "third_party_only"].includes(verdict) ? "warn" : "")}>{verdictLabels[verdict]}</span>
           {lead.verified_at && <> · checked {day(lead.verified_at)}</>}</p>
         {verified && <p>Website found: <a href={verified} rel="noreferrer">{verified}</a></p>}
-        {prospectVerdicts.includes(verdict) && <p>This business is a likely website prospect.</p>}
+        {prospectVerdicts.includes(verdict) && <p>Review the evidence before qualifying this prospect.</p>}
         <p><a href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [lead.name, lead.address, lead.city, lead.region, lead.country].filter(Boolean).join(", ") })}
           target="_blank" rel="noreferrer">Check on Google Maps ↗</a> — opens a manual search so you can confirm the website, hours and reviews yourself.</p>
         <form action={verifyNow}><input type="hidden" name="id" value={lead.id} /><Submit label={lead.verified_at ? "Re-run verification" : "Verify website and contacts"} /></form>
@@ -64,7 +74,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     </div>
 
     <section className="panel space-y-4">
-      <h2>Review</h2>
+      <h2 id="review">Review</h2>
       <form action={updateLead} className="grid gap-4 sm:grid-cols-3">
         <input type="hidden" name="id" value={lead.id} /><input type="hidden" name="name" value={lead.name} />
         <label>Review status<select name="review_status" defaultValue={lead.review_status}>
@@ -79,7 +89,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     </section>
 
     <section className="panel space-y-3">
-      <h2>Public contacts</h2>
+      <h2 id="contacts">Public contacts</h2>
       {contacts.data?.length ? <div className="overflow-x-auto"><table className="w-full text-sm">
         <thead><tr><th>Contact</th><th>Source</th><th>Status</th><th>Observed</th><th>Decision</th></tr></thead>
         <tbody>{contacts.data.map((contact) => {
@@ -134,7 +144,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     </section>
 
     <section className="space-y-3">
-      <h2>Verification history</h2>
+      <h2 id="history">Verification history</h2>
       {checks.data?.length ? checks.data.map((check) => {
         const link = check.url ? publicLink(check.url) : null;
         return <article key={check.id} className="panel space-y-1 break-words text-sm">
@@ -153,7 +163,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     </section>
 
     <section className="space-y-3">
-      <h2>Source evidence</h2>
+      <h2 id="sources">Source evidence</h2>
       {sources.error && <p role="alert" className="notice">Source evidence could not be loaded. Refresh to retry.</p>}
       {sources.data?.map((source) => {
         const url = publicLink(source.source_url);

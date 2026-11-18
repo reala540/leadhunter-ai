@@ -162,20 +162,28 @@ export interface JobProgress { status: string; processed: number; failed: number
 export async function runJobStep(jobId: string): Promise<JobProgress> {
   const db = await requireAdmin(true);
   if (!uuid.safeParse(jobId).success) throw new Error("Invalid job");
-  const { data: job } = await db.from("work_jobs").select("status,processed,failed,total").eq("id", jobId).single();
+  const { data: job, error: jobError } = await db.from("work_jobs").select("status,processed,failed,total").eq("id", jobId).maybeSingle();
+  if (jobError) throw new Error("Could not load verification job");
   if (!job || ["completed", "cancelled"].includes(job.status)) return job ?? { status: "missing", processed: 0, failed: 0, total: 0 };
-  const { data: item } = await db.from("work_job_items").select("business_id,attempts").eq("job_id", jobId).eq("status", "pending")
+  const { data: item, error: itemError } = await db.from("work_job_items").select("business_id,attempts").eq("job_id", jobId).eq("status", "pending")
     .lt("attempts", 3).order("updated_at").limit(1).maybeSingle();
+  if (itemError) throw new Error("Could not load verification queue");
   const counts = async () => {
     const [done, failed] = await Promise.all([
       db.from("work_job_items").select("business_id", { count: "exact", head: true }).eq("job_id", jobId).eq("status", "done"),
       db.from("work_job_items").select("business_id", { count: "exact", head: true }).eq("job_id", jobId).eq("status", "failed"),
     ]);
-    return { processed: done.count ?? 0, failed: failed.count ?? 0 };
+    if (done.error || failed.error || done.count === null || failed.count === null) throw new Error("Could not count verification results");
+    return { processed: done.count, failed: failed.count };
   };
   if (!item) {
     const totals = await counts();
-    await db.from("work_jobs").update({ status: "completed", ...totals, updated_at: new Date().toISOString() }).eq("id", jobId);
+    if (totals.processed + totals.failed !== job.total) throw new Error("Verification items are still unresolved");
+    const { data: finished, error } = await db.from("work_jobs")
+      .update({ status: "completed", ...totals, updated_at: new Date().toISOString() })
+      .eq("id", jobId).in("status", ["queued", "running"]).select("status").maybeSingle();
+    if (error) throw new Error("Could not save verification completion");
+    if (!finished) return { status: "stopped", total: job.total, ...totals };
     const { count } = await db.from("businesses").select("id", { count: "exact", head: true })
       .in("website_verdict", ["no_website_found", "third_party_only", "unreachable", "parked"]);
     void notify(`✅ Verification finished: ${totals.processed} checked, ${totals.failed} failed. ${count ?? 0} leads currently need a website.`);
@@ -300,19 +308,22 @@ async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof s
   if (error || !claimed?.length) return error?.message ?? "Could not claim the message";
   const message = claimed[0] as { to_email: string; subject: string; body: string; unsubscribe_token: string };
   const unsubscribeUrl = appUrl() + "/api/unsubscribe?token=" + message.unsubscribe_token;
+  let sent: Awaited<ReturnType<typeof sendEmail>>;
   try {
-    const sent = await sendEmail(token, {
+    sent = await sendEmail(token, {
       from: settings.gmail_address!, fromName: settings.sender_name + (settings.business_name ? " — " + settings.business_name : ""),
       to: message.to_email, subject: message.subject, unsubscribeUrl,
       body: message.body + complianceFooter({ senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address }, unsubscribeUrl),
     });
-    await db.rpc("finish_message", { message_id: id, delivered: true, gmail_message: sent.id, gmail_thread: sent.threadId, failure: null });
-    return null;
   } catch (failure) {
     const reason = failure instanceof Error ? failure.message : "Delivery failed";
-    await db.rpc("finish_message", { message_id: id, delivered: false, gmail_message: null, gmail_thread: null, failure: reason });
-    return reason;
+    const { error: recordError } = await db.rpc("finish_message", { message_id: id, delivered: false, gmail_message: null, gmail_thread: null, failure: reason });
+    return recordError ? "Gmail reported a failure and its status could not be saved. Check the message before sending again." : reason;
   }
+  const { error: recordError } = await db.rpc("finish_message", {
+    message_id: id, delivered: true, gmail_message: sent.id, gmail_thread: sent.threadId, failure: null,
+  });
+  return recordError ? "Gmail accepted a message, but its sent status could not be saved. Check Gmail Sent before sending again." : null;
 }
 
 async function gmailSession(db: Db) {
@@ -343,7 +354,7 @@ export async function sendApproved(form: FormData) {
     } else sent++;
   }
   if (sent) void notify(`📤 Sent ${sent} approved email${sent === 1 ? "" : "s"}.`);
-  return go("/outreach", `Sent ${sent} message${sent === 1 ? "" : "s"}.` + (failures.length ? " Not sent: " + [...new Set(failures)].join("; ") : ""), failures.length && !sent ? "error" : "notice");
+  return go("/outreach", `Sent ${sent} message${sent === 1 ? "" : "s"}.` + (failures.length ? " Issues: " + [...new Set(failures)].join("; ") : ""), failures.length && !sent ? "error" : "notice");
 }
 
 export async function checkReplies() {
