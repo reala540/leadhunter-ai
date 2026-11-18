@@ -66,3 +66,17 @@ test("outbound requests use only fetch options supported by Cloudflare Workers",
   await assert.rejects(discoverOsm(search.data, async () => new Response(null, { status: 302, headers: { Location: "https://elsewhere.example/" } })),
     /could not complete/);
 });
+
+test("falls back to other public Overpass instances and reports each failure", async () => {
+  const tried: string[] = [];
+  const result = await discoverOsm(search.data, async (url) => {
+    tried.push(new URL(String(url)).hostname);
+    if (tried.length === 1) throw Object.assign(new Error("The operation was aborted"), { name: "TimeoutError" });
+    if (tried.length === 2) return new Response(null, { status: 504 });
+    return Response.json({ elements: [boundary, bakery] });
+  });
+  assert.deepEqual(tried, ["overpass-api.de", "overpass.private.coffee", "overpass.kumi.systems"]);
+  assert.equal(result.records.length, 1);
+  await assert.rejects(discoverOsm(search.data, async () => { throw new TypeError("fetch failed"); }),
+    /could not complete.*overpass-api\.de: fetch failed.*overpass\.kumi\.systems: fetch failed/);
+});

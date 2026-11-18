@@ -2,6 +2,8 @@ import { z } from "zod";
 import { normalizeBusinessRecords } from "./discovery";
 
 export const overpassUrl = "https://overpass-api.de/api/interpreter";
+// Public Overpass instances tried in order when the previous one is unreachable, busy or failing.
+export const overpassEndpoints = [overpassUrl, "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
 export const osmLicense = "OpenStreetMap contributors — Open Database License (ODbL)";
 export const osmCategories = {
   restaurant: ["amenity", "restaurant"],
@@ -84,19 +86,39 @@ async function readResponse(response: Response) {
   }
 }
 
-export async function discoverOsm(search: Search, request: typeof fetch = fetch) {
-  const response = await request(overpassUrl, {
-    method: "POST",
-    headers: { Accept: "application/json", "User-Agent": "LeadHunterAI/1.0 (interactive business discovery)" },
-    body: new URLSearchParams({ data: overpassQuery(search) }),
-    cache: "no-store",
-    redirect: "manual",
-    signal: AbortSignal.timeout(22_000),
-  });
-  if (response.status === 429 || response.status === 504) {
-    throw new Error("OpenStreetMap is busy or rate-limited. Try again later.");
+async function queryOverpass(search: Search, request: typeof fetch) {
+  const failures: string[] = [];
+  for (const endpoint of overpassEndpoints) {
+    const host = new URL(endpoint).hostname;
+    let response: Response;
+    try {
+      response = await request(endpoint, {
+        method: "POST",
+        headers: { Accept: "application/json", "User-Agent": "LeadHunterAI/1.0 (interactive business discovery)" },
+        body: new URLSearchParams({ data: overpassQuery(search) }),
+        cache: "no-store",
+        redirect: "manual",
+        signal: AbortSignal.timeout(25_000),
+      });
+    } catch (error) {
+      const name = error instanceof Error ? error.name : "";
+      failures.push(host + ": " + (name === "TimeoutError" || name === "AbortError" ? "timed out" : (error instanceof Error ? error.message : "network error").slice(0, 80)));
+      continue;
+    }
+    if (response.ok) return response;
+    void response.body?.cancel().catch(() => {});
+    failures.push(host + ": HTTP " + response.status + (response.status === 429 ? " (rate-limited)" : response.status === 504 ? " (busy)" : ""));
+    if (response.status === 400) break;
   }
-  if (!response.ok) throw new Error("OpenStreetMap could not complete the request. Try again later.");
+  console.error(JSON.stringify({ event: "overpass_failed", failures }));
+  if (failures.every((failure) => /429|504|busy|rate/.test(failure))) {
+    throw new Error("OpenStreetMap is busy or rate-limited. Try again later. (" + failures.join("; ") + ")");
+  }
+  throw new Error("OpenStreetMap could not complete the request. Try again later. (" + failures.join("; ") + ")");
+}
+
+export async function discoverOsm(search: Search, request: typeof fetch = fetch) {
+  const response = await queryOverpass(search, request);
   const text = await readResponse(response);
   let json: unknown;
   try {
