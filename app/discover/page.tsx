@@ -71,14 +71,19 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       <p>{job.data.scanned} scanned · {job.data.imported} imported · {job.data.rejected} invalid · {job.data.excluded} excluded · {job.data.deduplicated} duplicates</p>
     </section>}
 
+    {loadError ? <p role="alert" className="notice">Indexed datasets could not be loaded. Refresh to retry.</p> : !active.length ? <section className="panel space-y-2">
+      <h2>Indexed business data is not loaded yet</h2>
+      <p>The Texas import is ready but needs the <code>SUPABASE_DB_URL</code> secret in GitHub before it can save businesses here. Until then, use live OpenStreetMap search or CSV import below.</p>
+      {failures.slice(0, 1).map((dataset) => <p key={dataset.id} className="notice text-sm">The last import attempt failed on {day(dataset.finished_at)}: {dataset.error?.slice(0, 200)}</p>)}
+    </section> : <>
     <section className="panel space-y-3" aria-labelledby="coverage-heading">
       <h2 id="coverage-heading">Indexed data</h2>
-      {loadError ? <p role="alert" className="notice">Indexed datasets could not be loaded. Refresh to retry.</p> : active.length ? <ul className="space-y-1 text-sm">
+      {<ul className="space-y-1 text-sm">
         {active.map((dataset) => <li key={dataset.id}>
           <strong>{dataset.region_name}</strong> · {sourceLabels[dataset.source] ?? dataset.source} · {dataset.record_count.toLocaleString()} businesses ·
           data as of {dataset.source_timestamp ? dataset.source_timestamp.slice(0, 10) : "unknown"} · refreshed {day(dataset.finished_at)} · {dataset.attribution}, {dataset.license}
         </li>)}
-      </ul> : <p>No dataset has been imported yet. The weekly import adds Texas businesses; until then, use live search or CSV import below.</p>}
+      </ul>}
       {failures.slice(0, 2).map((dataset) => <p key={dataset.id} className="notice text-sm">
         The latest {dataset.region_name} refresh failed on {day(dataset.finished_at)}{active.length ? "; the previous data is still being used" : ""}. {dataset.error?.slice(0, 200)}
       </p>)}
@@ -151,8 +156,10 @@ export default async function Discover({ searchParams }: { searchParams: Promise
         </>}
     </section>}
 
-    <details className="panel">
-      <summary className="cursor-pointer font-semibold">Live OpenStreetMap search (optional)</summary>
+    </>}
+
+    <details className="panel" open={!active.length}>
+      <summary className="cursor-pointer font-semibold">Live OpenStreetMap search{active.length ? " (optional)" : ""}</summary>
       <form action={searchOpenStreetMap} className="mt-4 grid gap-4 sm:grid-cols-2">
         <p className="text-sm sm:col-span-2">Queries a shared public server for one city and category. It can be busy or unavailable; indexed search above keeps working when it is. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, ODbL.</p>
         <label>Country<select name="country" required defaultValue=""><option value="" disabled>Choose a country</option><option value="US">United States</option><option value="GB">United Kingdom</option><option value="CA">Canada</option><option value="AU">Australia</option></select></label>
