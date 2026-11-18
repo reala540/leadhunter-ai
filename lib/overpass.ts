@@ -47,9 +47,12 @@ export function parseOsmSearch(input: unknown) {
 
 export function overpassQuery(search: Search) {
   const [key, value] = osmCategories[search.category];
-  return `[out:json][timeout:18][maxsize:33554432];
+  // Look the city up by name through the tag index first, then keep only boundaries inside the
+  // country. Admin levels 5–10 are cities, districts and towns; states and provinces (level 4) are excluded.
+  return `[out:json][timeout:25][maxsize:33554432];
 area["ISO3166-1"="${search.country}"]["admin_level"="2"]->.country;
-rel(area.country)["boundary"="administrative"]["name"=${JSON.stringify(search.city)}]->.cities;
+rel["boundary"="administrative"]["name"=${JSON.stringify(search.city)}]["admin_level"~"^(5|6|7|8|9|10)$"]->.named;
+rel.named(area.country)->.cities;
 .cities out ids 2;
 if (cities.count(relations) == 1) {
   .cities map_to_area -> .city;
@@ -98,7 +101,7 @@ async function queryOverpass(search: Search, request: typeof fetch) {
         body: new URLSearchParams({ data: overpassQuery(search) }),
         cache: "no-store",
         redirect: "manual",
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(35_000),
       });
     } catch (error) {
       const name = error instanceof Error ? error.name : "";
@@ -133,7 +136,7 @@ export async function discoverOsm(search: Search, request: typeof fetch = fetch)
   const boundaries = payload.data.elements.filter(({ tags }) => !tags);
   if (boundaries.length !== 1) {
     throw new Error(boundaries.length > 1 ? "Multiple city boundaries match. Try the exact local city name or use CSV import." :
-      "No city boundary matches that name and country. Use the exact local OpenStreetMap name.");
+      "No city boundary matches that name and country. Enter a city or town (not a state or province), spelled as on openstreetmap.org.");
   }
   const rows = payload.data.elements.filter(({ tags }) => tags?.name).slice(0, search.limit).map(({ type, id, tags = {} }) => {
     const [house, street] = [tags["addr:housenumber"], tags["addr:street"]];

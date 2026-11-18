@@ -25,7 +25,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       <h2 className="sm:col-span-2">Search OpenStreetMap</h2>
       <p className="text-sm sm:col-span-2">Enter an exact city boundary name. Coverage varies by city and category. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, ODbL.</p>
       <label>Country<select name="country" required defaultValue=""><option value="" disabled>Choose a country</option><option value="US">United States</option><option value="GB">United Kingdom</option><option value="CA">Canada</option><option value="AU">Australia</option></select></label>
-      <label>City<input name="city" maxLength={100} required /></label>
+      <label>City or town (not a state)<input name="city" maxLength={100} required placeholder="e.g. Austin, Bristol, Toronto, Brisbane" /></label>
       <label>Business category<select name="category">{Object.keys(osmCategories).sort().map((category) => <option key={category} value={category}>{category.replaceAll("_", " ")}</option>)}</select></label>
       <label>Record limit<input name="limit" type="number" defaultValue={50} min={1} max={100} required /></label>
       <label>Businesses to include<select name="target" defaultValue="no_website">
