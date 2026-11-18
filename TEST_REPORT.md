@@ -6,7 +6,7 @@
 | --- | --- |
 | `npm run lint` | Passed |
 | `npm run typecheck` | Passed |
-| `npm test` | 26 passed, 0 failed |
+| `npm test` | 34 passed, 0 failed |
 | `npm run build` | Passed (17 routes) |
 | `npm run test:e2e` | 1 passed, 0 failed |
 
@@ -31,6 +31,18 @@
 | Build and deploy from `main` with OpenNext | Passed (build dc9071f9) |
 | Administrator sign-in on the deployed app | Passed (last sign-in 2026-11-18 12:30 UTC) |
 | OpenStreetMap search, Gmail connect, Telegram | Failed on the first deploy: Workers rejects `redirect: "error"`. Fixed in aa0f42d; awaiting redeploy |
+
+## Stored discovery (Stage 1)
+
+| Check | Result | Kind |
+| --- | --- | --- |
+| Dataset migration applied to the live Supabase project | Done 2026-11-18 | Live |
+| Atomic refresh: empty and truncated loads refused, previous data kept | Passed (PGlite and PostgreSQL 16) | Fixture |
+| Importer on a synthetic extract: state/county/city assignment, same-named cities kept distinct, out-of-state rows dropped | Passed | Fixture |
+| Importer load, reload and refused truncated refresh against PostgreSQL | Passed locally and in GitHub CI | Fixture |
+| Location filters: Any Country / State / City, resets, duplicate city labels, coverage messages, shared lead filters | Passed | Unit |
+| Texas dry run on the real Geofabrik extract (GitHub Actions, run 44340603864) | Passed: 728 MB extract dated 2026-11-17; 52,805 businesses; 31,362 no website listed, 704 third-party profile only, 20,739 candidate website; 47,329 matched to a city; 80 outside Texas dropped | Live data, no database write |
+| Real Texas load into Supabase | Waiting for the `SUPABASE_DB_URL` GitHub secret | — |
 
 ## Not yet verified
 
