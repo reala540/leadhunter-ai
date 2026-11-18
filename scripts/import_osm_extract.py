@@ -243,6 +243,12 @@ def main() -> int:
     if not args.dry_run and not database_url:
         print("DATABASE_URL is not set; use --dry-run to process without loading.", file=sys.stderr)
         return 2
+    host = urlparse(database_url).hostname or ""
+    if not args.dry_run and host.startswith("db.") and host.endswith(".supabase.co"):
+        print("::error::SUPABASE_DB_URL uses Supabase's Direct connection (" + host + "), which is IPv6-only and unreachable "
+              "from GitHub Actions. In Supabase click Connect, choose 'Session pooler', and use that string instead "
+              "(user postgres.<project-ref>, host ending in pooler.supabase.com).", file=sys.stderr)
+        return 2
 
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
