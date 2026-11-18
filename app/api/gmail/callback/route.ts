@@ -3,7 +3,6 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { NextRequest } from "next/server";
 import { requireAdmin } from "../../../../lib/auth";
-import { appUrl } from "../../../../lib/config";
 import { encrypt } from "../../../../lib/crypto";
 import { exchangeCode } from "../../../../lib/gmail";
 
@@ -19,7 +18,7 @@ export async function GET(request: NextRequest) {
   if (!code) fail("Gmail access was not granted.");
   let connection: Awaited<ReturnType<typeof exchangeCode>>;
   try {
-    connection = await exchangeCode(code!, appUrl() + "/api/gmail/callback");
+    connection = await exchangeCode(code!, request.nextUrl.origin + "/api/gmail/callback");
   } catch (error) {
     return fail(error instanceof Error ? error.message : "Gmail connection failed.");
   }
