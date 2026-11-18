@@ -1,0 +1,17 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "leadhunter-ai",
+	"main": ".open-next/worker.js",
+	"compatibility_date": "2026-11-01",
+	// global_fetch_strictly_public: outbound fetch() can only reach the public internet (SSRF protection).
+	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+	"assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+	"observability": { "enabled": true },
+	// Public, non-secret settings. Secrets (LEADHUNTER_SECRET, GOOGLE_CLIENT_SECRET, TELEGRAM_BOT_TOKEN, ...)
+	// are set with `npx wrangler secret put NAME` or in the dashboard, never in this file.
+	"vars": {
+		"NEXT_PUBLIC_SUPABASE_URL": "https://gkxkjwjzdymvwivnsoad.supabase.co",
+		"NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_oyfMHgujbvt_jLwR70oWrQ_71eQdRf4",
+		"LEADHUNTER_ADMIN_ID": "645a0a2c-9109-4b76-8746-3a67661ba1a1"
+	}
+}

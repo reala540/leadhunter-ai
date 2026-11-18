@@ -1,6 +1,6 @@
 import dns from "node:dns";
 import net from "node:net";
-import { Agent, fetch } from "undici";
+import type { Agent as UndiciAgent } from "undici";
 
 // Server-side requests to business websites are untrusted: every hostname is resolved and every
 // connection is checked against private, loopback, link-local and reserved ranges at connect time,
@@ -61,10 +61,23 @@ function safeLookup(hostname: string, options: dns.LookupOptions, callback: Look
   });
 }
 
-const agent = new Agent({
-  connect: { lookup: safeLookup as unknown as typeof dns.lookup, timeout: 5000 },
-  headersTimeout: 8000, bodyTimeout: 8000, maxRedirections: 0,
-} as ConstructorParameters<typeof Agent>[0]);
+// On Cloudflare Workers the runtime's own fetch is used: the global_fetch_strictly_public
+// compatibility flag restricts it to the public internet. On Node.js an undici Agent with a
+// checking DNS lookup enforces the same rule at connect time.
+const onWorkers = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+let agent: UndiciAgent | null = null;
+
+async function guardedFetch(url: URL, timeoutMs: number): Promise<Response> {
+  const init = { redirect: "manual" as const, signal: AbortSignal.timeout(timeoutMs),
+    headers: { "User-Agent": userAgent, Accept: "text/html,application/xhtml+xml,text/plain;q=0.8" } };
+  if (onWorkers) return fetch(url, init);
+  const undici = await import("undici");
+  agent ??= new undici.Agent({
+    connect: { lookup: safeLookup as unknown as typeof dns.lookup, timeout: 5000 },
+    headersTimeout: 8000, bodyTimeout: 8000,
+  });
+  return undici.fetch(url, { ...init, dispatcher: agent }) as unknown as Response;
+}
 
 export const userAgent = "LeadHunterBot/1.0 (business website verification; respects robots.txt)";
 
@@ -110,10 +123,7 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, maxBytes: num
 async function rawFetch(url: URL, maxBytes: number, timeoutMs: number) {
   let current = url;
   for (let hop = 0; hop <= 4; hop++) {
-    const response = await fetch(current, {
-      dispatcher: agent, redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
-      headers: { "User-Agent": userAgent, Accept: "text/html,application/xhtml+xml,text/plain;q=0.8" },
-    });
+    const response = await guardedFetch(current, timeoutMs);
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       void response.body?.cancel().catch(() => {});
       const next = safeUrl(new URL(response.headers.get("location") ?? "", current).href);
@@ -184,6 +194,19 @@ export const safeFetchPage: PageFetcher = async (value) => {
 };
 
 export async function resolvesPublicly(host: string): Promise<boolean> {
+  if (onWorkers) {
+    // DNS-over-HTTPS lookup through Cloudflare's resolver (one subrequest).
+    try {
+      const response = await fetch("https://cloudflare-dns.com/dns-query?" + new URLSearchParams({ name: host, type: "A" }), {
+        headers: { Accept: "application/dns-json" }, signal: AbortSignal.timeout(4000),
+      });
+      const json = await response.json() as { Status?: number; Answer?: { type: number; data: string }[] };
+      const addresses = (json.Answer ?? []).filter((answer) => answer.type === 1).map((answer) => answer.data);
+      return json.Status === 0 && addresses.length > 0 && addresses.every(isPublicAddress);
+    } catch {
+      return false;
+    }
+  }
   try {
     const addresses = await dns.promises.lookup(host, { all: true });
     return addresses.length > 0 && addresses.every(({ address }) => isPublicAddress(address));

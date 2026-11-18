@@ -158,3 +158,8 @@ vite.config.ts.timestamp-*
 
 next-env.d.ts
 .vercel/
+
+# Cloudflare / OpenNext
+.open-next
+.wrangler
+.dev.vars

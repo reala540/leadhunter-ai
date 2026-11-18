@@ -17,7 +17,7 @@ Checks: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm r
 
 ## Deployment
 
-See [API_SETUP.md](API_SETUP.md) for every key, step by step, and the deployment options. Supabase migrations are in `supabase/migrations/`.
+Hosted free on Cloudflare Workers via OpenNext: `npm run cf:deploy`. See [API_SETUP.md](API_SETUP.md) for every key and the deployment steps. Supabase migrations are in `supabase/migrations/`.
 
 ## Status
 

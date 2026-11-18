@@ -155,7 +155,7 @@ export function domainCandidates(name: string, country: string) {
   const all = nameTokens(name);
   const slugs = [...new Set([all.join(""), tokens.join(""), all.join("-")])].filter((slug) => slug.length >= 4 && slug.length <= 50);
   const tlds = { US: ["com", "net", "us"], GB: ["co.uk", "com", "uk"], CA: ["ca", "com"], AU: ["com.au", "au", "com"] }[country] ?? ["com"];
-  return slugs.flatMap((slug) => tlds.map((tld) => slug + "." + tld)).slice(0, 8);
+  return slugs.flatMap((slug) => tlds.map((tld) => slug + "." + tld)).slice(0, 6);
 }
 
 export interface CheckRecord { kind: "website" | "contact"; method: "source_link" | "domain_guess" | "web_search" | "site_page"; url: string | null; verdict: string; reasoning: string; signals: Record<string, unknown> }

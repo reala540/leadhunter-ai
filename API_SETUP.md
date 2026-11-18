@@ -1,7 +1,7 @@
 # Service setup — step by step
 
 Everything below is free. Only steps 1–4 are required to run the full workflow; steps 5–7 are optional.
-Never paste keys into chat, Git, or CSV files. Enter them only in Vercel → Project → Settings → Environment Variables (or `.env.local` for local development).
+Never paste keys into chat, Git, or CSV files. Enter them only as Cloudflare secrets (`npx wrangler secret put NAME` or dashboard → Worker → Settings → Variables & Secrets), or in `.env.local` for local development.
 
 | Variable | Required | Where it comes from |
 | --- | --- | --- |
@@ -9,7 +9,7 @@ Never paste keys into chat, Git, or CSV files. Enter them only in Vercel → Pro
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Supabase → Project Settings → API Keys (`sb_publishable_…`) |
 | `LEADHUNTER_ADMIN_ID` | Yes | Supabase → Authentication → Users → your user's UID |
 | `LEADHUNTER_SECRET` | For Gmail | You generate it (step 2) |
-| `APP_URL` | For Gmail | Your Vercel URL, e.g. `https://leadhunter-ai.vercel.app` |
+| `APP_URL` | For Gmail | Your app URL, e.g. `https://leadhunter-ai.<subdomain>.workers.dev` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | For sending email | Google Cloud Console (step 4) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Optional | Telegram @BotFather (step 5) |
 | `BRAVE_SEARCH_API_KEY` | Optional | Brave Search API (step 6) |
@@ -26,14 +26,19 @@ Never paste keys into chat, Git, or CSV files. Enter them only in Vercel → Pro
 
 Generate 48 random characters and store them as `LEADHUNTER_SECRET`. It encrypts the stored Gmail token. On macOS/Linux run `openssl rand -base64 36`; on Windows PowerShell run `[Convert]::ToBase64String((1..36 | % {Get-Random -Max 256}))`. If you change it later, reconnect Gmail.
 
-## 3. Deploy on Vercel (Hobby plan, $0)
+## 3. Hosting on Cloudflare Workers (free plan, commercial use allowed)
 
-1. vercel.com → Add New → Project → import `reala540/leadhunter-ai` (framework: Next.js, defaults for install/build).
-2. Add the variables from the table above for the **Production** environment, then deploy.
-3. Copy the production URL (e.g. `https://leadhunter-ai.vercel.app`), set it as `APP_URL`, and redeploy.
-4. Open `/login` and sign in with the administrator account.
+The app is deployed to Cloudflare Workers with the OpenNext adapter (`wrangler.jsonc`, `open-next.config.ts`). The public settings (Supabase URL, publishable key, admin ID) live in `wrangler.jsonc`; secrets are stored encrypted in Cloudflare.
 
-**Licensing note:** Vercel's Hobby plan is limited to personal, non-commercial use. A tool used to sell websites is commercial use, so strictly it needs Vercel Pro (paid). $0 alternatives that allow commercial use include Cloudflare Workers (free plan, via the OpenNext adapter) and Netlify's free plan. The app needs only the Node.js runtime, so it is portable.
+**Free plan limits:** 100,000 requests/day, 50 outgoing requests per page load, and 10 ms of CPU per request. Network waiting does not count; Cloudflare tolerates occasional overruns but stops a Worker that exceeds the limit consistently. A single-user workspace stays far below the request limits. If you ever see "Error 1102 (exceeded CPU)", the Workers Paid plan ($5/month) removes it.
+
+**Deploy from your computer** (Node.js 22+):
+1. `npm ci`
+2. `npx wrangler login`
+3. `npm run cf:deploy` — prints the URL, e.g. `https://leadhunter-ai.<your-subdomain>.workers.dev`.
+4. Set secrets (each command prompts for the value): `npx wrangler secret put LEADHUNTER_SECRET`, then `APP_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` as needed.
+
+**Or deploy automatically on every push:** Cloudflare dashboard → Workers & Pages → `leadhunter-ai` → Settings → Builds → Connect → choose `reala540/leadhunter-ai`, build command `npx opennextjs-cloudflare build`, deploy command `npx opennextjs-cloudflare deploy`. Runtime secrets go under Settings → Variables & Secrets.
 
 ## 4. Gmail OAuth (free)
 
@@ -41,7 +46,7 @@ Generate 48 random characters and store them as `LEADHUNTER_SECRET`. It encrypts
 2. APIs & Services → Library → enable **Gmail API**.
 3. APIs & Services → OAuth consent screen (Google Auth Platform): choose **External**, app name "LeadHunter", your email as support and developer contact. Under **Audience**, add your Gmail address as a **test user**.
 4. Data access / Scopes: add `https://www.googleapis.com/auth/gmail.send` and `https://www.googleapis.com/auth/gmail.metadata`.
-5. Clients → Create client → **Web application**. Authorized redirect URI: `APP_URL/api/gmail/callback` (e.g. `https://leadhunter-ai.vercel.app/api/gmail/callback`). For local testing also add `http://localhost:3000/api/gmail/callback`.
+5. Clients → Create client → **Web application**. Authorized redirect URI: `APP_URL/api/gmail/callback` (e.g. `https://leadhunter-ai.<subdomain>.workers.dev/api/gmail/callback`). For local testing also add `http://localhost:3000/api/gmail/callback`.
 6. Copy the Client ID and Client secret into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, redeploy, then open **Settings → Connect Gmail** in the app.
 
 While the consent screen is in **Testing** mode, Google expires the refresh token after 7 days, so you reconnect weekly. To avoid this, publish the app (Audience → Publish app). Unverified apps show a warning screen to you only; that is acceptable for a single personal account.
@@ -53,13 +58,13 @@ Gmail's sending limits apply (about 500 messages/day for consumer accounts). The
 1. In Telegram, message **@BotFather**, send `/newbot`, choose a name and username. Copy the token into `TELEGRAM_BOT_TOKEN`.
 2. Open a chat with your new bot and send it any message.
 3. Visit `https://api.telegram.org/bot<TOKEN>/getUpdates` in your browser and copy `result[0].message.chat.id` into `TELEGRAM_CHAT_ID`.
-4. Redeploy and use **Settings → Send a test notification**. You are notified when verification jobs finish, emails are sent, replies arrive and deals are won.
+4. Use **Settings → Send a test notification** in the app. You are notified when verification jobs finish, emails are sent, replies arrive and deals are won.
 
 ## 6. Brave Search API (optional)
 
 Without a search key, verification checks the source link and likely domains derived from the business name. A search key also finds websites on unrelated domains. Brave replaced its free tier with a monthly credit in 2026 (roughly $5 ≈ 1,000 searches). It requires a card; set a spending limit of $0 above the credit to stay at $0.
 1. api-dashboard.search.brave.com → sign up → choose the Search plan → create an API key.
-2. Set `BRAVE_SEARCH_API_KEY` and redeploy. Each verified lead uses one search.
+2. Set `BRAVE_SEARCH_API_KEY` as a secret. Each verified lead uses one search.
 
 ## 7. AI-assisted drafts (optional, paid)
 
@@ -71,4 +76,4 @@ Discovery uses the public Overpass API; no key is needed. Searches are limited t
 
 ## Restricted cloud environments
 
-If a sandbox restricts egress, allow the Supabase project host and `overpass-api.de`. Website verification fetches arbitrary business websites, so run it from Vercel (unrestricted egress) rather than a restricted sandbox.
+If a sandbox restricts egress, allow the Supabase project host and `overpass-api.de`. Website verification fetches arbitrary business websites, so run it from the deployed app rather than a restricted sandbox.
