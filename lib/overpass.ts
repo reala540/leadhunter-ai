@@ -11,13 +11,31 @@ export const osmCategories = {
   florist: ["shop", "florist"],
   car_repair: ["shop", "car_repair"],
   dentist: ["amenity", "dentist"],
+  fast_food: ["amenity", "fast_food"],
+  pub: ["amenity", "pub"],
+  veterinary: ["amenity", "veterinary"],
+  beauty_salon: ["shop", "beauty"],
+  barber: ["shop", "hairdresser"],
+  butcher: ["shop", "butcher"],
+  clothes: ["shop", "clothes"],
+  laundry: ["shop", "laundry"],
+  car_wash: ["amenity", "car_wash"],
+  gym: ["leisure", "fitness_centre"],
+  plumber: ["craft", "plumber"],
+  electrician: ["craft", "electrician"],
+  carpenter: ["craft", "carpenter"],
+  painter: ["craft", "painter"],
+  photographer: ["craft", "photographer"],
+  tailor: ["craft", "tailor"],
 } as const;
+export type OsmCategory = keyof typeof osmCategories;
 
 const searchSchema = z.object({
   country: z.enum(["US", "GB", "CA", "AU"]),
   city: z.string().trim().normalize().min(1).max(100).regex(/^[\p{L}\p{M}\d .'’()-]+$/u),
-  category: z.enum(["restaurant", "cafe", "bakery", "hairdresser", "florist", "car_repair", "dentist"]),
+  category: z.enum(Object.keys(osmCategories) as [OsmCategory, ...OsmCategory[]]),
   limit: z.number().int().min(1).max(100),
+  target: z.enum(["no_website", "all"]).default("no_website"),
 });
 
 type Search = z.infer<typeof searchSchema>;
@@ -33,7 +51,7 @@ rel(area.country)["boundary"="administrative"]["name"=${JSON.stringify(search.ci
 .cities out ids 2;
 if (cities.count(relations) == 1) {
   .cities map_to_area -> .city;
-  nwr(area.city)["${key}"="${value}"]["name"];
+  nwr(area.city)["${key}"="${value}"]["name"]${search.target === "no_website" ? '[!"website"][!"contact:website"][!"url"]' : ""};
   out tags ${search.limit};
 }`;
 }

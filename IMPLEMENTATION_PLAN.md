@@ -1,7 +1,8 @@
 # Implementation plan
 
-1. Establish a Next.js workspace and a single-administrator Supabase boundary.
-2. Import permitted business data with validation, conservative deduplication and source evidence.
-3. Expose dashboard metrics, discovery filters and lead review.
-4. Verify the build and core behavior, then validate live credentials and real imports separately.
-5. Defer verification enrichment, outreach, notifications and sales operations to their specified phases.
+1. ✅ Next.js workspace and single-administrator Supabase boundary.
+2. ✅ Permitted discovery (CSV, OpenStreetMap) with deduplication and provenance.
+3. ✅ Independent website/contact verification, review, bulk actions, audit history, resumable jobs.
+4. ✅ Outreach: grounded drafts, approval, country eligibility, suppression, Gmail OAuth sending, reply tracking.
+5. ✅ Sales: pipeline, deals, revenue, dashboard metrics, Telegram notifications.
+6. ⏳ Live validation on the deployed app and a 50–100 lead real-data run (see TEST_REPORT.md).

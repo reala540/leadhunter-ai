@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { decrypt, encrypt } from "../lib/crypto";
+import { checkEligibility, type EligibilityInput } from "../lib/eligibility";
+import { buildMime } from "../lib/gmail";
+import { complianceFooter, generateDraft, templateDraft } from "../lib/outreach";
+
+const base: EligibilityInput = {
+  country: "US", reviewStatus: "qualified", websiteVerdict: "no_website_found", entityType: "unknown",
+  contact: { status: "source_listed", source: "listing", noMarketingNotice: false }, suppressed: false,
+  sender: { senderName: "Sam", businessName: "Sam Sites", postalAddress: "1 Main St, Albany NY" }, confirmedPublication: false,
+};
+
+test("applies country-specific outreach rules", () => {
+  assert.equal(checkEligibility(base).eligible, true);
+  assert.equal(checkEligibility({ ...base, reviewStatus: "new" }).eligible, false);
+  assert.equal(checkEligibility({ ...base, suppressed: true }).eligible, false);
+  assert.equal(checkEligibility({ ...base, contact: { ...base.contact!, noMarketingNotice: true } }).eligible, false);
+  assert.equal(checkEligibility({ ...base, sender: { ...base.sender, postalAddress: "" } }).eligible, false);
+  assert.equal(checkEligibility({ ...base, country: "GB" }).eligible, false);
+  assert.equal(checkEligibility({ ...base, country: "GB", entityType: "corporate" }).eligible, true);
+  for (const country of ["CA", "AU"]) {
+    assert.equal(checkEligibility({ ...base, country }).eligible, false);
+    assert.equal(checkEligibility({ ...base, country, confirmedPublication: true }).eligible, true);
+  }
+  assert.ok(checkEligibility({ ...base, websiteVerdict: "owned" }).warnings.length > 0);
+});
+
+test("encrypts tokens with authenticated encryption", () => {
+  process.env.LEADHUNTER_SECRET = "x".repeat(40);
+  const sealed = encrypt("refresh-token");
+  assert.notEqual(sealed, "refresh-token");
+  assert.equal(decrypt(sealed), "refresh-token");
+  const tampered = sealed.slice(0, -2) + (sealed.endsWith("A") ? "BB" : "AA");
+  assert.throws(() => decrypt(tampered));
+});
+
+test("builds safe MIME with unsubscribe headers and no header injection", () => {
+  const raw = Buffer.from(buildMime({ from: "me@example.org", fromName: "Sam — Sites", to: "x@example.org\r\nBcc: victim@example.org",
+    subject: "Hello\r\nBcc: other@example.org", body: "Hi there", unsubscribeUrl: "https://app.example/api/unsubscribe?token=abc" }), "base64url").toString();
+  assert.doesNotMatch(raw, /\r\nBcc:/);
+  assert.match(raw, /List-Unsubscribe: <https:\/\/app\.example\/api\/unsubscribe\?token=abc>/);
+  assert.match(raw, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/);
+  assert.match(raw, /From: =\?UTF-8\?B\?/);
+});
+
+test("drafts are grounded in verified facts and fall back to templates without AI", async () => {
+  delete process.env.ANTHROPIC_API_KEY;
+  const facts = { name: "Rosie's Bakery", city: "Bristol", category: "bakery", verdict: "third_party_only", website: null,
+    listedWebsite: "https://www.facebook.com/rosies", checkedAt: "2026-11-18T00:00:00Z", senderName: "Sam", senderBusiness: "Sam Sites", offer: "" };
+  const draft = await generateDraft(facts);
+  assert.equal(draft.generatedBy, "template");
+  assert.match(draft.body, /facebook\.com/);
+  assert.match(templateDraft({ ...facts, verdict: "no_website_found" }).body, /couldn't find a website/);
+  assert.match(complianceFooter({ senderName: "Sam", businessName: "Sam Sites", postalAddress: "1 Main St" }, "https://u"), /1 Main St[\s\S]*https:\/\/u/);
+});

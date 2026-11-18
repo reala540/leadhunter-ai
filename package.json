@@ -23,6 +23,7 @@
     "node": ">=22.12"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.10.0",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.0",
     "libphonenumber-js": "^1.13.16",
@@ -30,6 +31,7 @@
     "papaparse": "^5.7.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "undici": "^8.12.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {

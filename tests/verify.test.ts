@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { isPublicAddress, robotsAllows, safeUrl } from "../lib/net";
+import { assessOwnership, domainCandidates, extractPage, verifyBusiness, type LeadFacts } from "../lib/verify";
+
+const lead: LeadFacts = { name: "Rosie's Bakery Ltd", country: "GB", city: "Bristol", address: "12 Park Street",
+  website: null, website_status: "unknown", email: null, phone: "+441179000000" };
+const page = (body: string, finalUrl = "https://rosiesbakery.co.uk/") => ({ url: finalUrl, finalUrl, status: 200, contentType: "text/html", body });
+const ownedHtml = `<html><head><title>Rosie&#39;s Bakery | Fresh bread in Bristol</title></head><body>
+  <p>Visit us at 12 Park Street, Bristol.</p><a href="tel:+44 117 900 0000">Call</a>
+  <a href="mailto:hello@rosiesbakery.co.uk">Email</a><a href="/contact">Contact us</a><script>var x="spam@evil.com"</script></body></html>`;
+
+test("rejects private, reserved and mapped addresses and unsafe URLs", () => {
+  for (const ip of ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "::", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "64:ff9b::a00:1", "2001:db8::1"]) {
+    assert.equal(isPublicAddress(ip), false, ip);
+  }
+  for (const ip of ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"]) assert.equal(isPublicAddress(ip), true, ip);
+  for (const url of ["ftp://example.com", "http://127.0.0.1/", "http://[::1]/", "https://user:pw@example.com", "https://example.com:8080/", "http://router.local/", "http://intranet/"]) {
+    assert.equal(safeUrl(url), null, url);
+  }
+  assert.equal(safeUrl("https://Example.com/a#b")?.href, "https://example.com/a");
+});
+
+test("honours robots.txt rules for our agent and wildcards", () => {
+  const robots = "User-agent: *\nDisallow: /private\nAllow: /private/ok\n\nUser-agent: OtherBot\nDisallow: /";
+  assert.equal(robotsAllows(robots, "/"), true);
+  assert.equal(robotsAllows(robots, "/private/x"), false);
+  assert.equal(robotsAllows(robots, "/private/ok/page"), true);
+  assert.equal(robotsAllows("User-agent: LeadHunterBot\nDisallow: /", "/anything"), false);
+  assert.equal(robotsAllows("User-agent: *\nDisallow: /*.pdf$", "/menu.pdf"), false);
+});
+
+test("extracts contacts and confirms ownership from matching phone and address", () => {
+  const evidence = extractPage(page(ownedHtml), "GB");
+  assert.equal(evidence.title, "Rosie's Bakery | Fresh bread in Bristol");
+  assert.deepEqual(evidence.emails, ["hello@rosiesbakery.co.uk"]);
+  assert.ok(evidence.phones.includes("+441179000000"));
+  assert.deepEqual(evidence.contactLinks, ["https://rosiesbakery.co.uk/contact"]);
+  const assessment = assessOwnership(lead, evidence);
+  assert.equal(assessment.verdict, "owned");
+  assert.ok(assessment.signals.phone && assessment.signals.address && assessment.signals.nameInTitle);
+});
+
+test("distinguishes parked, unrelated and ambiguous pages", () => {
+  assert.equal(assessOwnership(lead, extractPage(page("<title>rosiesbakery.co.uk is for sale</title><p>This domain may be for sale. Buy this domain.</p>"), "GB")).verdict, "parked");
+  assert.equal(assessOwnership(lead, extractPage(page("<title>Acme Plumbing</title><p>Plumbers in Leeds</p>", "https://acme.example/"), "GB")).verdict, "unrelated");
+  assert.equal(assessOwnership(lead, extractPage(page("<title>Rosie's Bakery</title><p>Cakes in Manchester</p>", "https://cakes.example/"), "GB")).verdict, "ambiguous");
+  assert.equal(extractPage(page("<p>We do not accept unsolicited marketing emails.</p>"), "GB").noMarketing, true);
+});
+
+test("suggests country-specific domains from the business name", () => {
+  const domains = domainCandidates(lead.name, "GB");
+  assert.ok(domains.includes("rosiesbakery.co.uk"));
+  assert.ok(domains.every((domain) => !domain.includes("ltd")));
+  assert.ok(domainCandidates("Joe's Pizza", "AU").includes("joespizza.com.au"));
+});
+
+test("verification finds an owned site by domain guess and corroborates contacts", async () => {
+  const fetched: string[] = [];
+  const result = await verifyBusiness({ ...lead, email: "hello@rosiesbakery.co.uk" }, {
+    resolves: async (host) => host === "rosiesbakery.co.uk",
+    fetchPage: async (url) => {
+      fetched.push(url);
+      return url.endsWith("/contact") ? page("<p>Call 0117 900 0000 or bookings@rosiesbakery.co.uk</p>", url) : page(ownedHtml, url);
+    },
+  });
+  assert.equal(result.verdict, "owned");
+  assert.equal(result.website, "https://rosiesbakery.co.uk/");
+  assert.deepEqual(fetched, ["https://rosiesbakery.co.uk/", "https://rosiesbakery.co.uk/contact"]);
+  const email = result.contacts.find((contact) => contact.value === "hello@rosiesbakery.co.uk");
+  assert.equal(email?.status, "corroborated");
+  assert.ok(result.contacts.some((contact) => contact.value === "bookings@rosiesbakery.co.uk" && contact.source === "website"));
+  assert.ok(result.checks.every((check) => check.reasoning.length > 0));
+});
+
+test("verification reports prospects: no website, social-only, unreachable", async () => {
+  const none = await verifyBusiness(lead, { resolves: async () => false, fetchPage: async () => { throw new Error("unexpected"); } });
+  assert.equal(none.verdict, "no_website_found");
+  assert.equal(none.contacts.find((contact) => contact.kind === "phone")?.status, "source_listed");
+
+  const social = await verifyBusiness({ ...lead, website: "https://www.facebook.com/rosies" }, {
+    resolves: async () => false, fetchPage: async () => { throw new Error("must not fetch social sites"); } });
+  assert.equal(social.verdict, "third_party_only");
+
+  const down = await verifyBusiness({ ...lead, website: "https://rosies-old.example/" }, {
+    resolves: async () => false, fetchPage: async () => { throw new Error("ECONNREFUSED"); } });
+  assert.equal(down.verdict, "unreachable");
+
+  const searched = await verifyBusiness(lead, {
+    resolves: async () => false,
+    search: async () => ["https://www.yelp.co.uk/biz/rosies", "https://rosies-bristol.example/"],
+    fetchPage: async (url) => page(ownedHtml, url),
+  });
+  assert.equal(searched.verdict, "owned");
+  assert.equal(searched.checks.find((check) => check.verdict === "owned")?.method, "web_search");
+});

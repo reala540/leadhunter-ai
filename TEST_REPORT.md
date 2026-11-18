@@ -1,15 +1,31 @@
-# Phase 1 test report
+# Test report — 2026-11-18
+
+## Automated checks (this branch)
 
 | Check | Result |
 | --- | --- |
-| `npm ci` | Passed during initial setup. Dependencies unchanged in this update. |
 | `npm run lint` | Passed |
 | `npm run typecheck` | Passed |
-| `npm test` | 9 passed, 0 failed |
-| `npm run build` | Passed |
+| `npm test` | 21 passed, 0 failed |
+| `npm run build` | Passed (17 routes) |
 | `npm run test:e2e` | 1 passed, 0 failed |
-| Development startup | The sign-in page returned the expected missing-configuration message |
 
-The test suite ran the migration in PGlite to exercise import atomicity, deduplication, provenance, request throttling, authorized fixture updates and deletion, and access control. Provider tests covered bounded queries, contact and website evidence, duplicate identity, no results, ambiguous boundaries and rate limits. The HTTP suite launched the production build against a local Supabase-shaped fixture. It exercised anonymous redirects, bad credentials, administrator sign-in, the empty leads view, invalid CSV rejection, a successful import submission and receipt, and attributed CSV export with formula escaping.
+**Unit and database tests** cover: CSV and OpenStreetMap normalization; IP-range blocking (private, loopback, link-local, CGNAT, IPv4-mapped, NAT64, documentation), unsafe URLs, robots.txt rules; HTML extraction of titles, emails, telephones and contact links; ownership verdicts (owned, parked, unrelated, ambiguous); domain guessing; end-to-end verification through domain guess, web search, social-only, unreachable and no-website paths with contact corroboration; country eligibility rules; AES-GCM token encryption and tamper detection; MIME header-injection resistance and unsubscribe headers; template drafts. The workflow migration was run in PGlite to verify audited review changes, draft-only inserts, blocked status jumps, immutable approved and sent messages, suppression, do-not-contact and daily-limit enforcement, reply recording, anonymous unsubscribe by token, deal auditing, and complete isolation from a second user.
 
-Hosted Supabase setup, authentication and database operations still need validation. The cloud egress proxy returned HTTP 403 for the Overpass connection, so no live discovery result or 50–100 record import was verified. Vercel deployment was not exercised.
+**HTTP end-to-end test** (production build against a Supabase-shaped fixture): all private routes, including `/jobs`, `/outreach`, `/pipeline`, `/settings` and `/api/gmail/connect`, redirect anonymous users to `/login`; the public unsubscribe page renders and rejects invalid tokens; sign-in, dashboard, leads, CSV import and attributed export work.
+
+## Live Supabase project `leadhunter-ai`
+
+| Check | Result |
+| --- | --- |
+| Migrations 001–003 present | Verified (003 applied 2026-11-18) |
+| Administrator user and profile | Verified (`profiles` row added 2026-11-18) |
+| Admin recognised by RLS helpers (`is_admin`, Overpass cooldown RPC) | Verified with a simulated admin JWT, rolled back |
+| Import → qualify → draft → approve; unapproved and suppressed sends refused | Verified in a rolled-back transaction; the message never left `approved` |
+| Security advisor | Remaining findings are intentional: SECURITY DEFINER RPCs check the admin profile; `unsubscribe` is public by design and token-gated |
+
+## Not yet verified
+
+- Hosted sign-in in a browser (requires the administrator password and a deployed URL).
+- A real OpenStreetMap search and real website verification: this development sandbox can reach Supabase, but connections to `overpass-api.de` are reset and arbitrary business websites are blocked by its egress policy. Run both from the deployed app.
+- The 50–100 real lead milestone, Gmail OAuth, Telegram and Brave with real credentials.

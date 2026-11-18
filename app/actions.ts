@@ -59,7 +59,7 @@ export async function searchOpenStreetMap(form: FormData) {
   const db = await requireAdmin(true);
   const search = parseOsmSearch({
     country: form.get("country"), city: form.get("city"), category: form.get("category"),
-    limit: Number(form.get("limit")),
+    limit: Number(form.get("limit")), target: form.get("target") || undefined,
   });
   const fail = (message: string): never => redirect("/discover?error=" + encodeURIComponent(message));
   if (!search.success) return fail("Select a country and category, enter an exact city name and choose a limit from 1 to 100.");
@@ -80,7 +80,7 @@ export async function searchOpenStreetMap(form: FormData) {
     return fail(message);
   }
 
-  if (!result.records.length) return fail("The search returned no importable businesses. Try another category or city.");
+  if (!result.records.length) return fail("The search returned no importable businesses. Try another category or city, or include all businesses.");
   const { data, error } = await db.rpc("import_osm_businesses", {
     records: result.records, total_scanned: result.scanned,
     invalid_rows: result.invalid, excluded_rows: result.excluded,

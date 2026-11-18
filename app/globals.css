@@ -15,3 +15,10 @@ button { @apply w-fit cursor-pointer rounded-md bg-sky-800 px-4 py-2 font-semibo
 .notice { @apply rounded-md border border-amber-500 p-3; }
 th, td { @apply px-3 py-2.5 text-left; }
 tbody tr { @apply border-t border-slate-200 dark:border-slate-800; }
+textarea { @apply rounded-md border border-slate-400 bg-white px-3 py-2 text-slate-950 dark:bg-slate-900 dark:text-slate-100; }
+button.secondary { @apply bg-slate-200 text-slate-900 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600; }
+button.danger { @apply bg-red-700 hover:bg-red-600; }
+.success { @apply rounded-md border border-emerald-600 p-3; }
+.badge { @apply inline-block rounded-full bg-slate-200 px-2 py-0.5 text-xs font-semibold text-slate-900 dark:bg-slate-700 dark:text-slate-100; }
+.badge.good { @apply bg-emerald-100 text-emerald-900 dark:bg-emerald-900 dark:text-emerald-100; }
+.badge.warn { @apply bg-amber-100 text-amber-900 dark:bg-amber-900 dark:text-amber-100; }

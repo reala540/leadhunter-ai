@@ -1,0 +1,5 @@
+export const reviewLabels = { new: "New", reviewing: "Reviewing", qualified: "Qualified", poor_fit: "Poor fit", do_not_contact: "Do not contact" } as const;
+export const stageLabels = { prospect: "Prospect", contacted: "Contacted", replied: "Replied", interested: "Interested", proposal: "Proposal", won: "Won", lost: "Lost" } as const;
+export const contactStatusLabels = { source_listed: "Listed by source", corroborated: "Corroborated on own site", conflict: "Conflicts with website", confirmed: "Confirmed manually", rejected: "Rejected" } as const;
+export const money = (cents: number, currency: string) => new Intl.NumberFormat("en", { style: "currency", currency }).format(cents / 100);
+export const day = (value: string | null) => value ? new Date(value).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "—";

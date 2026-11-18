@@ -8,6 +8,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <Link href="/dashboard" className="font-bold">LeadHunter AI</Link>
         <nav aria-label="Workspace" className="flex flex-wrap items-center gap-4 text-sm">
           <Link href="/dashboard">Dashboard</Link><Link href="/discover">Discover</Link><Link href="/leads">Leads</Link>
+          <Link href="/jobs">Jobs</Link><Link href="/outreach">Outreach</Link><Link href="/pipeline">Pipeline</Link><Link href="/settings">Settings</Link>
           <form action={signOut}><button>Sign out</button></form>
         </nav>
       </div>

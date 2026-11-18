@@ -26,9 +26,12 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       <p className="text-sm sm:col-span-2">Enter an exact city boundary name. Coverage varies by city and category. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, ODbL.</p>
       <label>Country<select name="country" required defaultValue=""><option value="" disabled>Choose a country</option><option value="US">United States</option><option value="GB">United Kingdom</option><option value="CA">Canada</option><option value="AU">Australia</option></select></label>
       <label>City<input name="city" maxLength={100} required /></label>
-      <label>Business category<select name="category">{Object.keys(osmCategories).map((category) => <option key={category} value={category}>{category.replaceAll("_", " ")}</option>)}</select></label>
+      <label>Business category<select name="category">{Object.keys(osmCategories).sort().map((category) => <option key={category} value={category}>{category.replaceAll("_", " ")}</option>)}</select></label>
       <label>Record limit<input name="limit" type="number" defaultValue={50} min={1} max={100} required /></label>
-      <Submit label="Search and import" />
+      <label>Businesses to include<select name="target" defaultValue="no_website">
+        <option value="no_website">Only businesses with no website listed (best prospects)</option>
+        <option value="all">All businesses</option></select></label>
+      <Submit label="Search and import" pendingLabel="Searching…" />
     </form>
     <form action={importCsv} className="panel grid gap-4 sm:grid-cols-2">
       <h2 className="sm:col-span-2">Import a CSV</h2>
@@ -43,7 +46,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       <label>Record limit<input name="limit" type="number" defaultValue={100} min={1} max={500} required /></label>
       <label className="flex-row"><input name="hasEmail" type="checkbox" /> Has public email</label>
       <label className="flex-row"><input name="hasPhone" type="checkbox" /> Has public telephone</label>
-      <Submit />
+      <Submit pendingLabel="Importing…" />
     </form>
   </Shell>;
 }

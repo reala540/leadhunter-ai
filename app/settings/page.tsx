@@ -1,0 +1,56 @@
+import { requireAdmin } from "../../lib/auth";
+import { integrationStatus } from "../../lib/config";
+import { Flash } from "../flash";
+import { day } from "../labels";
+import { Shell } from "../shell";
+import { addSuppression, disconnectGmail, removeSuppression, saveSettings, testTelegram } from "../workflow";
+
+export default async function Settings({ searchParams }: { searchParams: Promise<{ error?: string; notice?: string }> }) {
+  const db = await requireAdmin();
+  const flash = await searchParams;
+  const [settings, suppressions] = await Promise.all([
+    db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address").maybeSingle(),
+    db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(200),
+  ]);
+  const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 20, gmail_address: null };
+  return <Shell>
+    <h1>Settings</h1>
+    <Flash error={flash.error} notice={flash.notice} />
+    <section className="panel space-y-3">
+      <h2>Integrations</h2>
+      <ul className="space-y-1">{integrationStatus().map((item) => <li key={item.name}>
+        <span className={"badge " + (item.ready ? "good" : "warn")}>{item.ready ? "Configured" : "Not set"}</span> {item.name} — {item.required}</li>)}</ul>
+      <p className="text-sm">Integrations are configured with environment variables. See API_SETUP.md for step-by-step instructions.</p>
+    </section>
+    <form action={saveSettings} className="panel grid gap-4 sm:grid-cols-2">
+      <h2 className="sm:col-span-2">Sender identity</h2>
+      <p className="text-sm sm:col-span-2">Every email includes your name, business and a valid postal address (required by CAN-SPAM, CASL and the Spam Act), plus an unsubscribe link.</p>
+      <label>Your name<input name="sender_name" defaultValue={values.sender_name} maxLength={120} required /></label>
+      <label>Business name<input name="business_name" defaultValue={values.business_name} maxLength={160} required /></label>
+      <label className="sm:col-span-2">Postal address<input name="postal_address" defaultValue={values.postal_address} maxLength={400} required /></label>
+      <label className="sm:col-span-2">Your offer (used in drafts)<textarea name="offer" defaultValue={values.offer} maxLength={1000} rows={3} /></label>
+      <label>Daily sending limit<input name="daily_limit" type="number" min={1} max={200} defaultValue={values.daily_limit} required /></label>
+      <button className="self-end">Save settings</button>
+    </form>
+    <section className="panel space-y-3">
+      <h2>Gmail</h2>
+      {values.gmail_address ? <><p>Connected as <strong>{values.gmail_address}</strong>.</p>
+        <form action={disconnectGmail}><button className="danger">Disconnect Gmail</button></form></> :
+        <p><a href="/api/gmail/connect">Connect Gmail</a> — grants permission to send email and read message headers to detect replies.</p>}
+    </section>
+    <section className="panel space-y-3">
+      <h2>Telegram</h2>
+      <form action={testTelegram}><button className="secondary">Send a test notification</button></form>
+    </section>
+    <section className="panel space-y-3">
+      <h2>Suppression list</h2>
+      <form action={addSuppression} className="flex flex-wrap items-end gap-4">
+        <label>Email address<input name="email" type="email" required maxLength={320} /></label><button className="secondary">Suppress</button>
+      </form>
+      {suppressions.data?.length ? <ul className="space-y-1 text-sm">{suppressions.data.map((row) => <li key={row.email} className="flex flex-wrap items-center gap-3">
+        {row.email} <span className="badge">{row.reason}</span> {day(row.created_at)}
+        {row.reason === "manual" && <form action={removeSuppression}><input type="hidden" name="email" value={row.email} /><button className="secondary">Remove</button></form>}
+      </li>)}</ul> : <p>No suppressed addresses.</p>}
+    </section>
+  </Shell>;
+}

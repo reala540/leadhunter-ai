@@ -1,51 +1,164 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { requireAdmin } from "../../../lib/auth";
 import { evidenceScore, publicLink, websiteLabels } from "../../../lib/discovery";
+import { countryRules } from "../../../lib/eligibility";
+import { prospectVerdicts, verdictLabels } from "../../../lib/verify";
+import { Submit } from "../../discover/submit";
+import { Flash } from "../../flash";
+import { contactStatusLabels, day, money, reviewLabels, stageLabels } from "../../labels";
 import { Shell } from "../../shell";
+import { addContact, createDeal, createDraft, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
 
-export default async function Lead({ params }: { params: Promise<{ id: string }> }) {
+export const maxDuration = 60;
+
+export default async function Lead({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ error?: string; notice?: string }> }) {
   const db = await requireAdmin();
   const id = z.uuid().safeParse((await params).id);
   if (!id.success) notFound();
-  const [business, sources] = await Promise.all([
+  const flash = await searchParams;
+  const [business, sources, checks, contacts, events, deals, messages] = await Promise.all([
     db.from("businesses").select("*").eq("id", id.data).maybeSingle(),
     db.from("business_sources").select("id,source_url,source_id,evidence,collected_at,discovery_jobs(source_license)")
       .eq("business_id", id.data).order("collected_at", { ascending: false }).limit(100),
+    db.from("verification_checks").select("id,kind,method,url,verdict,reasoning,checked_at").eq("business_id", id.data).order("checked_at", { ascending: false }).limit(50),
+    db.from("business_contacts").select("id,kind,value,source,source_url,status,no_marketing_notice,observed_at").eq("business_id", id.data).order("kind").order("value"),
+    db.from("lead_events").select("id,kind,detail,created_at").eq("business_id", id.data).order("created_at", { ascending: false }).limit(50),
+    db.from("deals").select("id,title,amount_cents,currency,status,created_at").eq("business_id", id.data).order("created_at", { ascending: false }),
+    db.from("messages").select("id,subject,status,to_email,created_at,sent_at,replied_at").eq("business_id", id.data).order("created_at", { ascending: false }),
   ]);
   if (business.error) return <Shell><p role="alert" className="notice">Could not load this lead. Refresh to retry.</p></Shell>;
   if (!business.data) notFound();
 
   const lead = business.data;
   const website = lead.website ? publicLink(lead.website) : null;
+  const verified = lead.verified_website ? publicLink(lead.verified_website) : null;
   const status = lead.website_status as keyof typeof websiteLabels;
-  const descriptions = {
-    unknown: "The source supplied no website URL. The business may still have a website.",
-    third_party_only: "The supplied URL points to a third-party platform.",
-    website_candidate: "The source listed a website URL. Availability and ownership require review.",
-  };
+  const verdict = lead.website_verdict as keyof typeof verdictLabels;
+  const emails = (contacts.data ?? []).filter((contact) => contact.kind === "email" && contact.status !== "rejected");
   return <Shell>
+    <p><Link href="/leads">← All leads</Link></p>
     <h1>{lead.name}</h1>
-    <section className="panel space-y-3">
-      <h2>Business record</h2>
-      <p>{lead.category} · {[lead.address, lead.city, lead.region, lead.country].filter(Boolean).join(", ")}</p>
-      <p>Discovered <time dateTime={lead.discovered_at}>{new Date(lead.discovered_at).toISOString().slice(0, 10)}</time></p>
-      <p>{lead.email && <>Public email {lead.email}<br /></>}{lead.phone && <>Public telephone {lead.phone}</>}</p>
-      <p><strong>Evidence coverage {evidenceScore({ ...lead, website_status: status, address: lead.address, phone: lead.phone, email: lead.email })}/4</strong>
-        {" "}One point each for an address, telephone, email and a candidate website. This measures the fields present in the business record.</p>
-      <p><strong>{websiteLabels[status]}</strong> · {descriptions[status]}</p>
-      {website && <a href={website} rel="noreferrer">Open listed website</a>}
+    <Flash error={flash.error} notice={flash.notice} />
+    <div className="grid gap-6 lg:grid-cols-2">
+      <section className="panel space-y-3">
+        <h2>Business record</h2>
+        <p>{lead.category} · {[lead.address, lead.city, lead.region, lead.country].filter(Boolean).join(", ")}</p>
+        <p>Discovered <time dateTime={lead.discovered_at}>{day(lead.discovered_at)}</time></p>
+        <p>{lead.email && <>Listed email {lead.email}<br /></>}{lead.phone && <>Listed telephone {lead.phone}</>}</p>
+        <p><strong>Evidence coverage {evidenceScore({ ...lead, website_status: status })}/4</strong> — address, telephone, email and a candidate website in the source record.</p>
+        <p>Source website field: <strong>{websiteLabels[status]}</strong>{website && <> · <a href={website} rel="noreferrer">{website}</a></>}</p>
+      </section>
+      <section className="panel space-y-3">
+        <h2>Website verification</h2>
+        <p><span className={"badge " + (prospectVerdicts.includes(verdict) ? "good" : verdict === "ambiguous" ? "warn" : "")}>{verdictLabels[verdict]}</span>
+          {lead.verified_at && <> · checked {day(lead.verified_at)}</>}</p>
+        {verified && <p>Website found: <a href={verified} rel="noreferrer">{verified}</a></p>}
+        {prospectVerdicts.includes(verdict) && <p>This business is a likely website prospect.</p>}
+        <form action={verifyNow}><input type="hidden" name="id" value={lead.id} /><Submit label={lead.verified_at ? "Re-run verification" : "Verify website and contacts"} /></form>
+        <p className="text-sm">Checks the listed link, likely domains for the business name and (if configured) web search. Each page is matched against the listed name, telephone, address and city. Robots.txt is respected and social platforms are not fetched.</p>
+      </section>
+    </div>
+
+    <section className="panel space-y-4">
+      <h2>Review</h2>
+      <form action={updateLead} className="grid gap-4 sm:grid-cols-3">
+        <input type="hidden" name="id" value={lead.id} /><input type="hidden" name="name" value={lead.name} />
+        <label>Review status<select name="review_status" defaultValue={lead.review_status}>
+          {Object.entries(reviewLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label>Pipeline stage<select name="stage" defaultValue={lead.stage}>
+          {Object.entries(stageLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label>Legal entity type<select name="entity_type" defaultValue={lead.entity_type}>
+          <option value="unknown">Unknown</option><option value="corporate">Corporate (Ltd, PLC, LLP, Inc)</option><option value="sole_trader">Sole trader or partnership</option></select></label>
+        <label className="sm:col-span-3">Notes<textarea name="notes" defaultValue={lead.notes} maxLength={4000} rows={3} /></label>
+        <button>Save review</button>
+      </form>
     </section>
+
+    <section className="panel space-y-3">
+      <h2>Public contacts</h2>
+      {contacts.data?.length ? <div className="overflow-x-auto"><table className="w-full text-sm">
+        <thead><tr><th>Contact</th><th>Source</th><th>Status</th><th>Observed</th><th>Decision</th></tr></thead>
+        <tbody>{contacts.data.map((contact) => {
+          const link = contact.source_url ? publicLink(contact.source_url) : null;
+          return <tr key={contact.id}>
+            <th scope="row">{contact.kind === "email" ? "✉ " : "☎ "}{contact.value}{contact.no_marketing_notice && <><br /><span className="badge warn">Site refuses unsolicited messages</span></>}</th>
+            <td>{contact.source === "website" && link ? <a href={link} rel="noreferrer">Business website</a> : contact.source === "listing" ? "Source listing" : "Added manually"}</td>
+            <td>{contactStatusLabels[contact.status as keyof typeof contactStatusLabels]}</td>
+            <td>{day(contact.observed_at)}</td>
+            <td className="flex gap-2">{(["confirmed", "rejected"] as const).filter((next) => next !== contact.status).map((next) =>
+              <form key={next} action={setContactStatus}><input type="hidden" name="id" value={contact.id} /><input type="hidden" name="business" value={lead.id} />
+                <input type="hidden" name="status" value={next} /><button className="secondary">{next === "confirmed" ? "Confirm" : "Reject"}</button></form>)}</td>
+          </tr>;
+        })}</tbody></table></div> : <p>No contacts recorded yet. Run verification to collect contacts from the listing and the business website.</p>}
+      <form action={addContact} className="flex flex-wrap items-end gap-4">
+        <input type="hidden" name="business" value={lead.id} />
+        <label>Add a published email<input name="email" type="email" required maxLength={320} /></label>
+        <label>Where it is published (URL)<input name="source_url" type="url" maxLength={500} /></label>
+        <button className="secondary">Add contact</button>
+      </form>
+    </section>
+
+    <section className="panel space-y-3">
+      <h2>Outreach</h2>
+      <p className="text-sm">{countryRules[lead.country as keyof typeof countryRules]} Eligibility is checked again when you approve a draft.</p>
+      {emails.length ? <form action={createDraft} className="flex flex-wrap items-end gap-4">
+        <input type="hidden" name="business" value={lead.id} />
+        <label>Recipient<select name="email">{emails.map((contact) => <option key={contact.id} value={contact.value}>{contact.value}</option>)}</select></label>
+        <Submit label="Draft an email" />
+      </form> : <p>No usable email address. Verify the lead or add a published email first.</p>}
+      {Boolean(messages.data?.length) && <ul className="list-disc space-y-1 pl-5">{messages.data!.map((message) => <li key={message.id}>
+        <Link href={"/outreach?message=" + message.id}>{message.subject}</Link> · {message.status}{message.sent_at && <> · sent {day(message.sent_at)}</>}{message.replied_at && <> · replied {day(message.replied_at)}</>}
+      </li>)}</ul>}
+    </section>
+
+    <section className="panel space-y-3">
+      <h2>Deals</h2>
+      {deals.data?.map((deal) => <div key={deal.id} className="flex flex-wrap items-center gap-3">
+        <strong>{deal.title}</strong> {money(deal.amount_cents, deal.currency)} <span className="badge">{deal.status}</span>
+        {deal.status === "open" && (["won", "lost"] as const).map((next) => <form key={next} action={updateDeal}>
+          <input type="hidden" name="id" value={deal.id} /><input type="hidden" name="status" value={next} /><input type="hidden" name="return" value={"/leads/" + lead.id} />
+          <button className="secondary">Mark {next}</button></form>)}
+      </div>)}
+      <form action={createDeal} className="flex flex-wrap items-end gap-4">
+        <input type="hidden" name="business" value={lead.id} />
+        <label>Deal<input name="title" required maxLength={200} defaultValue={"Website for " + lead.name} /></label>
+        <label>Amount<input name="amount" type="number" min={0} step="0.01" required /></label>
+        <label>Currency<select name="currency" defaultValue={{ US: "USD", GB: "GBP", CA: "CAD", AU: "AUD" }[lead.country as string] ?? "USD"}>
+          <option>USD</option><option>GBP</option><option>CAD</option><option>AUD</option></select></label>
+        <button className="secondary">Add deal</button>
+      </form>
+    </section>
+
+    <section className="space-y-3">
+      <h2>Verification history</h2>
+      {checks.data?.length ? checks.data.map((check) => {
+        const link = check.url ? publicLink(check.url) : null;
+        return <article key={check.id} className="panel space-y-1 break-words text-sm">
+          <p><strong>{check.verdict.replaceAll("_", " ")}</strong> · {check.method.replaceAll("_", " ")} · {day(check.checked_at)}</p>
+          {link && <p><a href={link} rel="noreferrer">{link}</a></p>}
+          <p>{check.reasoning}</p>
+        </article>;
+      }) : <p className="panel">No checks yet.</p>}
+    </section>
+
+    <section className="space-y-3">
+      <h2>Activity</h2>
+      {events.data?.length ? <ul className="panel list-disc space-y-1 pl-8 text-sm">{events.data.map((event) => <li key={event.id}>
+        {day(event.created_at)} · {event.kind} {Object.entries(event.detail as Record<string, unknown>).filter(([, value]) => value !== null && value !== "")
+          .map(([key, value]) => key + ": " + String(value)).join(", ")}</li>)}</ul> : <p className="panel">No activity yet.</p>}
+    </section>
+
     <section className="space-y-3">
       <h2>Source evidence</h2>
       {sources.error && <p role="alert" className="notice">Source evidence could not be loaded. Refresh to retry.</p>}
-      {sources.data?.length === 100 && <p>Showing up to 100 recent observations.</p>}
       {sources.data?.map((source) => {
         const url = publicLink(source.source_url);
         const job = source.discovery_jobs as unknown as { source_license: string } | null;
         return <article key={source.id} className="panel space-y-2 break-words">
           <p>{url ? <a href={url} rel="noreferrer">{url}</a> : "Source URL unavailable"}</p>
-          <p>Collected <time dateTime={source.collected_at}>{new Date(source.collected_at).toISOString()}</time></p>
+          <p>Collected <time dateTime={source.collected_at}>{day(source.collected_at)}</time></p>
           {source.source_id && <p>Source record {source.source_id}</p>}
           {job && <p>Source license or permission · {job.source_license}</p>}
           <dl className="grid gap-2 sm:grid-cols-2">{Object.entries(source.evidence as Record<string, unknown>)
