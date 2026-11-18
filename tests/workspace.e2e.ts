@@ -44,6 +44,13 @@ test("the built app protects private routes and signs in the configured administ
       response.end(JSON.stringify([{ scanned: 1, imported: 1, rejected: 0, excluded: 0, deduplicated: 0 }]));
       return;
     }
+    if (request.url?.startsWith("/rest/v1/businesses?") && request.url.includes("business_sources")) {
+      response.end(JSON.stringify([{ name: "=Fixture", business_sources: [{
+        source_url: "https://www.openstreetmap.org/node/2",
+        discovery_jobs: { source_license: "OpenStreetMap contributors — Open Database License (ODbL)" },
+      }] }]));
+      return;
+    }
     if (request.url?.startsWith("/rest/v1/")) {
       response.setHeader("Content-Range", "*/0");
       response.end("[]");
@@ -98,6 +105,11 @@ test("the built app protects private routes and signs in the configured administ
     assert.match(html, />0<\/dd>/);
     const leads = await fetch(base + "/leads", { headers: { Cookie: cookie } });
     assert.match(await leads.text(), /No leads match this view/);
+    const exportResponse = await fetch(base + "/leads/export", { headers: { Cookie: cookie } });
+    assert.equal(exportResponse.status, 200);
+    const csv = await exportResponse.text();
+    assert.match(csv, /"'=Fixture"/);
+    assert.match(csv, /https:\/\/www.openstreetmap.org\/node\/2,OpenStreetMap contributors/);
     const discover = await fetch(base + "/discover", { headers: { Cookie: cookie } });
     const discoverHtml = await discover.text();
     const importAction = [...discoverHtml.matchAll(/name="(\$ACTION_ID_[a-z\d]+)"/gi)].at(-1)?.[1];

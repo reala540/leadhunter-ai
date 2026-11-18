@@ -73,10 +73,14 @@ export function parseBusinessCsv(input: string, filters: DiscoveryFilters) {
   }
   if (!csv.data.length || csv.data.length > maxRows) throw new Error("The CSV must contain 1 to 500 business records.");
 
+  return normalizeBusinessRecords(csv.data, filters);
+}
+
+export function normalizeBusinessRecords(rows: Record<string, string>[], filters: DiscoveryFilters, strict = true) {
   const records = [];
   let invalid = 0;
   let excluded = 0;
-  for (const row of csv.data) {
+  for (const row of rows) {
     const name = clean(row.name);
     const city = clean(row.city);
     const region = clean(row.region);
@@ -93,8 +97,8 @@ export function parseBusinessCsv(input: string, filters: DiscoveryFilters) {
     const phoneText = clean(row.phone);
     const parsedPhone = country && phoneText ? parsePhoneNumberFromString(phoneText, { defaultCountry: country, extract: false }) : null;
     const phone = parsedPhone?.isValid() ? parsedPhone.number : null;
-    if (!country || !name || !city || !category || !sourceUrl || (websiteText && !website) ||
-        (emailText && !email) || (phoneText && !phone) ||
+    if (!country || !name || !city || !category || !sourceUrl ||
+        (strict && ((websiteText && !website) || (emailText && !email) || (phoneText && !phone))) ||
         Object.values(row).some((value) => String(value).length > 2048)) {
       invalid++;
       continue;
@@ -111,7 +115,8 @@ export function parseBusinessCsv(input: string, filters: DiscoveryFilters) {
     }
 
     const location = [name, country, region, city].map(normalized);
-    const identity = address ? [...location, "address", normalized(address)] :
+    const identity = sourceId && /^https:\/\/www\.openstreetmap\.org\/(node|way|relation)\/\d+$/.test(sourceUrl)
+      ? ["osm", sourceUrl] : address ? [...location, "address", normalized(address)] :
       phone ? [...location, "phone", phone] :
       [...location, "source", sourceUrl, sourceId, ...(sourceId ? [] : [category, email, website])];
     const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -122,7 +127,14 @@ export function parseBusinessCsv(input: string, filters: DiscoveryFilters) {
       observation: digest([sourceUrl, sourceId, name, country, region, city, category, address, website, email, phone]),
     });
   }
-  return { records, invalid, excluded, scanned: csv.data.length };
+  return { records, invalid, excluded, scanned: rows.length };
 }
 
 export const csvDiscoveryProvider: BusinessDiscoveryProvider = { discover: parseBusinessCsv };
+
+export function evidenceScore(lead: {
+  address: string; phone: string | null; email: string | null; website_status: keyof typeof websiteLabels;
+}) {
+  return Number(Boolean(lead.address)) + Number(Boolean(lead.phone)) + Number(Boolean(lead.email)) +
+    Number(lead.website_status === "website_candidate");
+}

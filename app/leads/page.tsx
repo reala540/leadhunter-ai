@@ -4,20 +4,26 @@ import { websiteLabels } from "../../lib/discovery";
 import { Shell } from "../shell";
 
 const pageSize = 25;
-export default async function Leads({ searchParams }: { searchParams: Promise<{ q?: string; website?: string; page?: string; sort?: string }> }) {
+export default async function Leads({ searchParams }: { searchParams: Promise<{ q?: string; website?: string; page?: string; sort?: string; country?: string; city?: string; email?: string }> }) {
   const db = await requireAdmin();
   const params = await searchParams;
   const search = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
   const website = typeof params.website === "string" && Object.hasOwn(websiteLabels, params.website) ? params.website : "";
+  const country = typeof params.country === "string" && ["US", "GB", "CA", "AU"].includes(params.country) ? params.country : "";
+  const city = typeof params.city === "string" ? params.city.trim().slice(0, 100) : "";
+  const email = params.email === "1" ? "1" : "";
   const sort = params.sort === "name" ? "name" : "discovered_at";
   const requested = Number(params.page);
   const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= 10000 ? requested : 1;
   let query = db.from("businesses").select("id,name,city,region,country,category,website_status,email,phone,discovered_at", { count: "exact" });
   if (search) query = query.ilike("name", "%" + search.replace(/[\\%_]/g, "\\$&") + "%");
+  if (country) query = query.eq("country", country);
+  if (city) query = query.ilike("city", "%" + city.replace(/[\\%_]/g, "\\$&") + "%");
+  if (email) query = query.not("email", "is", null);
   if (website) query = query.eq("website_status", website);
   const { data, error, count } = await query.order(sort, { ascending: sort === "name" }).order("id")
     .range((page - 1) * pageSize, page * pageSize - 1);
-  const pageLink = (number: number) => "/leads?" + new URLSearchParams({ q: search, website, sort, page: String(number) });
+  const pageLink = (number: number) => "/leads?" + new URLSearchParams({ q: search, country, city, email, website, sort, page: String(number) });
   return <Shell>
     <h1>Business leads</h1>
     {Boolean(count) && <Link href="/leads/export" download prefetch={false}>Export up to 10,000 leads as CSV</Link>}
@@ -25,6 +31,9 @@ export default async function Leads({ searchParams }: { searchParams: Promise<{ 
       <label>Business name<input name="q" defaultValue={search} maxLength={100} /></label>
       <label>Website status<select name="website" defaultValue={website}><option value="">Any status</option>
         {Object.entries(websiteLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <label>Country<select name="country" defaultValue={country}><option value="">Any country</option><option value="US">United States</option><option value="GB">United Kingdom</option><option value="CA">Canada</option><option value="AU">Australia</option></select></label>
+      <label>City<input name="city" defaultValue={city} maxLength={100} /></label>
+      <label className="flex-row"><input name="email" type="checkbox" value="1" defaultChecked={Boolean(email)} /> Has public email</label>
       <label>Sort by<select name="sort" defaultValue={sort}><option value="discovered_at">Newest first</option><option value="name">Business name</option></select></label>
       <button>Apply filters</button>
     </form>

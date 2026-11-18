@@ -1,0 +1,112 @@
+import { z } from "zod";
+import { normalizeBusinessRecords } from "./discovery";
+
+export const overpassUrl = "https://overpass-api.de/api/interpreter";
+export const osmLicense = "OpenStreetMap contributors — Open Database License (ODbL)";
+export const osmCategories = {
+  restaurant: ["amenity", "restaurant"],
+  cafe: ["amenity", "cafe"],
+  bakery: ["shop", "bakery"],
+  hairdresser: ["shop", "hairdresser"],
+  florist: ["shop", "florist"],
+  car_repair: ["shop", "car_repair"],
+  dentist: ["amenity", "dentist"],
+} as const;
+
+const searchSchema = z.object({
+  country: z.enum(["US", "GB", "CA", "AU"]),
+  city: z.string().trim().normalize().min(1).max(100).regex(/^[\p{L}\p{M}\d .'’()-]+$/u),
+  category: z.enum(["restaurant", "cafe", "bakery", "hairdresser", "florist", "car_repair", "dentist"]),
+  limit: z.number().int().min(1).max(100),
+});
+
+type Search = z.infer<typeof searchSchema>;
+export function parseOsmSearch(input: unknown) {
+  return searchSchema.safeParse(input);
+}
+
+export function overpassQuery(search: Search) {
+  const [key, value] = osmCategories[search.category];
+  return `[out:json][timeout:18][maxsize:33554432];
+area["ISO3166-1"="${search.country}"]["admin_level"="2"]->.country;
+rel(area.country)["boundary"="administrative"]["name"=${JSON.stringify(search.city)}]->.cities;
+.cities out ids 2;
+if (cities.count(relations) == 1) {
+  .cities map_to_area -> .city;
+  nwr(area.city)["${key}"="${value}"]["name"];
+  out tags ${search.limit};
+}`;
+}
+
+const osmElement = z.object({
+  type: z.enum(["node", "way", "relation"]),
+  id: z.number().int().positive(),
+  tags: z.record(z.string(), z.string()).optional(),
+});
+const payloadSchema = z.object({ remark: z.string().optional(), elements: z.array(osmElement).max(102) });
+
+async function readResponse(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("OpenStreetMap returned an empty response. Try again later.");
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 1_048_576) throw new Error("OpenStreetMap returned too much data. Choose a smaller limit.");
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export async function discoverOsm(search: Search, request: typeof fetch = fetch) {
+  const response = await request(overpassUrl, {
+    method: "POST",
+    headers: { Accept: "application/json", "User-Agent": "LeadHunterAI/1.0 (interactive business discovery)" },
+    body: new URLSearchParams({ data: overpassQuery(search) }),
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(22_000),
+  });
+  if (response.status === 429 || response.status === 504) {
+    throw new Error("OpenStreetMap is busy or rate-limited. Try again later.");
+  }
+  if (!response.ok) throw new Error("OpenStreetMap could not complete the request. Try again later.");
+  const text = await readResponse(response);
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error("OpenStreetMap returned an unreadable response. Try again later.");
+  }
+  const payload = payloadSchema.safeParse(json);
+  if (!payload.success || payload.data.remark) {
+    throw new Error("OpenStreetMap returned an incomplete response. Try again later.");
+  }
+  const boundaries = payload.data.elements.filter(({ tags }) => !tags);
+  if (boundaries.length !== 1) {
+    throw new Error(boundaries.length > 1 ? "Multiple city boundaries match. Try the exact local city name or use CSV import." :
+      "No city boundary matches that name and country. Use the exact local OpenStreetMap name.");
+  }
+  const rows = payload.data.elements.filter(({ tags }) => tags?.name).slice(0, search.limit).map(({ type, id, tags = {} }) => {
+    const [house, street] = [tags["addr:housenumber"], tags["addr:street"]];
+    return {
+      name: tags.name, country: search.country, city: search.city,
+      category: search.category.replaceAll("_", " "),
+      address: house && street ? house + " " + street : "",
+      phone: tags["contact:phone"] || tags.phone || "",
+      email: tags["contact:email"] || tags.email || "",
+      website: tags["contact:website"] || tags.website || tags["contact:facebook"] || tags["contact:instagram"] || "",
+      source_url: `https://www.openstreetmap.org/${type}/${id}`,
+      source_id: `${type}/${id}`,
+    };
+  });
+  return normalizeBusinessRecords(rows, { limit: search.limit }, false);
+}

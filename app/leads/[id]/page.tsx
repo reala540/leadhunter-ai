@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { requireAdmin } from "../../../lib/auth";
-import { publicLink, websiteLabels } from "../../../lib/discovery";
+import { evidenceScore, publicLink, websiteLabels } from "../../../lib/discovery";
 import { Shell } from "../../shell";
 
 export default async function Lead({ params }: { params: Promise<{ id: string }> }) {
@@ -31,6 +31,8 @@ export default async function Lead({ params }: { params: Promise<{ id: string }>
       <p>{lead.category} · {[lead.address, lead.city, lead.region, lead.country].filter(Boolean).join(", ")}</p>
       <p>Discovered <time dateTime={lead.discovered_at}>{new Date(lead.discovered_at).toISOString().slice(0, 10)}</time></p>
       <p>{lead.email && <>Public email {lead.email}<br /></>}{lead.phone && <>Public telephone {lead.phone}</>}</p>
+      <p><strong>Evidence coverage {evidenceScore({ ...lead, website_status: status, address: lead.address, phone: lead.phone, email: lead.email })}/4</strong>
+        {" "}One point each for an address, telephone, email and a candidate website. This measures the fields present in the business record.</p>
       <p><strong>{websiteLabels[status]}</strong> · {descriptions[status]}</p>
       {website && <a href={website} rel="noreferrer">Open listed website</a>}
     </section>
