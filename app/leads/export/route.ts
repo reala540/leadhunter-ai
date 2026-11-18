@@ -1,15 +1,18 @@
 import Papa from "papaparse";
+import type { NextRequest } from "next/server";
 import { requireAdmin } from "../../../lib/auth";
+import { applyLeadFilters, parseLeadFilters } from "../../../lib/lead-filters";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   const db = await requireAdmin();
+  const filters = parseLeadFilters(Object.fromEntries(request.nextUrl.searchParams));
   const fields = ["name", "country", "region", "city", "category", "address", "email", "phone", "website", "website_status", "discovered_at"];
   type ExportRow = Record<string, unknown> & {
     business_sources?: { source_url: string; discovery_jobs: { source_license: string } | null }[];
   };
   const records: unknown[][] = [];
   for (let offset = 0; offset < 10000; offset += 500) {
-    const { data, error } = await db.from("businesses").select([...fields, "business_sources(source_url,discovery_jobs(source_license))"].join(","))
+    const { data, error } = await applyLeadFilters(db.from("businesses").select([...fields, "business_sources(source_url,discovery_jobs(source_license))"].join(",")), filters)
       .order("id").order("collected_at", { ascending: false, referencedTable: "business_sources" })
       .order("id", { referencedTable: "business_sources" }).limit(1, { referencedTable: "business_sources" })
       .range(offset, offset + 499);

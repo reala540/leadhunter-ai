@@ -117,6 +117,13 @@ test("the built app protects private routes and signs in the configured administ
     assert.match(csv, /https:\/\/www.openstreetmap.org\/node\/2,OpenStreetMap contributors/);
     const discover = await fetch(base + "/discover", { headers: { Cookie: cookie } });
     const discoverHtml = await discover.text();
+    assert.match(discoverHtml, /Search indexed businesses/);
+    assert.match(discoverHtml, /Any Country/);
+    assert.match(discoverHtml, /No dataset has been imported yet/);
+    const empty = await fetch(base + "/discover?search=1&country=US", { headers: { Cookie: cookie } });
+    assert.match(await empty.text(), /No indexed data yet/);
+    const storedExport = await fetch(base + "/discover/export?country=US", { headers: { Cookie: cookie } });
+    assert.equal(storedExport.status, 404);
     const importAction = [...discoverHtml.matchAll(/name="(\$ACTION_ID_[a-z\d]+)"/gi)].at(-1)?.[1];
     assert.ok(importAction);
     const importForm = (csv: string) => {

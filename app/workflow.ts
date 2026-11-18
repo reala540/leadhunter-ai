@@ -12,6 +12,8 @@ import { resolvesPublicly, safeFetchPage } from "../lib/net";
 import { complianceFooter, generateDraft } from "../lib/outreach";
 import { braveSearch, searchConfigured } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
+import { resolveFilters } from "../lib/locations";
+import { applyStoredFilters, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
 import { verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
 
@@ -442,4 +444,58 @@ export async function updateDeal(form: FormData) {
     if (status.data === "won") void notify(`🏆 Deal won: ${data.title} — ${(data.amount_cents / 100).toFixed(2)} ${data.currency}`);
   }
   return go(back, "Deal updated.");
+}
+
+// ---------- Stored discovery ----------
+
+export async function saveStoredPlaces(form: FormData) {
+  const db = await requireAdmin(true);
+  const back = /^\/discover(\?[\w=&%.:+-]*)?$/.test(field(form, "return")) ? field(form, "return") : "/discover";
+  let ids = form.getAll("ids").map(String).filter((value) => uuid.safeParse(value).success).slice(0, 200);
+  if (field(form, "mode") === "all") {
+    const { filters, coverage } = resolveFilters(Object.fromEntries([...form.entries()].map(([key, value]) => [key, String(value)])), await loadLocationIndex(db));
+    if (coverage !== "covered") return go(back, "There is no indexed data for this location.", "error");
+    const { data, error } = await applyStoredFilters(db.from("active_places").select("id"), filters).order("name").order("id").limit(200);
+    if (error) return go(back, "Could not load the matching businesses.", "error");
+    ids = data.map((row) => row.id);
+  }
+  if (!ids.length) return go(back, "Select at least one business to save.", "error");
+  const [{ data: places, error }, datasets] = await Promise.all([
+    db.from("active_places").select(placeColumns).in("id", ids),
+    loadDatasets(db),
+  ]);
+  if (error || !places?.length) return go(back, "The selected businesses are no longer in the active dataset. Refresh and try again.", "error");
+  const datasetMap = new Map(datasets.map((dataset) => [dataset.id, dataset]));
+  let imported = 0;
+  let duplicates = 0;
+  let skipped = 0;
+  const identities: string[] = [];
+  const groups = new Map<string, Place[]>();
+  for (const place of places as unknown as Place[]) groups.set(place.dataset_id, [...(groups.get(place.dataset_id) ?? []), place]);
+  for (const [datasetId, group] of groups) {
+    const dataset = datasetMap.get(datasetId);
+    if (!dataset) continue;
+    const result = placesToLeadRecords(group, datasetMap);
+    skipped += result.invalid;
+    if (!result.records.length) continue;
+    const license = `${dataset.attribution} — ${dataset.license}` + (dataset.source_timestamp ? ` (data as of ${dataset.source_timestamp.slice(0, 10)})` : "");
+    const { data: jobId, error: saveError } = await db.rpc("import_stored_businesses", {
+      records: result.records, total_scanned: result.scanned, invalid_rows: result.invalid, excluded_rows: result.excluded,
+      source_license: license.slice(0, 200), provider_name: dataset.source,
+    });
+    if (saveError) {
+      console.error(JSON.stringify({ event: "stored_save_failed", code: saveError.code }));
+      return go(back, "Could not save the selected businesses. Please retry.", "error");
+    }
+    const { data: job } = await db.from("discovery_jobs").select("imported,deduplicated").eq("id", jobId).single();
+    imported += job?.imported ?? 0;
+    duplicates += job?.deduplicated ?? 0;
+    identities.push(...result.records.map((record) => record.identity));
+  }
+  if (form.get("verify") === "on" && identities.length) {
+    const { data: saved } = await db.from("businesses").select("id").in("identity", identities).eq("website_verdict", "unchecked");
+    if (saved?.length) return createVerifyJob(db, saved.map((row) => row.id));
+  }
+  return go(back, `Saved ${imported} new lead${imported === 1 ? "" : "s"}` + (duplicates ? `; ${duplicates} were already saved` : "") +
+    (skipped ? `; ${skipped} skipped (missing location or name)` : "") + ".");
 }

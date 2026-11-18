@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { requireAdmin } from "../../lib/auth";
+import { applyLeadFilters, parseLeadFilters } from "../../lib/lead-filters";
+import { websiteEvidenceLabels } from "../../lib/locations";
 import { prospectVerdicts, verdictLabels } from "../../lib/verify";
 import { Flash } from "../flash";
 import { reviewLabels, stageLabels } from "../labels";
@@ -7,34 +9,18 @@ import { Shell } from "../shell";
 import { bulkUpdate } from "../workflow";
 
 const pageSize = 25;
-type Params = { q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
+type Params = { region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
 
 export default async function Leads({ searchParams }: { searchParams: Promise<Params> }) {
   const db = await requireAdmin();
   const params = await searchParams;
-  const pick = <T extends object>(value: unknown, options: T) => typeof value === "string" && Object.hasOwn(options, value) ? value : "";
-  const search = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
-  const verdict = params.verdict === "prospects" ? "prospects" : pick(params.verdict, verdictLabels);
-  const review = pick(params.review, reviewLabels);
-  const stage = pick(params.stage, stageLabels);
-  const country = typeof params.country === "string" && ["US", "GB", "CA", "AU"].includes(params.country) ? params.country : "";
-  const city = typeof params.city === "string" ? params.city.trim().slice(0, 100) : "";
-  const email = params.email === "1" ? "1" : "";
-  const sort = params.sort === "name" ? "name" : "discovered_at";
+  const filters = parseLeadFilters(params);
+  const { q: search, country, region, city, email, source, verdict, review, stage, sort } = filters;
   const requested = Number(params.page);
   const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= 10000 ? requested : 1;
-  let query = db.from("businesses").select("id,name,city,region,country,category,website_status,website_verdict,review_status,stage,email,phone,discovered_at", { count: "exact" });
-  if (search) query = query.ilike("name", "%" + search.replace(/[\\%_]/g, "\\$&") + "%");
-  if (country) query = query.eq("country", country);
-  if (city) query = query.ilike("city", "%" + city.replace(/[\\%_]/g, "\\$&") + "%");
-  if (email) query = query.not("email", "is", null);
-  if (verdict === "prospects") query = query.in("website_verdict", prospectVerdicts);
-  else if (verdict) query = query.eq("website_verdict", verdict);
-  if (review) query = query.eq("review_status", review);
-  if (stage) query = query.eq("stage", stage);
+  const query = applyLeadFilters(db.from("businesses").select("id,name,city,region,country,category,website_status,website_verdict,review_status,stage,email,phone,discovered_at", { count: "exact" }), filters);
   const { data, error, count } = await query.order(sort, { ascending: sort === "name" }).order("id")
     .range((page - 1) * pageSize, page * pageSize - 1);
-  const filters = { q: search, country, city, email, verdict, review, stage, sort };
   const pageLink = (number: number) => "/leads?" + new URLSearchParams({ ...filters, page: String(number) });
   const returnPath = "/leads?" + new URLSearchParams({ ...filters, page: String(page) });
   return <Shell>
@@ -42,7 +28,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
     <Flash error={params.error} notice={params.notice} />
     <p className="flex flex-wrap gap-4">
       <Link href="/leads?verdict=prospects">Show likely website prospects</Link>
-      {Boolean(count) && <Link href="/leads/export" download prefetch={false}>Export up to 10,000 leads as CSV</Link>}
+      {Boolean(count) && <Link href={"/leads/export?" + new URLSearchParams(filters)} download prefetch={false}>Export these {count} lead{count === 1 ? "" : "s"} as CSV (up to 10,000)</Link>}
     </p>
     <form className="panel flex flex-wrap items-end gap-4" action="/leads">
       <label>Business name<input name="q" defaultValue={search} maxLength={100} /></label>
@@ -53,7 +39,10 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       <label>Stage<select name="stage" defaultValue={stage}><option value="">Any stage</option>
         {Object.entries(stageLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <label>Country<select name="country" defaultValue={country}><option value="">Any country</option><option value="US">United States</option><option value="GB">United Kingdom</option><option value="CA">Canada</option><option value="AU">Australia</option></select></label>
+      <label>State / Province / Region<input name="region" defaultValue={region} maxLength={100} placeholder="e.g. Texas" /></label>
       <label>City<input name="city" defaultValue={city} maxLength={100} /></label>
+      <label>Source website evidence<select name="source" defaultValue={source}><option value="">Any website status</option>
+        {Object.entries(websiteEvidenceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <label className="flex-row"><input name="email" type="checkbox" value="1" defaultChecked={Boolean(email)} /> Has public email</label>
       <label>Sort by<select name="sort" defaultValue={sort}><option value="discovered_at">Newest first</option><option value="name">Business name</option></select></label>
       <button>Apply filters</button>
