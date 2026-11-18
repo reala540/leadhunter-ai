@@ -61,7 +61,7 @@ export const aiProviders: Provider[] = [
           contents: [{ role: "user", parts: [{ text: prompt }] }],
           generationConfig: { responseMimeType: "application/json", maxOutputTokens: 2048 },
         }),
-        signal: AbortSignal.timeout(30_000), redirect: "error", cache: "no-store",
+        signal: AbortSignal.timeout(30_000), redirect: "manual", cache: "no-store",
       });
       if (!response.ok) throw new Error("Gemini HTTP " + response.status);
       const json = await response.json() as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
@@ -77,7 +77,7 @@ export const aiProviders: Provider[] = [
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.OPENROUTER_API_KEY, "X-Title": "LeadHunter AI" },
         body: JSON.stringify({ model: process.env.OPENROUTER_MODEL || "openrouter/free", max_tokens: 2048,
           messages: [{ role: "system", content: systemPrompt }, { role: "user", content: prompt }] }),
-        signal: AbortSignal.timeout(45_000), redirect: "error", cache: "no-store",
+        signal: AbortSignal.timeout(45_000), redirect: "manual", cache: "no-store",
       });
       if (!response.ok) throw new Error("OpenRouter HTTP " + response.status);
       const json = await response.json() as { choices?: { message?: { content?: string } }[] };

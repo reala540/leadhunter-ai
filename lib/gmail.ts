@@ -18,7 +18,7 @@ async function tokenRequest(params: Record<string, string>, request: typeof fetc
   const response = await request("https://oauth2.googleapis.com/token", {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID ?? "", client_secret: process.env.GOOGLE_CLIENT_SECRET ?? "", ...params }),
-    signal: AbortSignal.timeout(10_000), redirect: "error", cache: "no-store",
+    signal: AbortSignal.timeout(10_000), redirect: "manual", cache: "no-store",
   });
   const json = await response.json().catch(() => ({})) as { access_token?: string; refresh_token?: string; error?: string };
   if (!response.ok || !json.access_token) throw new Error("Google token request failed: " + (json.error ?? response.status));
@@ -40,7 +40,7 @@ export async function accessToken(refreshToken: string, request: typeof fetch = 
 async function gmailApi(path: string, token: string, request: typeof fetch, init?: RequestInit) {
   const response = await request("https://gmail.googleapis.com/gmail/v1/users/me/" + path, {
     ...init, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    signal: AbortSignal.timeout(15_000), redirect: "error", cache: "no-store",
+    signal: AbortSignal.timeout(15_000), redirect: "manual", cache: "no-store",
   });
   const json = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error("Gmail API returned HTTP " + response.status);

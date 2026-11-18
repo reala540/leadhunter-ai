@@ -10,7 +10,7 @@ export async function braveSearch(query: string, country: string, request: typeo
   const params = new URLSearchParams({ q: query.slice(0, 300), count: "8", country: country === "GB" ? "GB" : country, safesearch: "moderate" });
   const response = await request("https://api.search.brave.com/res/v1/web/search?" + params, {
     headers: { Accept: "application/json", "X-Subscription-Token": key },
-    signal: AbortSignal.timeout(8000), redirect: "error", cache: "no-store",
+    signal: AbortSignal.timeout(8000), redirect: "manual", cache: "no-store",
   });
   if (response.status === 429) throw new Error("Search quota or rate limit reached");
   if (!response.ok) throw new Error("Search returned HTTP " + response.status);

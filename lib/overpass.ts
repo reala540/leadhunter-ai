@@ -90,7 +90,7 @@ export async function discoverOsm(search: Search, request: typeof fetch = fetch)
     headers: { Accept: "application/json", "User-Agent": "LeadHunterAI/1.0 (interactive business discovery)" },
     body: new URLSearchParams({ data: overpassQuery(search) }),
     cache: "no-store",
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(22_000),
   });
   if (response.status === 429 || response.status === 504) {

@@ -27,7 +27,7 @@ test("Overpass query uses the selected country, exact city, category and cap", (
 test("imports OSM evidence and public contacts with a stable identity across tag changes", async () => {
   const result = await discoverOsm(search.data, async (url, init) => {
     assert.equal(url, overpassUrl);
-    assert.equal(init?.redirect, "error");
+    assert.equal(init?.redirect, "manual");
     assert.equal(init?.method, "POST");
     return Response.json({ elements: [boundary, bakery] });
   });
@@ -52,4 +52,17 @@ test("handles zero businesses, missing or ambiguous city boundaries and unavaila
   await assert.rejects(discoverOsm(search.data, fixture([boundary], "partial result")), /incomplete response/);
   await assert.rejects(discoverOsm(search.data, async () => new Response(null, { status: 429 })), /rate-limited/);
   await assert.rejects(discoverOsm(search.data, async () => new Response("x".repeat(1_048_577))), /too much data/);
+});
+
+test("outbound requests use only fetch options supported by Cloudflare Workers", async () => {
+  const { readdir, readFile } = await import("node:fs/promises");
+  for (const dir of ["lib", "app"]) {
+    for (const entry of await readdir(dir, { recursive: true })) {
+      if (!/\.tsx?$/.test(String(entry))) continue;
+      const source = await readFile(dir + "/" + entry, "utf8");
+      assert.doesNotMatch(source, /redirect:\s*["']error["']/, dir + "/" + entry + " uses redirect: \"error\", which Workers rejects");
+    }
+  }
+  await assert.rejects(discoverOsm(search.data, async () => new Response(null, { status: 302, headers: { Location: "https://elsewhere.example/" } })),
+    /could not complete/);
 });

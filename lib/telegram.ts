@@ -11,7 +11,7 @@ export async function notify(text: string, request: typeof fetch = fetch): Promi
     const response = await request(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: chat, text: text.slice(0, 4000), disable_web_page_preview: true }),
-      signal: AbortSignal.timeout(8000), redirect: "error", cache: "no-store",
+      signal: AbortSignal.timeout(8000), redirect: "manual", cache: "no-store",
     });
     if (!response.ok) console.error(JSON.stringify({ event: "telegram_failed", status: response.status }));
     return response.ok;
