@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { configured, requireAdmin, supabase } from "../lib/auth";
 import { csvDiscoveryProvider, maxBytes } from "../lib/discovery";
 import { discoverOsm, parseOsmSearch } from "../lib/overpass";
+import { adminId } from "../lib/env";
 
 export async function signIn(form: FormData) {
   if (!configured()) redirect("/login");
@@ -12,7 +13,7 @@ export async function signIn(form: FormData) {
   if (!email || !password || email.length > 254 || password.length > 1024) redirect("/login?error=1");
   const db = await supabase(true);
   const { data, error } = await db.auth.signInWithPassword({ email, password });
-  if (error || data.user?.id !== process.env.LEADHUNTER_ADMIN_ID) {
+  if (error || data.user?.id !== adminId()) {
     if (data.session) await db.auth.signOut();
     redirect("/login?error=1");
   }

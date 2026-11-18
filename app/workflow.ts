@@ -13,9 +13,10 @@ import { complianceFooter, generateDraft } from "../lib/outreach";
 import { braveSearch, searchConfigured } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
+import { adminId } from "../lib/env";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
-const owner = () => process.env.LEADHUNTER_ADMIN_ID!;
+const owner = () => adminId();
 const uuid = z.uuid();
 const field = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
 const go = (path: string, message: string, kind: "error" | "notice" = "notice"): never =>

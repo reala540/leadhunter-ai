@@ -1,10 +1,11 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
+import { adminId, supabaseKey, supabaseUrl } from "./lib/env";
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  const url = supabaseUrl();
+  const key = supabaseKey();
   if (!url || !key || !request.cookies.getAll().some(({ name }) => /^sb-.+-auth-token(?:\.\d+)?$/.test(name))) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
@@ -21,7 +22,7 @@ export async function proxy(request: NextRequest) {
     },
   });
   const { data: { user } } = await db.auth.getUser();
-  if (!user || user.id !== process.env.LEADHUNTER_ADMIN_ID) {
+  if (!user || user.id !== adminId()) {
     const denied = NextResponse.redirect(new URL("/login", request.url));
     response.cookies.getAll().forEach((cookie) => denied.cookies.set(cookie));
     return denied;

@@ -5,6 +5,7 @@ import type { NextRequest } from "next/server";
 import { requireAdmin } from "../../../../lib/auth";
 import { encrypt } from "../../../../lib/crypto";
 import { exchangeCode } from "../../../../lib/gmail";
+import { adminId } from "../../../../lib/env";
 
 export async function GET(request: NextRequest) {
   const db = await requireAdmin(true);
@@ -22,7 +23,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     return fail(error instanceof Error ? error.message : "Gmail connection failed.");
   }
-  const { error } = await db.from("owner_settings").upsert({ owner_id: process.env.LEADHUNTER_ADMIN_ID, gmail_address: connection.email,
+  const { error } = await db.from("owner_settings").upsert({ owner_id: adminId(), gmail_address: connection.email,
     gmail_token: encrypt(connection.refreshToken), updated_at: new Date().toISOString() }, { onConflict: "owner_id" });
   if (error) fail("Could not store the Gmail connection.");
   redirect("/settings?notice=" + encodeURIComponent("Gmail connected as " + connection.email + "."));

@@ -95,3 +95,14 @@ test("Telegram reports a clear reason when a message fails", async () => {
   delete process.env.TELEGRAM_BOT_TOKEN;
   delete process.env.TELEGRAM_CHAT_ID;
 });
+
+test("configuration values tolerate pasted spaces, line breaks and quotes", async () => {
+  const { adminId, supabaseKey, supabaseUrl } = await import("../lib/env");
+  process.env.LEADHUNTER_ADMIN_ID = ' "645A0A2C-9109-4B76-8746-3A67661BA1A1"\n';
+  process.env.NEXT_PUBLIC_SUPABASE_URL = " https://example.supabase.co/ \n";
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_x \n";
+  assert.equal(adminId(), "645a0a2c-9109-4b76-8746-3a67661ba1a1");
+  assert.equal(supabaseUrl(), "https://example.supabase.co");
+  assert.equal(supabaseKey(), "sb_publishable_x");
+  for (const name of ["LEADHUNTER_ADMIN_ID", "NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"]) delete process.env[name];
+});
