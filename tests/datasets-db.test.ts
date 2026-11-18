@@ -20,7 +20,7 @@ async function setup() {
     grant usage on schema auth to authenticated, anon;
     insert into auth.users values ('${owner}'), ('${outsider}');
   `);
-  for (const file of ["202611180001_core.sql", "202611180002_osm.sql", "202611180003_workflow.sql", "202611180004_datasets.sql"]) {
+  for (const file of ["202611180001_core.sql", "202611180002_osm.sql", "202611180003_workflow.sql", "202611180004_datasets.sql", "202611180005_prospects.sql"]) {
     await db.exec(await readFile("supabase/migrations/" + file, "utf8"));
   }
   await db.query("insert into public.profiles (id) values ($1)", [owner]);
@@ -83,6 +83,9 @@ test("only administrators read the catalogue, nobody else writes it, and saving 
     await assert.rejects(db.query("select public.activate_dataset($1)", [dataset]), /permission denied/);
     await assert.rejects(db.query("delete from public.places"), /permission denied/);
 
+    assert.deepEqual((await db.query("select distinct prospect_status from public.active_places")).rows, [{ prospect_status: "unchecked" }],
+      "no business is a prospect before it has been checked");
+    await assert.rejects(db.query("insert into public.place_checks (identity) values (repeat('a', 64))"), /permission denied/);
     const locations = (await db.query("select city_name, places from public.place_locations order by city_name nulls last")).rows;
     assert.deepEqual(locations, [{ city_name: "Austin", places: 3 }, { city_name: null, places: 1 }]);
 

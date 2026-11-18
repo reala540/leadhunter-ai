@@ -3,11 +3,25 @@ import categories from "../data/categories.json";
 export const countryNames = { US: "United States", GB: "United Kingdom", CA: "Canada", AU: "Australia" } as const;
 export type CountryCode = keyof typeof countryNames;
 
+// What the original source listed. "Unknown" is not evidence that a business has no website.
 export const websiteEvidenceLabels = {
-  unknown: "No website listed",
-  third_party_only: "Third-party profile only",
-  website_candidate: "Candidate website listed",
+  unknown: "Website unknown (not listed in source)",
+  third_party_only: "Third-party profile listed",
+  website_candidate: "Website listed in source",
 } as const;
+
+// Status after the Overture match and the website check. Only the first three are prospects.
+export const prospectLabels = {
+  likely_prospect: "No website found (likely prospect)",
+  social_only: "Social profile only (prospect)",
+  broken_website: "Broken or parked website (prospect)",
+  needs_review: "Possible website, needs review",
+  has_website: "Has a website",
+  listed_website: "Website listed, not yet checked",
+  closed: "Reported permanently closed",
+  unchecked: "Not checked yet",
+} as const;
+export const prospectStatuses = ["likely_prospect", "social_only", "broken_website"];
 
 // "barber" shares the hairdresser OSM tag, so stored datasets file those businesses under hairdresser.
 export const storedCategoryKeys = Object.keys(categories).filter((key) => key !== "barber");
@@ -67,7 +81,7 @@ export function buildLocationIndex(rows: LocationRow[]): LocationIndex {
 }
 
 export interface StoredFilters {
-  country: string; subdivision: string; city: string; category: string; website: string; q: string; page: number;
+  country: string; subdivision: string; city: string; category: string; website: string; prospect: string; q: string; page: number;
 }
 export type Coverage = "no_datasets" | "covered" | "no_data";
 
@@ -82,6 +96,7 @@ export function resolveFilters(params: Record<string, unknown>, index: LocationI
   let city = text(params.city, 80);
   const category = storedCategoryKeys.includes(text(params.category)) ? text(params.category) : "";
   const website = Object.hasOwn(websiteEvidenceLabels, text(params.website)) ? text(params.website) : "";
+  const prospect = text(params.prospect) === "prospects" || Object.hasOwn(prospectLabels, text(params.prospect)) ? text(params.prospect) : "";
   const q = text(params.q, 100);
   const requested = Number(params.page);
   const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= 100 ? requested : 1;
@@ -113,7 +128,7 @@ export function resolveFilters(params: Record<string, unknown>, index: LocationI
       resets.push("city");
     }
   }
-  return { filters: { country, subdivision, city, category, website, q, page } satisfies StoredFilters, coverage, resets };
+  return { filters: { country, subdivision, city, category, website, prospect, q, page } satisfies StoredFilters, coverage, resets };
 }
 
 export function filterQuery(filters: StoredFilters, page = filters.page) {

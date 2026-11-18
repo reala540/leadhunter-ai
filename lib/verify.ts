@@ -1,5 +1,6 @@
 import { findPhoneNumbersInText, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import { z } from "zod";
+import thirdPartyList from "../data/third_party_hosts.json";
 import type { FetchedPage, PageFetcher } from "./net";
 
 export const verdictLabels = {
@@ -27,17 +28,8 @@ export interface PageEvidence {
   emails: string[]; phones: string[]; contactLinks: string[]; parked: boolean; noMarketing: boolean;
 }
 
-const thirdPartyHosts = [
-  "facebook.com", "instagram.com", "linkedin.com", "linktr.ee", "yelp.com", "yelp.co.uk", "yelp.ca", "tiktok.com",
-  "twitter.com", "x.com", "tripadvisor.com", "tripadvisor.co.uk", "tripadvisor.ca", "tripadvisor.com.au",
-  "yellowpages.com", "yellowpages.ca", "yellowpages.com.au", "yell.com", "google.com", "goo.gl", "g.page", "maps.app.goo.gl",
-  "foursquare.com", "bbb.org", "mapquest.com", "opentable.com", "ubereats.com", "doordash.com", "deliveroo.co.uk",
-  "just-eat.co.uk", "justeat.co.uk", "skipthedishes.com", "menulog.com.au", "wikipedia.org", "openstreetmap.org",
-  "nextdoor.com", "houzz.com", "checkatrade.com", "trustpilot.com", "groupon.com", "booking.com", "treatwell.co.uk",
-  "fresha.com", "booksy.com", "squareup.com", "square.site", "wixsite.com", "business.site", "truelocal.com.au",
-  "thomsonlocal.com", "192.com", "hotfrog.com", "manta.com", "angi.com", "homeadvisor.com", "thumbtack.com",
-  "youtube.com", "pinterest.com", "whatsapp.com", "wa.me", "bing.com", "apple.com", "uber.com", "grubhub.com",
-];
+// Social, directory, review, booking and delivery platforms: a listing there is not the business's own website.
+const thirdPartyHosts: string[] = thirdPartyList;
 export function isThirdPartyHost(host: string) {
   const normalized = host.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
   return thirdPartyHosts.some((domain) => normalized === domain || normalized.endsWith("." + domain));
@@ -150,9 +142,13 @@ export function assessOwnership(lead: LeadFacts, page: PageEvidence): Assessment
   return { verdict, score, reasons, signals };
 }
 
+// Unlike nameTokens, keep single letters: "Big C Vanity" lives at bigcvanity.com.
+const slugTokens = (name: string) => name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/['’]/g, "")
+  .split(/[^a-z0-9]+/).filter((token) => token && !stopwords.has(token));
+
 export function domainCandidates(name: string, country: string) {
-  const tokens = nameTokens(name).filter((token) => !["cafe", "restaurant", "shop"].includes(token) || nameTokens(name).length === 1);
-  const all = nameTokens(name);
+  const all = slugTokens(name);
+  const tokens = all.filter((token) => !["cafe", "restaurant", "shop"].includes(token) || all.length === 1);
   const slugs = [...new Set([all.join(""), tokens.join(""), all.join("-")])].filter((slug) => slug.length >= 4 && slug.length <= 50);
   const tlds = { US: ["com", "net", "us"], GB: ["co.uk", "com", "uk"], CA: ["ca", "com"], AU: ["com.au", "au", "com"] }[country] ?? ["com"];
   return slugs.flatMap((slug) => tlds.map((tld) => slug + "." + tld)).slice(0, 6);

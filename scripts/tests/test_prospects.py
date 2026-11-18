@@ -1,0 +1,197 @@
+"""Tests for Overture matching, the bulk website check and the enrichment job."""
+import asyncio
+import os
+import sys
+import unittest
+from pathlib import Path
+
+from aiohttp import web
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import overture_match as om  # noqa: E402
+import webcheck as wc  # noqa: E402
+
+OWNED = """<html><head><title>Big C Vanity | Austin Beauty Salon</title></head><body>
+<p>Visit us at 2105 Justin Lane, Austin TX</p><a href="tel:+1 512 555 0100">Call</a></body></html>"""
+
+
+class MatchingTest(unittest.TestCase):
+    def setUp(self):
+        self.index = om.build_index([
+            {"id": "o1", "name": "Big C Vanity", "lat": 30.3444, "lon": -97.7358, "phones": ["+15125550100"], "websites": ["http://Bigcvanity.com/"],
+             "socials": ["https://www.facebook.com/1"], "operating_status": "open", "sources": ["meta", "Overture"]},
+            {"id": "o2", "name": "Relax Nails & Spa", "lat": 30.29764, "lon": -97.74158, "phones": [], "websites": ["https://www.facebook.com/relax"],
+             "socials": [], "operating_status": "open", "sources": ["meta"]},
+            {"id": "o3", "name": "Colorful Nails", "lat": 30.44686, "lon": -97.79188, "phones": [], "websites": [], "socials": [],
+             "operating_status": "permanently_closed", "sources": ["BrightQuery"]},
+            {"id": "o4", "name": "Totally Different Cafe", "lat": 30.29763, "lon": -97.74157, "phones": [], "websites": ["https://cafe.example"],
+             "socials": [], "operating_status": "open", "sources": ["meta"]},
+            {"id": "o5", "name": "Sky Nails and Spa", "lat": 30.4150, "lon": -97.6800, "phones": ["+15128339080"],
+             "websites": ["http://www.whitepages.com/business/sky"], "socials": [], "operating_status": "open", "sources": ["BrightQuery"]},
+        ])
+
+    def test_matches_by_name_and_distance_and_separates_websites_from_profiles(self):
+        match = om.match_place({"name": "Big C Vanity", "phone": None, "lat": 30.344401, "lon": -97.735812}, self.index)
+        self.assertEqual((match["overture_id"], match["overture_match"]), ("o1", "name"))
+        self.assertEqual(match["overture_websites"], ["http://Bigcvanity.com/"])
+        self.assertEqual(match["overture_sources"], ["meta"], "Overture's own pipeline entries are not independent sources")
+        relax = om.match_place({"name": "Relax Nails & Spa", "phone": None, "lat": 30.29763, "lon": -97.741576}, self.index)
+        self.assertEqual(relax["overture_websites"], [])
+        self.assertEqual(relax["overture_socials"], ["https://www.facebook.com/relax"])
+
+    def test_matches_by_phone_and_treats_directories_as_profiles(self):
+        sky = om.match_place({"name": "Sky Nails", "phone": "+1-512-833-9080", "lat": 30.410883, "lon": -97.676521}, self.index)
+        self.assertEqual((sky["overture_id"], sky["overture_match"]), ("o5", "phone"))
+        self.assertEqual(sky["overture_websites"], [], "whitepages is a directory, not the business website")
+
+    def test_does_not_match_different_names_or_far_places(self):
+        self.assertIsNone(om.match_place({"name": "Wax N More", "phone": None, "lat": 30.29763, "lon": -97.741576}, self.index))
+        self.assertIsNone(om.match_place({"name": "Big C Vanity", "phone": None, "lat": 30.36, "lon": -97.7358}, self.index))
+        closed = om.match_place({"name": "Colorful Nails", "phone": None, "lat": 30.446856, "lon": -97.791878}, self.index)
+        self.assertEqual(closed["overture_status"], "permanently_closed")
+
+
+class WebcheckUnitTest(unittest.TestCase):
+    def test_public_address_rules(self):
+        for ip in ["127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "::1", "fd00::1", "::ffff:127.0.0.1", "100.64.0.1"]:
+            self.assertFalse(wc.is_public(ip), ip)
+        self.assertTrue(wc.is_public("8.8.8.8"))
+        for url in ["ftp://x.com", "http://127.0.0.1/", "https://u:p@x.com", "https://x.com:8080/", "http://printer.local/"]:
+            self.assertIsNone(wc.safe_url(url), url)
+
+    def test_ownership_rules_match_the_app(self):
+        business = {"name": "Big C Vanity", "city": "Austin", "address": "2105 Justin Lane, 78757", "phone": "+1 512 555 0100", "country": "US"}
+        page = wc.extract("https://bigcvanity.com/", 200, OWNED, "US")
+        verdict, score, _ = wc.assess(business, page)
+        self.assertEqual(verdict, "owned")
+        self.assertGreaterEqual(score, 4)
+        other = wc.extract("https://acme.example/", 200, "<title>Acme Plumbing</title><p>Plumbers in Dallas</p>", "US")
+        self.assertEqual(wc.assess(business, other)[0], "unrelated")
+        parked = wc.extract("https://bigcvanity.net/", 200, "<title>bigcvanity.net is for sale</title><p>Buy this domain</p>", "US")
+        self.assertEqual(wc.assess(business, parked)[0], "parked")
+        self.assertIn("bigcvanity.com", wc.domain_candidates("Big C Vanity", "US"))
+        self.assertTrue(all("ltd" not in d for d in wc.domain_candidates("Rosie's Bakery Ltd", "GB")))
+
+
+class CheckerTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        async def owned(_):
+            return web.Response(text=OWNED, content_type="text/html")
+
+        async def parked(_):
+            return web.Response(text="<title>For sale</title><p>This domain may be for sale. Buy this domain.</p>", content_type="text/html")
+
+        async def robots(_):
+            return web.Response(text="User-agent: *\nDisallow: /private", content_type="text/plain")
+
+        async def private(_):
+            return web.Response(text=OWNED, content_type="text/html")
+
+        async def redirect_out(_):
+            raise web.HTTPFound("http://127.0.0.1:1/admin")
+
+        app = web.Application()
+        app.add_routes([web.get("/owned", owned), web.get("/parked", parked), web.get("/robots.txt", robots),
+                        web.get("/private", private), web.get("/redirect", redirect_out)])
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        self.port = site._server.sockets[0].getsockname()[1]
+
+    async def asyncTearDown(self):
+        await self.runner.cleanup()
+
+    def url(self, path):
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    async def test_check_statuses_and_safety(self):
+        original = wc.safe_url
+        # Production refuses IP-literal URLs; allow the local test server's address only in this test.
+        wc.safe_url = lambda value: value if value.startswith(f"http://127.0.0.1:{self.port}") else original(value)
+        try:
+            async with wc.Checker(allow_private=True) as checker:
+                checker.resolves = lambda host: asyncio.sleep(0, result=False)
+                business = {"name": "Big C Vanity", "city": "Austin", "address": "2105 Justin Lane", "phone": "+15125550100", "country": "US"}
+                owned = await checker.check({**business, "overture_websites": [self.url("/owned")]})
+                self.assertEqual(owned["status"], "owned")
+                broken = await checker.check({**business, "website": self.url("/parked")})
+                self.assertEqual(broken["status"], "broken")
+                blocked = await checker.check({**business, "website": self.url("/private")})
+                self.assertEqual(blocked["status"], "broken", "robots.txt disallows /private, so the page is not read")
+                nothing = await checker.check(business)
+                self.assertEqual(nothing["status"], "no_site_found")
+            async with wc.Checker(allow_private=False) as strict:
+                strict.resolves = lambda host: asyncio.sleep(0, result=False)
+                refused = await strict.check({**business, "website": self.url("/owned")})
+                self.assertEqual(refused["status"], "broken", "a host resolving to a private address is never contacted")
+                self.assertIn("Blocked non-public address", str(refused["signals"]))
+        finally:
+            wc.safe_url = original
+
+
+@unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "TEST_DATABASE_URL not set")
+class EnrichmentDatabaseTest(unittest.TestCase):
+    def test_prospect_status_from_overture_and_webcheck(self):
+        import psycopg
+        import enrich_places
+        import import_osm_extract as importer
+        from test_import_osm_extract import build_osm
+        import tempfile
+
+        url = os.environ["TEST_DATABASE_URL"]
+        with tempfile.TemporaryDirectory() as tmp:
+            pbf = Path(tmp) / "f.osm.pbf"
+            build_osm(pbf)
+            features = importer.filter_and_export(pbf, Path(tmp))
+            places, _ = importer.build_places(features, importer.REGIONS["us-texas"], "2026-11-18T00:00:00Z")
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute("delete from public.place_checks; delete from public.enrichment_runs")
+            conn.execute("delete from public.datasets")
+        importer.load(url, "us-texas", importer.REGIONS["us-texas"], places, None, 0.5)
+        by_name = {p["name"]: p for p in places}
+        fake = [
+            {"id": "a", "name": "Austin Beans", "lat": by_name["Austin Beans"]["lat"], "lon": by_name["Austin Beans"]["lon"], "phones": [],
+             "websites": ["https://austinbeans.example"], "socials": [], "operating_status": "open", "sources": ["meta"]},
+            {"id": "b", "name": "Springfield Bakery", "lat": by_name["Springfield Bakery"]["lat"], "lon": by_name["Springfield Bakery"]["lon"],
+             "phones": [], "websites": [], "socials": [], "operating_status": "permanently_closed", "sources": ["meta"]},
+        ]
+        original_loader = enrich_places.overture_match.load_overture
+        enrich_places.overture_match.load_overture = lambda release, bbox: iter(fake)
+        try:
+            with psycopg.connect(url, autocommit=True) as conn:
+                summary = enrich_places.run_overture(conn, "us-texas", False, "2026-11-18.0")
+                self.assertEqual(summary["matched_name"], 2)
+                self.assertEqual(enrich_places.run_overture(conn, "us-texas", False, "2026-11-18.0")["matched"], 0, "same release is skipped")
+
+                class FakeChecker:
+                    def __init__(self, **_): pass
+                    async def __aenter__(self): return self
+                    async def __aexit__(self, *_): return None
+                    async def check(self, business):
+                        status = "owned" if business["overture_websites"] else "no_site_found"
+                        return {"status": status, "url": None, "reason": "fixture", "signals": {}}
+
+                original_checker = enrich_places.webcheck.Checker
+                enrich_places.webcheck.Checker = FakeChecker
+                try:
+                    stats = asyncio.run(enrich_places.run_webcheck(conn, "us-texas", 100, 30, "Austin", 4))
+                finally:
+                    enrich_places.webcheck.Checker = original_checker
+                self.assertEqual(stats, {"owned": 1, "no_site_found": 3}, "the closed business is skipped")
+                rows = dict(conn.execute("select name, prospect_status from public.active_places").fetchall())
+                self.assertEqual(rows["Austin Beans"], "has_website")
+                self.assertEqual(rows["Springfield Bakery"], "closed")
+                self.assertEqual(rows["Rural Diner"], "likely_prospect")
+                self.assertEqual(rows["Bexar Cuts"], "likely_prospect", "a listed website that the check could not confirm")
+                self.assertEqual(asyncio.run(enrich_places.run_webcheck(conn, "us-texas", 100, 30, None, 4)), {"checked": 0},
+                                 "fresh checks are not repeated")
+                runs = conn.execute("select kind, status from public.enrichment_runs order by started_at").fetchall()
+                self.assertEqual(runs, [("overture", "completed"), ("webcheck", "completed")])
+        finally:
+            enrich_places.overture_match.load_overture = original_loader
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -499,3 +499,18 @@ export async function saveStoredPlaces(form: FormData) {
   return go(back, `Saved ${imported} new lead${imported === 1 ? "" : "s"}` + (duplicates ? `; ${duplicates} were already saved` : "") +
     (skipped ? `; ${skipped} skipped (missing location or name)` : "") + ".");
 }
+
+export async function saveAccuracyReview(form: FormData) {
+  const db = await requireAdmin(true);
+  const city = field(form, "city");
+  const back = "/discover/accuracy" + (/^[\w:.-]{1,80}$/.test(city) ? "?city=" + encodeURIComponent(city) : "");
+  const parsed = z.object({
+    identity: z.string().regex(/^[a-f0-9]{64}$/), place_name: z.string().min(1).max(300), app_status: z.string().min(1).max(40),
+    answer: z.enum(["has_website", "social_only", "no_website", "closed", "unsure"]),
+  }).safeParse({ identity: field(form, "identity"), place_name: field(form, "name"), app_status: field(form, "app_status"), answer: field(form, "answer") });
+  if (!parsed.success) return go(back, "Invalid review.", "error");
+  const { error } = await db.from("accuracy_reviews").upsert({ owner_id: owner(), ...parsed.data, reviewed_at: new Date().toISOString() },
+    { onConflict: "owner_id,identity" });
+  if (error) return go(back, "Could not save the review.", "error");
+  return go(back, "Saved: " + parsed.data.place_name + ".");
+}

@@ -53,6 +53,7 @@ test("suggests country-specific domains from the business name", () => {
   assert.ok(domains.includes("rosiesbakery.co.uk"));
   assert.ok(domains.every((domain) => !domain.includes("ltd")));
   assert.ok(domainCandidates("Joe's Pizza", "AU").includes("joespizza.com.au"));
+  assert.ok(domainCandidates("Big C Vanity", "US").includes("bigcvanity.com"), "single letters are kept in domains");
 });
 
 test("verification finds an owned site by domain guess and corroborates contacts", async () => {

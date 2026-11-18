@@ -1,17 +1,21 @@
 import type { requireAdmin } from "./auth";
 import { normalizeBusinessRecords } from "./discovery";
-import { buildLocationIndex, type LocationRow, type StoredFilters } from "./locations";
+import { buildLocationIndex, prospectStatuses, type LocationRow, type StoredFilters } from "./locations";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
 export const storedPageSize = 50;
 export const placeColumns = "id,dataset_id,source,source_id,source_url,identity,name,category,country,subdivision_code,subdivision_name," +
-  "county_name,city_id,city_name,address,phone,email,website,website_status,observed_at";
+  "county_name,city_id,city_name,address,phone,email,website,website_status,observed_at,overture_name,overture_websites,overture_socials," +
+  "overture_status,overture_checked_at,web_status,web_url,web_reason,web_checked_at,prospect_status";
 
 export interface Place {
   id: string; dataset_id: string; source: string; source_id: string; source_url: string; identity: string; name: string;
   category: string; country: string; subdivision_code: string | null; subdivision_name: string | null; county_name: string | null;
   city_id: string | null; city_name: string | null; address: string; phone: string | null; email: string | null;
   website: string | null; website_status: string; observed_at: string;
+  overture_name: string | null; overture_websites: string[] | null; overture_socials: string[] | null; overture_status: string | null;
+  overture_checked_at: string | null; web_status: string | null; web_url: string | null; web_reason: string | null;
+  web_checked_at: string | null; prospect_status: string;
 }
 export interface Dataset {
   id: string; source: string; region: string; region_name: string; status: string; record_count: number;
@@ -19,7 +23,7 @@ export interface Dataset {
 }
 
 // Filters are applied in the database before pagination; every filter maps to an indexed column.
-interface Filterable { eq(column: string, value: string): Filterable; ilike(column: string, value: string): Filterable }
+interface Filterable { eq(column: string, value: string): Filterable; ilike(column: string, value: string): Filterable; in(column: string, values: string[]): Filterable }
 export function applyStoredFilters<T>(query: T, filters: StoredFilters): T {
   let result = query as unknown as Filterable;
   if (filters.country) result = result.eq("country", filters.country);
@@ -27,6 +31,8 @@ export function applyStoredFilters<T>(query: T, filters: StoredFilters): T {
   if (filters.city) result = result.eq("city_id", filters.city);
   if (filters.category) result = result.eq("category", filters.category);
   if (filters.website) result = result.eq("website_status", filters.website);
+  if (filters.prospect === "prospects") result = result.in("prospect_status", prospectStatuses);
+  else if (filters.prospect) result = result.eq("prospect_status", filters.prospect);
   if (filters.q) result = result.ilike("name", "%" + filters.q.replace(/[\\%_]/g, "\\$&") + "%");
   return result as unknown as T;
 }
@@ -70,4 +76,14 @@ export function placesToLeadRecords(places: Place[], datasets: Map<string, Datas
       dataset_attribution: dataset?.attribution ?? "" };
   });
   return { ...result, records };
+}
+
+export interface EnrichmentRun { kind: string; region: string; release: string | null; status: string; processed: number; summary: Record<string, unknown>; started_at: string; finished_at: string | null; error: string | null }
+export async function loadEnrichment(db: Db) {
+  const [runs, counts] = await Promise.all([
+    db.from("enrichment_runs").select("kind,region,release,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(10),
+    Promise.all(["likely_prospect", "social_only", "broken_website", "needs_review", "has_website", "listed_website", "closed", "unchecked"].map(async (status) =>
+      [status, (await db.from("active_places").select("id", { count: "exact", head: true }).eq("prospect_status", status)).count ?? 0] as const)),
+  ]);
+  return { runs: (runs.data ?? []) as EnrichmentRun[], counts: Object.fromEntries(counts) as Record<string, number> };
 }

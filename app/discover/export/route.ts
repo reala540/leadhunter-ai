@@ -13,6 +13,7 @@ export async function GET(request: NextRequest) {
   if (coverage !== "covered") return new Response("No indexed data for this location.", { status: 404 });
   const byId = new Map(datasets.map((dataset) => [dataset.id, dataset]));
   const fields = ["name", "category", "address", "city_name", "county_name", "subdivision_name", "country", "phone", "email", "website", "website_status",
+    "prospect_status", "web_status", "web_url", "web_checked_at", "overture_name", "overture_websites", "overture_socials", "overture_status",
     "source_url", "source_id", "observed_at"];
   const rows: unknown[][] = [];
   for (let offset = 0; offset < 5000; offset += 1000) {
@@ -20,8 +21,11 @@ export async function GET(request: NextRequest) {
     if (error) return new Response("Could not export. Please retry.", { status: 503 });
     for (const place of data as unknown as Place[]) {
       const dataset = byId.get(place.dataset_id);
-      rows.push([...fields.map((field) => (place as unknown as Record<string, unknown>)[field] ?? ""),
-        sourceLabels[place.source] ?? place.source, dataset ? `${dataset.attribution} — ${dataset.license}` : ""]);
+      rows.push([...fields.map((field) => {
+        const value = (place as unknown as Record<string, unknown>)[field];
+        return Array.isArray(value) ? value.join(" ") : value ?? "";
+      }),
+        sourceLabels[place.source] ?? place.source, (dataset ? `${dataset.attribution} — ${dataset.license}` : "") + (place.overture_checked_at ? "; Overture Maps Foundation — CDLA-Permissive-2.0" : "")]);
     }
     if (data.length < 1000) break;
   }

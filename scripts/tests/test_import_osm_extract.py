@@ -117,6 +117,8 @@ class ImporterTest(unittest.TestCase):
     def test_load_reload_and_refuse_truncated_refresh(self):
         import psycopg
         url = os.environ["TEST_DATABASE_URL"]
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute("delete from public.datasets")
         region = importer.REGIONS["us-texas"]
         places, _ = self.process()
         self.assertEqual(importer.load(url, "us-texas", region, places, None, 0.5), 5)

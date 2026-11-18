@@ -2,9 +2,9 @@ import Link from "next/link";
 import { z } from "zod";
 import { requireAdmin } from "../../lib/auth";
 import { csvProvider, publicLink, websiteLabels } from "../../lib/discovery";
-import { countryNames, filterQuery, resolveFilters, storedCategoryKeys, websiteEvidenceLabels, type LocationIndex } from "../../lib/locations";
+import { countryNames, filterQuery, prospectLabels, prospectStatuses, resolveFilters, storedCategoryKeys, websiteEvidenceLabels, type LocationIndex } from "../../lib/locations";
 import { osmCategories } from "../../lib/overpass";
-import { applyStoredFilters, loadDatasets, loadLocationIndex, placeColumns, sourceLabels, storedPageSize, type Dataset, type Place } from "../../lib/stored";
+import { applyStoredFilters, loadDatasets, loadEnrichment, loadLocationIndex, placeColumns, sourceLabels, storedPageSize, type Dataset, type EnrichmentRun, type Place } from "../../lib/stored";
 import { verdictLabels } from "../../lib/verify";
 import { importCsv, searchOpenStreetMap } from "../actions";
 import { Flash } from "../flash";
@@ -26,9 +26,10 @@ export default async function Discover({ searchParams }: { searchParams: Promise
 
   let index: LocationIndex = { countries: [], subdivisions: {}, cities: {} };
   let datasets: Dataset[] = [];
+  let enrichment: { runs: EnrichmentRun[]; counts: Record<string, number> } = { runs: [], counts: {} };
   let loadError = false;
   try {
-    [index, datasets] = await Promise.all([loadLocationIndex(db), loadDatasets(db)]);
+    [index, datasets, enrichment] = await Promise.all([loadLocationIndex(db), loadDatasets(db), loadEnrichment(db)]);
   } catch {
     loadError = true;
   }
@@ -84,6 +85,13 @@ export default async function Discover({ searchParams }: { searchParams: Promise
           data as of {dataset.source_timestamp ? dataset.source_timestamp.slice(0, 10) : "unknown"} · refreshed {day(dataset.finished_at)} · {dataset.attribution}, {dataset.license}
         </li>)}
       </ul>}
+      <p className="text-sm"><strong>Website checks:</strong>{" "}
+        {(["likely_prospect", "social_only", "broken_website", "needs_review", "has_website", "listed_website", "closed", "unchecked"] as const)
+          .map((status) => `${prospectLabels[status]}: ${(enrichment.counts[status] ?? 0).toLocaleString()}`).join(" · ")}</p>
+      <p className="text-sm">A business only counts as a prospect after it has been matched against Overture Maps Places (© Overture Maps Foundation, CDLA-Permissive-2.0)
+        and its website check found no website of its own. Checks run daily on GitHub; the last run: {enrichment.runs[0]
+          ? `${enrichment.runs[0].kind} ${enrichment.runs[0].status}, ${enrichment.runs[0].processed.toLocaleString()} businesses, ${day(enrichment.runs[0].finished_at ?? enrichment.runs[0].started_at)}` : "none yet"}.{" "}
+        <Link href="/discover/accuracy">Check accuracy</Link></p>
       {failures.slice(0, 2).map((dataset) => <p key={dataset.id} className="notice text-sm">
         The latest {dataset.region_name} refresh failed on {day(dataset.finished_at)}{active.length ? "; the previous data is still being used" : ""}. {dataset.error?.slice(0, 200)}
       </p>)}
@@ -99,13 +107,19 @@ export default async function Discover({ searchParams }: { searchParams: Promise
         {storedCategoryKeys.slice().sort().map((category) => <option key={category} value={category}>
           {category.replaceAll("_", " ")}{active.length ? ` (${(categoryCounts.get(category) ?? 0).toLocaleString()} indexed)` : ""}</option>)}
       </select></label>
-      <label>Website evidence (as reported by the source)<select name="website" defaultValue={filters.website}>
-        <option value="">Any website status</option>
+      <label>Prospect status (after checks)<select name="prospect" defaultValue={filters.prospect}>
+        <option value="">Any status</option>
+        <option value="prospects">All prospects (no own website found)</option>
+        {Object.entries(prospectLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>
+      <label>Website in original source<select name="website" defaultValue={filters.website}>
+        <option value="">Any</option>
         {Object.entries(websiteEvidenceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
       <label>Business name contains<input name="q" defaultValue={filters.q} maxLength={100} /></label>
       <div className="flex flex-wrap items-end gap-3 sm:col-span-2 lg:col-span-3">
         <button>Search</button>
+        <Link href={"/discover?" + new URLSearchParams({ ...Object.fromEntries(filterQuery({ ...filters, prospect: "prospects" }, 1)), search: "1" })}>Show only prospects</Link>
         <Link href="/discover">Clear filters</Link>
       </div>
     </form>
@@ -117,12 +131,12 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       {coverage === "no_datasets" ? <p className="panel">No indexed data yet. Use live search or CSV import below.</p> :
         coverage === "no_data" ? <p className="panel">No indexed data for {countryNames[filters.country as keyof typeof countryNames] ?? "this location"}. Indexed: {index.countries.map((entry) => entry.name).join(", ")}.</p> :
         searchError ? <p role="alert" className="notice">The search could not be completed. Please retry.</p> :
-        !places.length ? <p className="panel">No matching businesses in the indexed data for these filters. The location is covered; try another category or website status.</p> : <>
+        !places.length ? <p className="panel">No matching businesses in the indexed data for these filters. The location is covered; try another category or status.</p> : <>
           <p>{total.toLocaleString()} matching business{total === 1 ? "" : "es"} · page {filters.page} of {lastPage}{total > 100 * storedPageSize ? " (refine filters to see beyond 5,000)" : ""} ·{" "}
             <a href={"/discover/export?" + query} download>Export these results as CSV</a></p>
           <form action={saveStoredPlaces} className="space-y-3">
             <input type="hidden" name="return" value={returnPath} />
-            {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, q: filters.q })
+            {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, prospect: filters.prospect, q: filters.q })
               .map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
             <div className="panel flex flex-wrap items-end gap-3">
               <button name="mode" value="selected">Save selected as leads</button>
@@ -131,7 +145,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             </div>
             <div className="panel overflow-x-auto">
               <table className="w-full text-sm"><caption className="sr-only">Indexed businesses matching the filters</caption>
-                <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Category</th><th>Source website evidence</th><th>Verified</th><th>Source</th></tr></thead>
+                <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Category</th><th>Prospect status and evidence</th><th>Saved lead</th><th>Source</th></tr></thead>
                 <tbody>{places.map((place) => {
                   const lead = saved.get(place.identity);
                   const link = publicLink(place.source_url);
@@ -141,7 +155,19 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                       {(place.phone || place.email) && <span className="block text-xs font-normal">{[place.phone, place.email].filter(Boolean).join(" · ")}</span>}</th>
                     <td>{[place.city_name, place.county_name, place.subdivision_name].filter(Boolean).join(", ") || "—"}</td>
                     <td>{place.category.replaceAll("_", " ")}</td>
-                    <td>{websiteEvidenceLabels[place.website_status as keyof typeof websiteEvidenceLabels]}</td>
+                    <td className="space-y-1">
+                      <span className={"badge " + (prospectStatuses.includes(place.prospect_status) ? "good" : place.prospect_status === "needs_review" ? "warn" : "")}>
+                        {prospectLabels[place.prospect_status as keyof typeof prospectLabels] ?? place.prospect_status}</span>
+                      <span className="block text-xs">Source: {websiteEvidenceLabels[place.website_status as keyof typeof websiteEvidenceLabels]}</span>
+                      {place.overture_checked_at && <span className="block text-xs">Overture: {place.overture_name
+                        ? [place.overture_websites?.length ? "website " + place.overture_websites[0].replace(/^https?:\/\/(www\.)?/, "").slice(0, 40) : "",
+                          place.overture_socials?.length ? "social profile" : "", place.overture_status === "permanently_closed" ? "closed" : ""].filter(Boolean).join(", ") || "matched, no website"
+                        : "no match"}</span>}
+                      {place.web_checked_at && <span className="block text-xs" title={place.web_reason ?? ""}>Check {place.web_checked_at.slice(0, 10)}: {place.web_url
+                        ? <a href={publicLink(place.web_url) ?? "#"} rel="noreferrer">{place.web_url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40)}</a> : (place.web_reason ?? "").slice(0, 60)}</span>}
+                      <a className="block text-xs" href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [place.name, place.address, place.city_name, place.subdivision_name].filter(Boolean).join(", ") })}
+                        target="_blank" rel="noreferrer">Check on Google Maps ↗</a>
+                    </td>
                     <td>{lead ? <span className="badge">{verdictLabels[lead.verdict as keyof typeof verdictLabels] ?? lead.verdict}</span> : "Not saved"}</td>
                     <td>{link ? <a href={link} rel="noreferrer">{sourceLabels[place.source] ?? place.source}</a> : place.source} · {place.observed_at.slice(0, 10)}</td>
                   </tr>;

@@ -41,7 +41,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "shapely>=2.0" "psycopg[binary]>=3.1"
+      - run: pip install "shapely>=2.0" "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13" "pyarrow>=15"
       - name: Apply migrations
         env:
           PGPASSWORD: postgres
@@ -52,4 +52,6 @@ jobs:
       - name: Importer tests
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-        run: python scripts/tests/test_import_osm_extract.py
+        run: |
+          python scripts/tests/test_import_osm_extract.py
+          cd scripts/tests && python test_prospects.py

@@ -1,0 +1,58 @@
+name: Check business websites
+
+on:
+  workflow_run:
+    workflows: ["Import business dataset"]
+    types: [completed]
+  schedule:
+    - cron: "43 6 * * *" # daily 06:43 UTC: checks only businesses that are new or due for a re-check
+  workflow_dispatch:
+    inputs:
+      region:
+        description: "Region"
+        type: choice
+        options: [us-texas, gb-england, ca-ontario, au-new-south-wales]
+        default: us-texas
+      limit:
+        description: "Maximum businesses to website-check in this run"
+        default: "8000"
+      city:
+        description: "Check this city first (optional)"
+        default: ""
+      force_overture:
+        description: "Re-match Overture even if the release has not changed"
+        type: boolean
+        default: false
+
+concurrency:
+  group: enrich-places
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  enrich:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+      REGION: ${{ inputs.region || 'us-texas' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python packages
+        run: pip install "pyarrow>=15" "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13"
+      - name: Match Overture Maps Places
+        run: python scripts/enrich_places.py --region "$REGION" overture ${{ inputs.force_overture && '--force' || '' }}
+      - name: Check websites
+        env:
+          LIMIT: ${{ inputs.limit || '8000' }}
+          CITY: ${{ inputs.city || '' }}
+        run: |
+          args=(--region "$REGION" webcheck --limit "$LIMIT")
+          [ -n "$CITY" ] && args+=(--city "$CITY")
+          python scripts/enrich_places.py "${args[@]}"
