@@ -1,7 +1,7 @@
 # Service setup — step by step
 
 Everything below is free. Only steps 1–4 are required to run the full workflow; steps 5–6 are optional. Every service used is free.
-Never paste keys into chat, Git, or CSV files. Enter them only as Cloudflare secrets (`npx wrangler secret put NAME` or dashboard → Worker → Settings → Variables & Secrets), or in `.env.local` for local development.
+Never paste keys into chat, Git, or CSV files. In Cloudflare always choose type **Secret** (not Text) for keys. Enter them only as Cloudflare secrets (`npx wrangler secret put NAME` or dashboard → Worker → Settings → Variables & Secrets), or in `.env.local` for local development.
 
 | Variable | Required | Where it comes from |
 | --- | --- | --- |
