@@ -7,6 +7,9 @@
 	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
 	"assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
 	"observability": { "enabled": true },
+	// Serve the app at leadhunter-ai.<account>.workers.dev; no public preview URLs.
+	"workers_dev": true,
+	"preview_urls": false,
 	// Public, non-secret settings. Secrets (LEADHUNTER_SECRET, GOOGLE_CLIENT_SECRET, TELEGRAM_BOT_TOKEN, ...)
 	// are set with `npx wrangler secret put NAME` or in the dashboard, never in this file.
 	"vars": {
