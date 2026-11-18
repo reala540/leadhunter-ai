@@ -42,7 +42,10 @@
 | Importer load, reload and refused truncated refresh against PostgreSQL | Passed locally and in GitHub CI | Fixture |
 | Location filters: Any Country / State / City, resets, duplicate city labels, coverage messages, shared lead filters | Passed | Unit |
 | Texas dry run on the real Geofabrik extract (GitHub Actions, run 44340603864) | Passed: 728 MB extract dated 2026-11-17; 52,805 businesses; 31,362 no website listed, 704 third-party profile only, 20,739 candidate website; 47,329 matched to a city; 80 outside Texas dropped | Live data, no database write |
-| Real Texas load into Supabase | Waiting for the `SUPABASE_DB_URL` GitHub secret | — |
+| Real Texas load into Supabase (GitHub Actions run 44388167093) | Passed: 52,805 businesses active, 851 cities, 34 MB of the 500 MB free tier, data as of 2026-11-17 | Live |
+| Indexed search as the administrator (row-level security): Austin + beauty salon + no website listed | 74 real businesses | Live |
+| Save those 74 into leads, then save again | 74 imported, then 0 imported / 74 duplicates; 148 source observations kept; rolled back afterwards | Live, rolled back |
+| Indexed search with Overpass unavailable | Works: stored search makes no Overpass request | Live |
 
 ## Not yet verified
 
