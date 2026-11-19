@@ -6,7 +6,7 @@ type Db = Awaited<ReturnType<typeof requireAdmin>>;
 export const storedPageSize = 50;
 export const placeColumns = "id,dataset_id,source,source_id,source_url,identity,name,category,country,subdivision_code,subdivision_name," +
   "county_name,city_id,city_name,address,phone,email,website,website_status,observed_at,overture_name,overture_websites,overture_socials," +
-  "overture_status,overture_checked_at,web_status,web_url,web_reason,web_checked_at,prospect_status,overture_phones,overture_emails";
+  "overture_status,overture_checked_at,web_status,web_url,web_reason,web_checked_at,prospect_status,overture_phones,overture_emails,has_email,contact_rank";
 
 export interface Place {
   id: string; dataset_id: string; source: string; source_id: string; source_url: string; identity: string; name: string;
@@ -16,6 +16,7 @@ export interface Place {
   overture_name: string | null; overture_websites: string[] | null; overture_socials: string[] | null; overture_status: string | null;
   overture_checked_at: string | null; web_status: string | null; web_url: string | null; web_reason: string | null;
   web_checked_at: string | null; prospect_status: string; overture_phones: string[] | null; overture_emails: string[] | null;
+  has_email: boolean; contact_rank: number;
 }
 export interface Dataset {
   id: string; source: string; region: string; region_name: string; status: string; record_count: number;
@@ -23,7 +24,7 @@ export interface Dataset {
 }
 
 // Filters are applied in the database before pagination; every filter maps to an indexed column.
-interface Filterable { eq(column: string, value: string): Filterable; ilike(column: string, value: string): Filterable; in(column: string, values: string[]): Filterable }
+interface Filterable { eq(column: string, value: string | boolean): Filterable; ilike(column: string, value: string): Filterable; in(column: string, values: string[]): Filterable }
 export function applyStoredFilters<T>(query: T, filters: StoredFilters): T {
   let result = query as unknown as Filterable;
   if (filters.country) result = result.eq("country", filters.country);
@@ -31,9 +32,20 @@ export function applyStoredFilters<T>(query: T, filters: StoredFilters): T {
   if (filters.city) result = result.eq("city_id", filters.city);
   if (filters.category) result = result.eq("category", filters.category);
   if (filters.website) result = result.eq("website_status", filters.website);
+  if (filters.email) result = result.eq("has_email", true);
   if (filters.prospect === "prospects") result = result.in("prospect_status", prospectStatuses);
   else if (filters.prospect) result = result.eq("prospect_status", filters.prospect);
   if (filters.q) result = result.ilike("name", "%" + filters.q.replace(/[\\%_]/g, "\\$&") + "%");
+  return result as unknown as T;
+}
+
+// Default order: businesses you can email first, then phone, then social profile; within each,
+// the strongest prospects first. "name" sorts alphabetically.
+interface Orderable { order(column: string, options?: { ascending?: boolean }): Orderable }
+export function orderStored<T>(query: T, filters: StoredFilters): T {
+  const ordered = query as unknown as Orderable;
+  const result = filters.sort === "name" ? ordered.order("name").order("id")
+    : ordered.order("contact_rank").order("prospect_rank").order("name").order("id");
   return result as unknown as T;
 }
 

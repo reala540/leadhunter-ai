@@ -14,7 +14,7 @@ import { complianceFooter, generateDraft } from "../lib/outreach";
 import { braveSearch, searchConfigured } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
-import { applyStoredFilters, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
+import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
 import { verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
 
@@ -493,7 +493,7 @@ export async function saveStoredPlaces(form: FormData) {
   if (field(form, "mode") === "all") {
     const { filters, coverage } = resolveFilters(Object.fromEntries([...form.entries()].map(([key, value]) => [key, String(value)])), await loadLocationIndex(db));
     if (coverage !== "covered") return go(back, "There is no indexed data for this location.", "error");
-    const { data, error } = await applyStoredFilters(db.from("active_places").select("id"), filters).order("name").order("id").limit(200);
+    const { data, error } = await orderStored(applyStoredFilters(db.from("active_places").select("id"), filters), filters).limit(200);
     if (error) return go(back, "Could not load the matching businesses.", "error");
     ids = data.map((row) => row.id);
   }

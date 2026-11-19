@@ -70,3 +70,40 @@ test("logging calls and messages records history, moves the stage forward and ho
     await db.close();
   }
 });
+
+test("email-first ordering ranks leads by how they can be reached, then by prospect strength", async () => {
+  const db = new PGlite();
+  try {
+    const owner = "aaaa1111-1111-4111-8111-111111111111";
+    await db.exec(`
+      create role authenticated; create role anon; create schema auth;
+      create table auth.users (id uuid primary key);
+      create function auth.uid() returns uuid language sql stable as $$
+        select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+      $$;
+      grant usage on schema auth to authenticated, anon;
+      insert into auth.users values ('${owner}');
+    `);
+    for (const file of (await readdir("supabase/migrations")).sort()) await db.exec(await readFile("supabase/migrations/" + file, "utf8"));
+    await db.query("insert into public.profiles (id) values ($1)", [owner]);
+    await db.exec("set role authenticated");
+    await db.query("select set_config('request.jwt.claim.sub', $1, false)", [owner]);
+    const csv = ["name,country,city,category,source_url,email,phone,website",
+      "Phone Only,US,Austin,cafe,https://e.org/1,,5125550100,",
+      "Nothing,US,Austin,cafe,https://e.org/2,,,",
+      "Social Only,US,Austin,cafe,https://e.org/3,,,https://facebook.com/s",
+      "Has Email,US,Austin,cafe,https://e.org/4,owner@example.org,,",
+      "Added Email,US,Austin,cafe,https://e.org/5,,,"].join("\n");
+    const { records } = parseBusinessCsv(csv, { limit: 10 });
+    await db.query("select public.import_businesses($1::jsonb, 5, 0, 0, 'x')", [JSON.stringify(records)]);
+    const added = (await db.query<{ id: string }>("select id from public.businesses where name = 'Added Email'")).rows[0].id;
+    await db.query("insert into public.business_contacts (owner_id, business_id, kind, value, source) values ($1, $2, 'email', 'hi@example.org', 'manual')", [owner, added]);
+    await db.query("update public.businesses set website_verdict = 'no_website_found' where name = 'Added Email'");
+    const rows = (await db.query<{ name: string; has_email: boolean; contact_rank: number }>(
+      "select name, has_email, contact_rank from public.lead_list order by contact_rank, prospect_rank, name")).rows;
+    assert.deepEqual(rows.map((row) => row.name), ["Added Email", "Has Email", "Phone Only", "Social Only", "Nothing"]);
+    assert.deepEqual(rows.filter((row) => row.has_email).map((row) => row.name), ["Added Email", "Has Email"], "an email added by hand counts");
+  } finally {
+    await db.close();
+  }
+});

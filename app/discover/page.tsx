@@ -4,7 +4,7 @@ import { requireAdmin } from "../../lib/auth";
 import { csvProvider, publicLink, websiteLabels } from "../../lib/discovery";
 import { countryNames, filterQuery, prospectLabels, prospectStatuses, resolveFilters, storedCategoryKeys, websiteEvidenceLabels, type LocationIndex } from "../../lib/locations";
 import { osmCategories } from "../../lib/overpass";
-import { applyStoredFilters, loadDatasets, loadEnrichment, loadLocationIndex, placeColumns, sourceLabels, storedPageSize, type Dataset, type EnrichmentRun, type Place } from "../../lib/stored";
+import { applyStoredFilters, orderStored, loadDatasets, loadEnrichment, loadLocationIndex, placeColumns, sourceLabels, storedPageSize, type Dataset, type EnrichmentRun, type Place } from "../../lib/stored";
 import { verdictLabels } from "../../lib/verify";
 import { importCsv, searchOpenStreetMap } from "../actions";
 import { Flash } from "../flash";
@@ -39,8 +39,8 @@ export default async function Discover({ searchParams }: { searchParams: Promise
   let total = 0;
   let searchError = false;
   if (searched && coverage === "covered") {
-    const { data, error, count } = await applyStoredFilters(db.from("active_places").select(placeColumns, { count: "exact" }), filters)
-      .order("name").order("id").range((filters.page - 1) * storedPageSize, filters.page * storedPageSize - 1);
+    const { data, error, count } = await orderStored(applyStoredFilters(db.from("active_places").select(placeColumns, { count: "exact" }), filters), filters)
+      .range((filters.page - 1) * storedPageSize, filters.page * storedPageSize - 1);
     if (error) searchError = true;
     places = (data ?? []) as unknown as Place[];
     total = count ?? 0;
@@ -122,6 +122,11 @@ export default async function Discover({ searchParams }: { searchParams: Promise
         {Object.entries(websiteEvidenceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
       <label>Business name contains<input name="q" defaultValue={filters.q} maxLength={100} /></label>
+      <label>Sort by<select name="sort" defaultValue={filters.sort}>
+        <option value="">Email first, then phone, then social</option>
+        <option value="name">Business name (A–Z)</option>
+      </select></label>
+      <label className="flex-row items-center gap-2 self-end"><input type="checkbox" name="email" value="1" defaultChecked={filters.email === "1"} /> Only businesses with an email address</label>
       <div className="flex flex-wrap items-end gap-3 sm:col-span-2 lg:col-span-3">
         <button>Search</button>
         <Link href={"/discover?" + new URLSearchParams({ ...Object.fromEntries(filterQuery({ ...filters, prospect: "prospects" }, 1)), search: "1" })}>Show only prospects</Link>
@@ -141,7 +146,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             <a href={"/discover/export?" + query} download>Export these results as CSV</a></p>
           <form action={saveStoredPlaces} className="space-y-3">
             <input type="hidden" name="return" value={returnPath} />
-            {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, prospect: filters.prospect, q: filters.q })
+            {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, prospect: filters.prospect, q: filters.q, email: filters.email, sort: filters.sort })
               .map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
             <div className="panel flex flex-wrap items-end gap-3">
               <button name="mode" value="selected">Save selected as leads</button>
@@ -150,14 +155,18 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             </div>
             <div className="panel overflow-x-auto">
               <table className="w-full text-sm"><caption className="sr-only">Indexed businesses matching the filters</caption>
-                <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Category</th><th>Prospect status and evidence</th><th>Saved lead</th><th>Source</th></tr></thead>
+                <thead><tr><th><span className="sr-only">Select</span></th><th>Business and contact</th><th>Location</th><th>Category</th><th>Prospect status and evidence</th><th>Saved lead</th><th>Source</th></tr></thead>
                 <tbody>{places.map((place) => {
                   const lead = saved.get(place.identity);
                   const link = publicLink(place.source_url);
                   return <tr key={place.id}>
                     <td>{!lead && <input type="checkbox" name="ids" value={place.id} aria-label={"Select " + place.name} />}</td>
                     <th scope="row">{lead ? <Link href={"/leads/" + lead.id}>{place.name}</Link> : place.name}
-                      {(place.phone || place.email) && <span className="block text-xs font-normal">{[place.phone, place.email].filter(Boolean).join(" · ")}</span>}</th>
+                      <span className="block text-xs font-normal">{[
+                        (place.email ?? place.overture_emails?.[0]) && "✉ " + (place.email ?? place.overture_emails?.[0]),
+                        (place.phone ?? place.overture_phones?.[0]) && "☎ " + (place.phone ?? place.overture_phones?.[0]),
+                        (place.overture_socials?.length || place.website_status === "third_party_only") && "💬 social page",
+                      ].filter(Boolean).join(" · ") || "No contact details"}</span></th>
                     <td>{[place.city_name, place.county_name, place.subdivision_name].filter(Boolean).join(", ") || "—"}</td>
                     <td>{place.category.replaceAll("_", " ")}</td>
                     <td className="space-y-1">

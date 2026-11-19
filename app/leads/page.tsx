@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireAdmin } from "../../lib/auth";
-import { applyLeadFilters, parseLeadFilters } from "../../lib/lead-filters";
+import { applyLeadFilters, orderLeads, parseLeadFilters } from "../../lib/lead-filters";
 import { websiteEvidenceLabels } from "../../lib/locations";
 import { verdictLabels } from "../../lib/verify";
 import { Flash } from "../flash";
@@ -18,8 +18,8 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   const { q: search, country, region, city, email, source, verdict, review, stage, sort } = filters;
   const requested = Number(params.page);
   const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= 10000 ? requested : 1;
-  const query = applyLeadFilters(db.from("businesses").select("id,name,city,region,country,category,website_status,website_verdict,review_status,stage,email,phone,discovered_at", { count: "exact" }), filters);
-  const { data, error, count } = await query.order(sort, { ascending: sort === "name" }).order("id")
+  const query = applyLeadFilters(db.from("lead_list").select("id,name,city,region,country,category,website_status,website_verdict,review_status,stage,email,phone,discovered_at", { count: "exact" }), filters);
+  const { data, error, count } = await orderLeads(query, filters)
     .range((page - 1) * pageSize, page * pageSize - 1);
   const reach = new Map<string, Set<string>>();
   if (data?.length) {
@@ -54,8 +54,8 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       <label>City<input name="city" defaultValue={city} maxLength={100} /></label>
       <label>Source website evidence<select name="source" defaultValue={source}><option value="">Any website status</option>
         {Object.entries(websiteEvidenceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      <label className="flex-row"><input name="email" type="checkbox" value="1" defaultChecked={Boolean(email)} /> Has public email</label>
-      <label>Sort by<select name="sort" defaultValue={sort}><option value="discovered_at">Newest first</option><option value="name">Business name</option></select></label>
+      <label className="flex-row"><input name="email" type="checkbox" value="1" defaultChecked={Boolean(email)} /> Only leads with an email address</label>
+      <label>Sort by<select name="sort" defaultValue={sort}><option value="contact">Email first, then phone, then social</option><option value="discovered_at">Newest first</option><option value="name">Business name</option></select></label>
       <button>Apply filters</button>
       <Link href="/leads">Clear filters</Link>
     </form>

@@ -44,6 +44,15 @@ test("the built app protects private routes and signs in the configured administ
       response.end(JSON.stringify([{ scanned: 1, imported: 1, rejected: 0, excluded: 0, deduplicated: 0 }]));
       return;
     }
+    if (request.url?.startsWith("/rest/v1/lead_list?") && request.url.includes("has_email")) {
+      response.end(JSON.stringify([{ id: "dddd1111-1111-4111-8111-111111111111", name: "=Fixture", has_email: false }]));
+      return;
+    }
+    if (request.url?.startsWith("/rest/v1/business_sources?")) {
+      response.end(JSON.stringify([{ business_id: "dddd1111-1111-4111-8111-111111111111", source_url: "https://www.openstreetmap.org/node/2",
+        collected_at: "2026-11-18T00:00:00Z", discovery_jobs: { source_license: "OpenStreetMap contributors — Open Database License (ODbL)" } }]));
+      return;
+    }
     if (request.url?.startsWith("/rest/v1/businesses?") && request.url.includes("business_sources")) {
       response.end(JSON.stringify([{ name: "=Fixture", business_sources: [{
         source_url: "https://www.openstreetmap.org/node/2",
