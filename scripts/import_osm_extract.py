@@ -365,6 +365,23 @@ COLUMNS = ["source", "source_id", "source_url", "identity", "name", "category", 
            "website_status", "lat", "lon", "observed_at", *OVERTURE_FIELDS]
 
 
+# The free database holds 500 MB; keep the catalogue under this so leads, messages and updates have room.
+BUDGET_BYTES = 430 * 1024 * 1024
+ROW_BYTES = 1200  # a stored business with its indexes and check result
+
+
+def fit_budget(places: list[dict], room: int) -> list[dict]:
+    """When the database is nearly full, leave out Overture-only businesses first (phone-only before email)."""
+    if len(places) <= room:
+        return places
+    ranked = sorted(places, key=lambda p: (p["source"] == "overture", p["source"] == "overture" and not p.get("email")))
+    kept = ranked[:room]
+    if sum(p["source"] != "overture" for p in kept) < sum(p["source"] != "overture" for p in places):
+        raise RuntimeError(f"Not enough database space for this region ({room} rows available, {len(places)} needed)")
+    log(f"Database nearly full: keeping {len(kept)} of {len(places)} businesses (Overture-only ones left out first)")
+    return kept
+
+
 def load(database_url: str, region_key: str, region: dict, places: list[dict], timestamp: str | None, min_ratio: float,
          source_records: int | None = None, overture: bool = False) -> int:
     import psycopg
@@ -381,9 +398,10 @@ def load(database_url: str, region_key: str, region: dict, places: list[dict], t
                 # Serialize catalogue writes and leave headroom for lead data and enrichment.
                 conn.execute("select pg_advisory_xact_lock(hashtext('leadhunter.catalogue_import'))")
                 current_bytes = conn.execute("select pg_database_size(current_database())").fetchone()[0]
-                budget = 400 * 1024 * 1024
-                if current_bytes + len(places) * 1024 > budget:
-                    raise RuntimeError("Estimated staging writes would exceed the 400 MiB database budget")
+                previous = conn.execute("""select coalesce(sum(record_count), 0) from public.datasets
+                                           where region = %s and status = 'active'""", (region_key,)).fetchone()[0]
+                room = max(0, (BUDGET_BYTES - current_bytes) // ROW_BYTES) + previous
+                places = fit_budget(places, room)
                 with conn.cursor() as cursor:
                     with cursor.copy(f"copy public.places (dataset_id, {', '.join(COLUMNS)}) from stdin") as copy:
                         for place in places:
@@ -403,7 +421,7 @@ def main() -> int:
     parser.add_argument("--refresh-days", type=int, default=30, help="A region is due when its last import is older than this")
     parser.add_argument("--no-overture", action="store_true", help="Skip Overture Maps matching and discovery")
     parser.add_argument("--overture-release", help="Overture release (default: latest)")
-    parser.add_argument("--overture-limit", type=int, default=5000, help="Most Overture-only businesses to add per region")
+    parser.add_argument("--overture-limit", type=int, default=3000, help="Most Overture-only businesses to add per region")
     parser.add_argument("--keep-all", action="store_true", help="Store every business, not only possible prospects")
     parser.add_argument("--input", type=Path, help="Use a local .osm.pbf instead of downloading")
     parser.add_argument("--dry-run", action="store_true", help="Process without writing to the database")

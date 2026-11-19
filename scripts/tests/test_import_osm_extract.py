@@ -172,6 +172,13 @@ class ImporterTest(unittest.TestCase):
         self.assertNotIn("Oklahoma Cafe", names, "outside the polygon")
         self.assertNotIn("Border Diner", names, "tagged with another state")
 
+    def test_fit_budget_drops_overture_only_businesses_first(self):
+        places = [{"name": "osm", "source": "osm"}, {"name": "phone", "source": "overture"}, {"name": "mail", "source": "overture", "email": "a@b.co"}]
+        self.assertEqual([p["name"] for p in importer.fit_budget(places, 3)], ["osm", "phone", "mail"])
+        self.assertEqual([p["name"] for p in importer.fit_budget(places, 2)], ["osm", "mail"])
+        with self.assertRaises(RuntimeError):
+            importer.fit_budget(places, 0)
+
     def test_overture_identity_matches_the_app(self):
         expected = subprocess.run(["node", "-e", "const c=require('crypto');console.log(c.createHash('sha256').update(JSON.stringify(['overture','ovt-1'])).digest('hex'))"],
                                   capture_output=True, text=True, check=True).stdout.strip()

@@ -72,7 +72,10 @@ async def run_webcheck(conn, limit: int, max_age_days: int, concurrency: int, re
                                "website": r[6], "overture_websites": r[7] or [], "phones": r[8] or []} for r in batch]
                 results = await asyncio.gather(*(checker.check(b) for b in businesses))
                 now = dt.datetime.now(dt.timezone.utc)
-                records = [(b["identity"], o["status"], o["url"], o["reason"], Jsonb(o["signals"]), now) for b, o in zip(businesses, results)]
+                # Detailed signals are kept only where a person may need to look (unclear or broken sites).
+                records = [(b["identity"], o["status"], o["url"], o["reason"],
+                            Jsonb(o["signals"]) if o["status"] in ("ambiguous", "broken") else None, now)
+                           for b, o in zip(businesses, results)]
                 stats.update(o["status"] for o in results)
                 with conn.transaction(), conn.cursor() as cursor:
                     cursor.executemany("""insert into public.place_checks (identity, web_status, web_url, web_reason, web_signals, web_checked_at)
