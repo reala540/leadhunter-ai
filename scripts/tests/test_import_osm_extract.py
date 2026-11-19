@@ -20,7 +20,7 @@ def square(x0, y0, x1, y1):
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
 
-def build_osm(path: Path, include_cafes: bool = True) -> None:
+def build_osm(path: Path, include_cafes: bool = True, state_boundary: bool = True) -> None:
     nodes, ways, relations = [], [], []
     next_id = [1000]
 
@@ -41,7 +41,10 @@ def build_osm(path: Path, include_cafes: bool = True) -> None:
         relations.append((next_id[0], [way], {"type": "boundary", "boundary": "administrative", **tags}))
         return next_id[0]
 
-    boundary(square(0, 0, 10, 10), {"admin_level": "4", "name": "Texas", "ISO3166-2": "US-TX"})
+    if state_boundary:
+        boundary(square(0, 0, 10, 10), {"admin_level": "4", "name": "Texas", "ISO3166-2": "US-TX"})
+    else:
+        node(9.5, 9.5, {"amenity": "restaurant", "name": "Border Diner", "addr:state": "OK"})
     boundary(square(0, 0, 5, 10), {"admin_level": "6", "name": "Travis County"})
     boundary(square(5, 0, 10, 10), {"admin_level": "6", "name": "Bexar County"})
     boundary(square(1, 1, 3, 3), {"admin_level": "8", "name": "Austin"})
@@ -151,6 +154,24 @@ class ImporterTest(unittest.TestCase):
         chain = [{"name": f"Quick Lube #{i}", "website_status": "unknown"} for i in range(5)] + [{"name": "Solo Lube", "website_status": "unknown"}]
         self.assertEqual([p["name"] for p in importer.possible_prospects(chain, importer.Counter())], ["Solo Lube"])
 
+    def test_clipping_polygon_fallback(self):
+        poly = ["texas", "1", "0 0", "10 0", "10 10", "0 10", "END", "!2", "4 4", "5 4", "5 5", "4 5", "END", "END"]
+        shape_ = importer.parse_poly(poly)
+        self.assertAlmostEqual(shape_.area, 99.0)
+        no_state = self.dir / "nostate.osm.pbf"
+        build_osm(no_state, state_boundary=False)
+        features = importer.filter_and_export(no_state, self.dir)
+        original = importer.clip_polygon
+        importer.clip_polygon = lambda region: importer.parse_poly(poly)
+        try:
+            places, _ = importer.build_places(features, importer.REGIONS["us-texas"], "2026-11-18T00:00:00Z")
+        finally:
+            importer.clip_polygon = original
+        names = {p["name"] for p in places}
+        self.assertIn("Austin Beans", names)
+        self.assertNotIn("Oklahoma Cafe", names, "outside the polygon")
+        self.assertNotIn("Border Diner", names, "tagged with another state")
+
     def test_overture_identity_matches_the_app(self):
         expected = subprocess.run(["node", "-e", "const c=require('crypto');console.log(c.createHash('sha256').update(JSON.stringify(['overture','ovt-1'])).digest('hex'))"],
                                   capture_output=True, text=True, check=True).stdout.strip()
@@ -161,7 +182,7 @@ class ImporterTest(unittest.TestCase):
         import psycopg
         url = os.environ["TEST_DATABASE_URL"]
         with psycopg.connect(url, autocommit=True) as conn:
-            conn.execute("delete from public.datasets")
+            conn.execute("delete from public.datasets; delete from public.place_checks")
         region = importer.REGIONS["us-texas"]
         places, _ = self.process()
         self.assertEqual(importer.load(url, "us-texas", region, places, None, 0.5), 5)

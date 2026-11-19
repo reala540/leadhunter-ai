@@ -93,6 +93,43 @@ def download(url: str, target: Path) -> None:
         raise RuntimeError("Checksum mismatch for downloaded extract")
 
 
+def clip_polygon(region: dict):
+    """The Geofabrik .poly file that defines the extract's area (outer rings; '!' sections are holes)."""
+    url = region["url"].replace("-latest.osm.pbf", ".poly")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "LeadHunterAI-importer/1.0"}), timeout=60) as response:
+            lines = response.read().decode().splitlines()
+    except (urllib.error.URLError, TimeoutError) as error:
+        log(f"Could not read {url}: {error}")
+        return None
+    return parse_poly(lines)
+
+
+def parse_poly(lines: list[str]):
+    from shapely.geometry import MultiPolygon, Polygon
+
+    outers, holes, ring, name = [], [], [], None
+    for line in lines[1:]:
+        text = line.strip()
+        if not text:
+            continue
+        if name is None:
+            name, ring = text, []
+        elif text == "END":
+            if len(ring) >= 3:
+                (holes if name.startswith("!") else outers).append(Polygon(ring))
+            name = None
+        else:
+            lon, lat = text.split()[:2]
+            ring.append((float(lon), float(lat)))
+    if not outers:
+        return None
+    shape_ = MultiPolygon(outers).buffer(0)
+    for hole in holes:
+        shape_ = shape_.difference(hole)
+    return shape_
+
+
 def source_timestamp(pbf: Path) -> str | None:
     result = subprocess.run(["osmium", "fileinfo", "-g", "header.option.osmosis_replication_timestamp", str(pbf)],
                             capture_output=True, text=True)
@@ -252,11 +289,20 @@ def build_places(features: Path, region: dict, observed_at: str, add_extra=None)
                     boundaries["city"].append((shp, name, osm_type, osm_id))
                 continue
             category = category_for(props)
-            if category and props.get("name") and osm_type in ("node", "way", "relation"):
+            other_state = region["country"] == "US" and props.get("addr:state") and \
+                props["addr:state"].strip().upper() not in (region["subdivision_code"].split("-", 1)[1], region["name"].upper())
+            if category and props.get("name") and osm_type in ("node", "way", "relation") and not other_state:
                 pois.append((props, shape(geometry), osm_type, int(osm_id)))
-    if not boundaries["region"]:
-        raise RuntimeError(f"Region boundary for {region['name']} not found in extract")
-    region_shape = boundaries["region"][0][0]
+    if boundaries["region"]:
+        region_shape = boundaries["region"][0][0]
+    else:
+        # Some states' boundary relations are cut by the extract's edge (coastlines, large borders) and
+        # osmium cannot build them. Fall back to the extract's own clipping polygon; businesses tagged
+        # with another state are excluded below.
+        region_shape = clip_polygon(region) if region.get("url") else None
+        if region_shape is None:
+            raise RuntimeError(f"Region boundary for {region['name']} not found in extract")
+        log(f"Using the extract's clipping polygon as the {region['name']} boundary")
     trees = {kind: STRtree([item[0] for item in boundaries[kind]]) for kind in ("county", "city")}
     stats: Counter = Counter()
 
