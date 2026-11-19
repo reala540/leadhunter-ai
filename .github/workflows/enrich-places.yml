@@ -11,7 +11,7 @@ on:
       region:
         description: "Region"
         type: choice
-        options: [us-texas, gb-england, ca-ontario, au-new-south-wales]
+        options: [us-texas, us-florida, us-georgia, gb-wales, gb-england, ca-ontario, au-new-south-wales]
         default: us-texas
       limit:
         description: "Maximum businesses to website-check in this run"
@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 75
     env:
       DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
-      REGION: ${{ inputs.region || 'us-texas' }}
+      REGION: ${{ inputs.region }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,9 +46,27 @@ jobs:
           python-version: "3.12"
       - name: Install Python packages
         run: pip install "pyarrow>=15" "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13" "brotli>=1.1"
+      - name: Select the active region least recently checked
+        if: env.REGION == ''
+        run: |
+          python - <<'PYTHON' >> "$GITHUB_ENV"
+          import os
+          import psycopg
+
+          with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+              row = conn.execute("""
+                  select d.region from public.datasets d
+                  left join public.enrichment_runs r on r.region = d.region
+                  where d.status = 'active' and d.source = 'osm_extract'
+                  group by d.region order by max(r.started_at) nulls first, d.region limit 1
+              """).fetchone()
+          print("REGION=" + (row[0] if row else ""))
+          PYTHON
       - name: Match Overture Maps Places
+        if: env.REGION != ''
         run: python scripts/enrich_places.py --region "$REGION" overture ${{ inputs.force_overture && '--force' || '' }}
       - name: Check websites
+        if: env.REGION != ''
         env:
           LIMIT: ${{ inputs.limit || '8000' }}
           CITY: ${{ inputs.city || '' }}

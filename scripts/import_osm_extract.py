@@ -36,6 +36,12 @@ CATEGORIES: dict[str, list[str]] = json.loads((ROOT / "data" / "categories.json"
 REGIONS = {
     "us-texas": {"name": "Texas", "country": "US", "subdivision_code": "US-TX",
                  "url": "https://download.geofabrik.de/north-america/us/texas-latest.osm.pbf"},
+    "us-florida": {"name": "Florida", "country": "US", "subdivision_code": "US-FL",
+                   "url": "https://download.geofabrik.de/north-america/us/florida-latest.osm.pbf"},
+    "us-georgia": {"name": "Georgia", "country": "US", "subdivision_code": "US-GA",
+                   "url": "https://download.geofabrik.de/north-america/us/georgia-latest.osm.pbf"},
+    "gb-wales": {"name": "Wales", "country": "GB", "subdivision_code": "GB-WLS",
+                 "url": "https://download.geofabrik.de/europe/united-kingdom/wales-latest.osm.pbf"},
     "gb-england": {"name": "England", "country": "GB", "subdivision_code": "GB-ENG",
                    "url": "https://download.geofabrik.de/europe/united-kingdom/england-latest.osm.pbf"},
     "ca-ontario": {"name": "Ontario", "country": "CA", "subdivision_code": "CA-ON",
@@ -217,6 +223,12 @@ def load(database_url: str, region_key: str, region: dict, places: list[dict], t
         log(f"Dataset {dataset_id} loading")
         try:
             with conn.transaction():
+                # Serialize catalogue writes and leave headroom for lead data and enrichment.
+                conn.execute("select pg_advisory_xact_lock(hashtext('leadhunter.catalogue_import'))")
+                current_bytes = conn.execute("select pg_database_size(current_database())").fetchone()[0]
+                budget = 400 * 1024 * 1024
+                if current_bytes + len(places) * 1024 > budget:
+                    raise RuntimeError("Estimated staging writes would exceed the 400 MiB database budget")
                 with conn.cursor() as cursor:
                     with cursor.copy(f"copy public.places (dataset_id, {', '.join(COLUMNS)}) from stdin") as copy:
                         for place in places:

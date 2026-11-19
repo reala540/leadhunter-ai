@@ -8,7 +8,7 @@ on:
       region:
         description: "Region to import"
         type: choice
-        options: [us-texas, gb-england, ca-ontario, au-new-south-wales]
+        options: [additional-regions, us-texas, us-florida, us-georgia, gb-wales, gb-england, ca-ontario, au-new-south-wales]
         default: us-texas
       dry_run:
         description: "Process only; do not write to the database"
@@ -23,7 +23,34 @@ permissions:
   contents: read
 
 jobs:
+  select-regions:
+    runs-on: ubuntu-latest
+    outputs:
+      regions: ${{ steps.select.outputs.regions }}
+    steps:
+      - id: select
+        env:
+          REQUESTED_REGION: ${{ inputs.region }}
+        run: |
+          additional=(us-florida us-georgia gb-wales ca-ontario au-new-south-wales)
+          if [ "$REQUESTED_REGION" = "additional-regions" ]; then
+            regions=("${additional[@]}")
+          elif [ -n "$REQUESTED_REGION" ]; then
+            regions=("$REQUESTED_REGION")
+          else
+            rotation=(us-texas "${additional[@]}")
+            week=$(($(date -u +%s) / 604800))
+            regions=("${rotation[week % ${#rotation[@]}]}")
+          fi
+          echo "regions=$(printf '%s\n' "${regions[@]}" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+
   import:
+    needs: select-regions
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        region: ${{ fromJSON(needs.select-regions.outputs.regions) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -38,7 +65,7 @@ jobs:
       - name: Import
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
-          REGION: ${{ inputs.region || 'us-texas' }}
+          REGION: ${{ matrix.region }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: |
           args=(--region "$REGION" --sample sample.json)
@@ -51,7 +78,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: places-sample
+          name: places-sample-${{ matrix.region }}
           path: sample.json
           if-no-files-found: ignore
           retention-days: 7

@@ -13,3 +13,15 @@ Map data © OpenStreetMap contributors, licensed under the Open Database License
 ## Website and contact verification
 
 The verifier visits only the business's listed website, domains derived from the business name, and (optionally) Brave search results. It never fetches social networks, review sites or directories, honours robots.txt, identifies itself as `LeadHunterBot/1.0`, and reads at most three pages per site. It stores the URL, method, verdict, reasoning and timestamp of every check. Contacts are labelled as listed by the source, corroborated on the business's own site, conflicting, or confirmed/rejected manually. Pages stating that the business refuses unsolicited messages are flagged and block outreach.
+
+## Indexed regional coverage
+
+In GitHub Actions, open **Import business dataset** and choose **additional-regions** to load
+Florida, Georgia, Wales, Ontario, and New South Wales alongside Texas. You can also import one
+region at a time, including England. The weekly import refreshes one region per run. The
+website-check workflow rotates across active regions, so freshly imported businesses can
+appear as unchecked before prospect verification catches up.
+
+Use **Discover → Indexed search → Country → State / Province / Region** to select from
+successfully imported data. Coverage reflects mapped businesses in each extract. The importer
+checks a conservative staging estimate against a 400 MiB database budget before copying rows.
