@@ -71,25 +71,28 @@ def run_overture(conn, region: str, force: bool, release: str | None) -> dict:
             match = overture_match.match_place({"name": name, "phone": phone, "lat": lat, "lon": lon}, index) if lat is not None else None
             if not match:
                 stats["unmatched"] += 1
-                records.append((identity, release, now, None, None, None, None, None, None, None, None, None, None))
+                records.append((identity, release, now, None, None, None, None, None, None, None, None, None, None, None))
                 continue
             stats["matched_" + match["overture_match"]] += 1
             stats["status_" + str(match["overture_status"])] += 1
             stats["with_website" if match["overture_websites"] else "with_social_only" if match["overture_socials"] else "no_web_presence"] += 1
             records.append((identity, release, now, match["overture_id"], match["overture_name"], match["overture_match"],
                             match["overture_distance_m"], match["overture_similarity"], match["overture_websites"],
-                            match["overture_socials"], match["overture_phones"], match["overture_sources"], match["overture_status"]))
+                            match["overture_socials"], match["overture_phones"], match["overture_sources"], match["overture_status"],
+                            match["overture_emails"]))
+            if match["overture_emails"]:
+                stats["with_email"] += 1
         with conn.transaction():
             conn.execute("""create temp table overture_stage (identity text, overture_release text, overture_checked_at timestamptz,
                 overture_id text, overture_name text, overture_match text, overture_distance_m real, overture_similarity real,
-                overture_websites text[], overture_socials text[], overture_phones text[], overture_sources text[], overture_status text)
-                on commit drop""")
+                overture_websites text[], overture_socials text[], overture_phones text[], overture_sources text[], overture_status text,
+                overture_emails text[]) on commit drop""")
             with conn.cursor().copy("copy overture_stage from stdin") as copy:
                 for record in records:
                     copy.write_row(record)
             conn.execute("""insert into public.place_checks as c (identity, overture_release, overture_checked_at, overture_id, overture_name,
                   overture_match, overture_distance_m, overture_similarity, overture_websites, overture_socials, overture_phones,
-                  overture_sources, overture_status)
+                  overture_sources, overture_status, overture_emails)
                 select * from overture_stage
                 on conflict (identity) do update set overture_release = excluded.overture_release,
                   overture_checked_at = excluded.overture_checked_at, overture_id = excluded.overture_id,
@@ -97,7 +100,7 @@ def run_overture(conn, region: str, force: bool, release: str | None) -> dict:
                   overture_distance_m = excluded.overture_distance_m, overture_similarity = excluded.overture_similarity,
                   overture_websites = excluded.overture_websites, overture_socials = excluded.overture_socials,
                   overture_phones = excluded.overture_phones, overture_sources = excluded.overture_sources,
-                  overture_status = excluded.overture_status""")
+                  overture_status = excluded.overture_status, overture_emails = excluded.overture_emails""")
         summary = {"release": release, **dict(stats)}
         finish_run(conn, run_id, "completed", len(records), summary)
         log("Overture summary: " + json.dumps(summary))

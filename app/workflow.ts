@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import { z } from "zod";
 import { requireAdmin } from "../lib/auth";
 import { appUrl } from "../lib/config";
@@ -529,12 +530,83 @@ export async function saveStoredPlaces(form: FormData) {
     duplicates += job?.deduplicated ?? 0;
     identities.push(...result.records.map((record) => record.identity));
   }
+  await carryOverEvidence(db, places as unknown as Place[]);
   if (form.get("verify") === "on" && identities.length) {
     const { data: saved } = await db.from("businesses").select("id").in("identity", identities).eq("website_verdict", "unchecked");
     if (saved?.length) return createVerifyJob(db, saved.map((row) => row.id));
   }
   return go(back, `Saved ${imported} new lead${imported === 1 ? "" : "s"}` + (duplicates ? `; ${duplicates} were already saved` : "") +
     (skipped ? `; ${skipped} skipped (missing location or name)` : "") + ".");
+}
+
+// Saved leads keep the overnight check result and every contact the sources listed, so the website
+// is not checked twice and phone numbers, emails and social profiles are ready on the lead page.
+const prospectToVerdict: Record<string, string> = {
+  has_website: "owned", likely_prospect: "no_website_found", social_only: "third_party_only", broken_website: "unreachable", needs_review: "ambiguous",
+};
+async function carryOverEvidence(db: Db, places: Place[]) {
+  const { data: leads } = await db.from("businesses").select("id,identity,website_verdict,review_status").in("identity", places.map((place) => place.identity));
+  const byIdentity = new Map((leads ?? []).map((lead) => [lead.identity, lead]));
+  const contacts: Record<string, unknown>[] = [];
+  const checks: Record<string, unknown>[] = [];
+  for (const place of places) {
+    const lead = byIdentity.get(place.identity);
+    if (!lead) continue;
+    const verdict = prospectToVerdict[place.prospect_status];
+    if (verdict && lead.website_verdict === "unchecked") {
+      await db.from("businesses").update({ website_verdict: verdict, verified_website: place.web_url, verified_at: place.web_checked_at ?? new Date().toISOString() }).eq("id", lead.id);
+      checks.push({ owner_id: owner(), business_id: lead.id, kind: "website", method: "bulk_check", url: place.web_url, verdict: verdict.slice(0, 40),
+        reasoning: [`Overnight check ${place.web_checked_at?.slice(0, 10) ?? ""}: ${place.web_reason ?? "no website found"}`,
+          place.overture_checked_at ? (place.overture_name ? `Overture Maps lists "${place.overture_name}"` +
+            (place.overture_websites?.length ? ` with website ${place.overture_websites[0]}` : " without a website of its own") +
+            (place.overture_socials?.length ? ` and ${place.overture_socials.length} social profile(s).` : ".") : "No matching Overture Maps record.") : ""]
+          .filter(Boolean).join(" ").slice(0, 2000), signals: {} });
+    }
+    if (place.prospect_status === "closed" && lead.review_status === "new") {
+      await db.from("businesses").update({ review_status: "poor_fit", notes: "Overture Maps reports this business as permanently closed." }).eq("id", lead.id);
+    }
+    const add = (kind: string, value: string | null | undefined, source: string) => {
+      if (!value) return;
+      let normalized = value.trim();
+      if (kind === "phone") {
+        const parsed = parsePhoneNumberFromString(normalized, (place.country || "US") as CountryCode);
+        if (!parsed?.isValid()) return;
+        normalized = parsed.number;
+      } else if (kind === "email") {
+        normalized = normalized.toLowerCase();
+        if (!z.email().safeParse(normalized).success) return;
+      } else if (!/^https?:\/\//i.test(normalized)) return;
+      if (!contacts.some((contact) => contact.business_id === lead.id && contact.kind === kind && contact.value === normalized)) {
+        contacts.push({ owner_id: owner(), business_id: lead.id, kind, value: normalized.slice(0, 2048), source, source_url: kind === "social" ? normalized : place.source_url });
+      }
+    };
+    add("phone", place.phone, "listing");
+    add("email", place.email, "listing");
+    if (place.website_status === "third_party_only") add("social", place.website, "listing");
+    (place.overture_phones ?? []).forEach((phone) => add("phone", phone, "overture"));
+    (place.overture_emails ?? []).forEach((email) => add("email", email, "overture"));
+    (place.overture_socials ?? []).forEach((social) => add("social", social, "overture"));
+  }
+  if (contacts.length) await db.from("business_contacts").upsert(contacts, { onConflict: "owner_id,business_id,kind,value", ignoreDuplicates: true });
+  if (checks.length) await db.from("verification_checks").insert(checks);
+}
+
+export async function logContact(form: FormData) {
+  const db = await requireAdmin(true);
+  const id = uuid.safeParse(field(form, "business"));
+  if (!id.success) return go("/leads", "Invalid lead.", "error");
+  const parsed = z.object({
+    channel: z.enum(["phone", "social", "email", "in_person", "other"]),
+    outcome: z.enum(["no_answer", "voicemail", "sent", "interested", "not_interested", "do_not_contact", "call_back", "wrong_number"]),
+    note: z.string().max(1000),
+  }).safeParse({ channel: field(form, "channel"), outcome: field(form, "outcome"), note: String(form.get("note") ?? "").trim() });
+  if (!parsed.success) return go("/leads/" + id.data, "Choose how you contacted them and what happened.", "error");
+  const { error } = await db.from("contact_attempts").insert({ owner_id: owner(), business_id: id.data, ...parsed.data });
+  if (error) return go("/leads/" + id.data, "Could not record the contact.", "error");
+  if (parsed.data.outcome === "interested") void notify(`🔥 ${field(form, "name") || "A lead"} is interested (${parsed.data.channel}).`);
+  const labels: Record<string, string> = { do_not_contact: "Recorded. This business is now marked Do not contact.",
+    interested: "Great! Recorded as interested.", not_interested: "Recorded as not interested." };
+  return go("/leads/" + id.data, labels[parsed.data.outcome] ?? "Contact recorded.");
 }
 
 export async function saveAccuracyReview(form: FormData) {

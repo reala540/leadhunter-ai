@@ -146,7 +146,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             <div className="panel flex flex-wrap items-end gap-3">
               <button name="mode" value="selected">Save selected as leads</button>
               <button name="mode" value="all" className="secondary">Save first 200 matches</button>
-              <label className="flex-row items-center gap-2"><input type="checkbox" name="verify" defaultChecked /> Verify websites after saving</label>
+              <label className="flex-row items-center gap-2"><input type="checkbox" name="verify" defaultChecked /> Check websites now for any not yet checked overnight</label>
             </div>
             <div className="panel overflow-x-auto">
               <table className="w-full text-sm"><caption className="sr-only">Indexed businesses matching the filters</caption>

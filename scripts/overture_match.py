@@ -71,6 +71,7 @@ def name_similarity(a: str, b: str) -> float:
 
 
 CELL = 0.01  # ~1 km grid cells
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
 
 
 def build_index(rows):
@@ -121,6 +122,7 @@ def match_place(place: dict, index) -> dict | None:
         "overture_websites": [w for w in websites if not is_third_party(w)],
         "overture_socials": socials + [w for w in websites if is_third_party(w)],
         "overture_phones": sorted(candidate.get("phones") or []),
+        "overture_emails": sorted({e.strip().lower() for e in (candidate.get("emails") or []) if e and EMAIL.fullmatch(e.strip())}),
         "overture_sources": sorted({s for s in (candidate.get("sources") or []) if s and not s.startswith("Overture")}),
         "overture_status": candidate.get("operating_status"),
     }
@@ -145,12 +147,13 @@ def load_overture(release: str, bbox: tuple[float, float, float, float]):
     min_lon, min_lat, max_lon, max_lat = bbox
     expression = ((pc.field("bbox", "xmin") >= min_lon) & (pc.field("bbox", "xmin") <= max_lon)
                   & (pc.field("bbox", "ymin") >= min_lat) & (pc.field("bbox", "ymin") <= max_lat))
-    table = dataset.to_table(columns=["id", "names", "websites", "socials", "phones", "operating_status", "sources", "bbox"], filter=expression)
+    table = dataset.to_table(columns=["id", "names", "websites", "socials", "phones", "emails", "operating_status", "sources", "bbox"], filter=expression)
     for batch in table.to_batches(max_chunksize=50_000):
         for row in batch.to_pylist():
             yield {
                 "id": row["id"], "name": (row.get("names") or {}).get("primary"), "websites": row.get("websites"),
-                "socials": row.get("socials"), "phones": row.get("phones"), "operating_status": row.get("operating_status"),
+                "socials": row.get("socials"), "phones": row.get("phones"), "emails": row.get("emails"),
+                "operating_status": row.get("operating_status"),
                 "sources": [source.get("dataset") for source in (row.get("sources") or [])],
                 "lat": row["bbox"]["ymin"], "lon": row["bbox"]["xmin"],
             }

@@ -9,6 +9,7 @@ import { Submit } from "../../discover/submit";
 import { Flash } from "../../flash";
 import { contactStatusLabels, day, money, reviewLabels, stageLabels } from "../../labels";
 import { Shell } from "../../shell";
+import { ContactPanel } from "./contact-panel";
 import { addContact, createDeal, createDraft, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
 
 export const maxDuration = 60;
@@ -19,7 +20,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
   if (!id.success) notFound();
   const flash = await searchParams;
   const back = flash.from?.startsWith("/leads?") ? flash.from : "/leads";
-  const [business, sources, checks, contacts, events, deals, messages] = await Promise.all([
+  const [business, sources, checks, contacts, events, deals, messages, attempts, settings] = await Promise.all([
     db.from("businesses").select("*").eq("id", id.data).maybeSingle(),
     db.from("business_sources").select("id,source_url,source_id,evidence,collected_at,discovery_jobs(source_license)")
       .eq("business_id", id.data).order("collected_at", { ascending: false }).limit(100),
@@ -28,6 +29,8 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     db.from("lead_events").select("id,kind,detail,created_at").eq("business_id", id.data).order("created_at", { ascending: false }).limit(50),
     db.from("deals").select("id,title,amount_cents,currency,status,created_at").eq("business_id", id.data).order("created_at", { ascending: false }),
     db.from("messages").select("id,subject,status,to_email,created_at,sent_at,replied_at").eq("business_id", id.data).order("created_at", { ascending: false }),
+    db.from("contact_attempts").select("id,channel,outcome,note,created_at").eq("business_id", id.data).order("created_at", { ascending: false }).limit(50),
+    db.from("owner_settings").select("sender_name,business_name,offer").maybeSingle(),
   ]);
   if (business.error) return <Shell><p role="alert" className="notice">Could not load this lead. Refresh to retry.</p></Shell>;
   if (!business.data) notFound();
@@ -48,8 +51,12 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       <div><dt>Last checked</dt><dd>{lead.verified_at ? day(lead.verified_at) : "Awaiting verification"}</dd></div>
       <div><dt>Review status</dt><dd>{reviewLabels[lead.review_status as keyof typeof reviewLabels]}</dd></div>
     </dl>
+    <ContactPanel business={lead.id} name={lead.name} contacts={contacts.data ?? []} attempts={attempts.data ?? []}
+      doNotContact={lead.review_status === "do_not_contact"}
+      facts={{ name: lead.name, city: lead.city, category: lead.category, verdict: lead.website_verdict, senderName: settings.data?.sender_name ?? "",
+        senderBusiness: settings.data?.business_name ?? "", offer: settings.data?.offer ?? "" }} />
     <nav className="flex flex-wrap gap-4 text-sm" aria-label="Lead sections">
-      <a href="#review">Review lead</a><a href="#contacts">Public contacts</a><a href="#history">Verification history</a><a href="#sources">Source evidence</a>
+      <a href="#contact">Contact</a><a href="#review">Review lead</a><a href="#contacts">Public contacts</a><a href="#history">Verification history</a><a href="#sources">Source evidence</a>
     </nav>
     <div className="grid gap-6 lg:grid-cols-2">
       <section className="panel space-y-3">
@@ -95,8 +102,8 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
         <tbody>{contacts.data.map((contact) => {
           const link = contact.source_url ? publicLink(contact.source_url) : null;
           return <tr key={contact.id}>
-            <th scope="row">{contact.kind === "email" ? "✉ " : "☎ "}{contact.value}{contact.no_marketing_notice && <><br /><span className="badge warn">Site refuses unsolicited messages</span></>}</th>
-            <td>{contact.source === "website" && link ? <a href={link} rel="noreferrer">Business website</a> : contact.source === "listing" ? "Source listing" : "Added manually"}</td>
+            <th scope="row" className="break-all">{contact.kind === "email" ? "✉ " : contact.kind === "social" ? "💬 " : "☎ "}{contact.value}{contact.no_marketing_notice && <><br /><span className="badge warn">Site refuses unsolicited messages</span></>}</th>
+            <td>{contact.source === "website" && link ? <a href={link} rel="noreferrer">Business website</a> : contact.source === "listing" ? "Source listing" : contact.source === "overture" ? "Overture Maps" : "Added manually"}</td>
             <td>{contactStatusLabels[contact.status as keyof typeof contactStatusLabels]}</td>
             <td>{day(contact.observed_at)}</td>
             <td className="flex gap-2">{(["confirmed", "rejected"] as const).filter((next) => next !== contact.status).map((next) =>

@@ -20,6 +20,7 @@ class MatchingTest(unittest.TestCase):
     def setUp(self):
         self.index = om.build_index([
             {"id": "o1", "name": "Big C Vanity", "lat": 30.3444, "lon": -97.7358, "phones": ["+15125550100"], "websites": ["http://Bigcvanity.com/"],
+             "emails": ["Owner@BigCVanity.com", "not-an-email"],
              "socials": ["https://www.facebook.com/1"], "operating_status": "open", "sources": ["meta", "Overture"]},
             {"id": "o2", "name": "Relax Nails & Spa", "lat": 30.29764, "lon": -97.74158, "phones": [], "websites": ["https://www.facebook.com/relax"],
              "socials": [], "operating_status": "open", "sources": ["meta"]},
@@ -36,6 +37,7 @@ class MatchingTest(unittest.TestCase):
         self.assertEqual((match["overture_id"], match["overture_match"]), ("o1", "name"))
         self.assertEqual(match["overture_websites"], ["http://Bigcvanity.com/"])
         self.assertEqual(match["overture_sources"], ["meta"], "Overture's own pipeline entries are not independent sources")
+        self.assertEqual(match["overture_emails"], ["owner@bigcvanity.com"], "emails are normalised and invalid ones dropped")
         relax = om.match_place({"name": "Relax Nails & Spa", "phone": None, "lat": 30.29763, "lon": -97.741576}, self.index)
         self.assertEqual(relax["overture_websites"], [])
         self.assertEqual(relax["overture_socials"], ["https://www.facebook.com/relax"])
@@ -181,6 +183,10 @@ class EnrichmentDatabaseTest(unittest.TestCase):
             with psycopg.connect(url, autocommit=True) as conn:
                 summary = enrich_places.run_overture(conn, "us-texas", False, "2026-11-18.0")
                 self.assertEqual(summary["matched_name"], 2)
+                fake[0]["emails"] = ["hello@austinbeans.example"]
+                enrich_places.run_overture(conn, "us-texas", True, "2026-11-18.0")
+                self.assertEqual(conn.execute("select overture_emails from public.active_places where name = 'Austin Beans'").fetchone()[0],
+                                 ["hello@austinbeans.example"])
                 self.assertEqual(enrich_places.run_overture(conn, "us-texas", False, "2026-11-18.0")["matched"], 0, "same release is skipped")
 
                 class FakeChecker:
@@ -206,7 +212,7 @@ class EnrichmentDatabaseTest(unittest.TestCase):
                 self.assertEqual(asyncio.run(enrich_places.run_webcheck(conn, "us-texas", 100, 30, None, 4)), {"checked": 0},
                                  "fresh checks are not repeated")
                 runs = conn.execute("select kind, status from public.enrichment_runs order by started_at").fetchall()
-                self.assertEqual(runs, [("overture", "completed"), ("webcheck", "completed")])
+                self.assertEqual(runs, [("overture", "completed"), ("overture", "completed"), ("webcheck", "completed")])
         finally:
             enrich_places.overture_match.load_overture = original_loader
 

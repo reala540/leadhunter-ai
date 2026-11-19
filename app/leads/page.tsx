@@ -21,6 +21,17 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   const query = applyLeadFilters(db.from("businesses").select("id,name,city,region,country,category,website_status,website_verdict,review_status,stage,email,phone,discovered_at", { count: "exact" }), filters);
   const { data, error, count } = await query.order(sort, { ascending: sort === "name" }).order("id")
     .range((page - 1) * pageSize, page * pageSize - 1);
+  const reach = new Map<string, Set<string>>();
+  if (data?.length) {
+    const { data: contactRows } = await db.from("business_contacts").select("business_id,kind").in("business_id", data.map((row) => row.id)).neq("status", "rejected");
+    for (const row of contactRows ?? []) reach.set(row.business_id, (reach.get(row.business_id) ?? new Set()).add(row.kind));
+  }
+  const reachLabel = (row: { id: string; phone: string | null; email: string | null }) => {
+    const kinds = reach.get(row.id) ?? new Set<string>();
+    if (row.phone) kinds.add("phone");
+    if (row.email) kinds.add("email");
+    return [kinds.has("phone") && "☎ Phone", kinds.has("social") && "💬 Social", kinds.has("email") && "✉ Email"].filter(Boolean).join(" · ") || "None yet";
+  };
   const pageLink = (number: number) => "/leads?" + new URLSearchParams({ ...filters, page: String(number) });
   const returnPath = "/leads?" + new URLSearchParams({ ...filters, page: String(page) });
   return <Shell>
@@ -60,7 +71,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       </form>
       <div className="panel overflow-x-auto">
         <table className="lead-table w-full text-sm"><caption className="sr-only">Business leads</caption>
-          <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Category</th><th>Website verdict</th><th>Review</th><th>Stage</th><th>Public contact</th></tr></thead>
+          <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Category</th><th>Website verdict</th><th>Review</th><th>Stage</th><th>How to reach</th></tr></thead>
           <tbody>{data.map((row) => <tr key={row.id}>
             <td><input type="checkbox" name="ids" value={row.id} form="bulk" aria-label={"Select " + row.name} /></td>
             <th scope="row"><Link href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>{row.name}</Link></th>
@@ -70,7 +81,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
               {verdictLabels[row.website_verdict as keyof typeof verdictLabels]}</span></td>
             <td data-label="Review">{reviewLabels[row.review_status as keyof typeof reviewLabels]}</td>
             <td data-label="Stage">{stageLabels[row.stage as keyof typeof stageLabels]}</td>
-            <td data-label="Public contact">{[row.email, row.phone].filter(Boolean).join(" · ") || "Unavailable"}</td>
+            <td data-label="How to reach">{reachLabel(row)}</td>
           </tr>)}</tbody>
         </table>
       </div></> : <p className="panel">No leads match this view. <Link href="/discover">Import business records</Link></p>}
