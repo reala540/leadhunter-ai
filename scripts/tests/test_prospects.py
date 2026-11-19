@@ -185,7 +185,7 @@ class EnrichmentDatabaseTest(unittest.TestCase):
                 self.assertEqual(summary["matched_name"], 2)
                 fake[0]["emails"] = ["hello@austinbeans.example"]
                 enrich_places.run_overture(conn, "us-texas", True, "2026-11-18.0")
-                self.assertEqual(conn.execute("select overture_emails from public.active_places where name = 'Austin Beans'").fetchone()[0],
+                self.assertEqual(conn.execute("select overture_emails from public.place_search where name = 'Austin Beans'").fetchone()[0],
                                  ["hello@austinbeans.example"])
                 self.assertEqual(enrich_places.run_overture(conn, "us-texas", False, "2026-11-18.0")["matched"], 0, "same release is skipped")
 
@@ -204,7 +204,7 @@ class EnrichmentDatabaseTest(unittest.TestCase):
                 finally:
                     enrich_places.webcheck.Checker = original_checker
                 self.assertEqual(stats, {"owned": 1, "no_site_found": 3}, "the closed business is skipped")
-                rows = dict(conn.execute("select name, prospect_status from public.active_places").fetchall())
+                rows = dict(conn.execute("select name, prospect_status from public.place_search").fetchall())
                 self.assertEqual(rows["Austin Beans"], "has_website")
                 self.assertEqual(rows["Springfield Bakery"], "closed")
                 self.assertEqual(rows["Rural Diner"], "likely_prospect")

@@ -31,6 +31,13 @@ def log(message: str) -> None:
     print(f"[{dt.datetime.now(dt.timezone.utc):%H:%M:%S}] {message}", flush=True)
 
 
+def refresh_search(conn) -> None:
+    """Rebuild the app's precomputed search tables so new check results appear on Discover."""
+    started = time.time()
+    conn.execute("select public.refresh_place_search()")
+    log(f"Refreshed search tables in {time.time() - started:.1f}s")
+
+
 def start_run(conn, kind: str, region: str, release: str | None = None):
     return conn.execute("insert into public.enrichment_runs (kind, region, release) values (%s, %s, %s) returning id",
                         (kind, region, release)).fetchone()[0]
@@ -102,6 +109,7 @@ def run_overture(conn, region: str, force: bool, release: str | None) -> dict:
                   overture_phones = excluded.overture_phones, overture_sources = excluded.overture_sources,
                   overture_status = excluded.overture_status, overture_emails = excluded.overture_emails""")
         summary = {"release": release, **dict(stats)}
+        refresh_search(conn)
         finish_run(conn, run_id, "completed", len(records), summary)
         log("Overture summary: " + json.dumps(summary))
         return summary
@@ -142,8 +150,11 @@ async def run_webcheck(conn, region: str, limit: int, max_age_days: int, city: s
                               web_reason = excluded.web_reason, web_signals = excluded.web_signals, web_checked_at = excluded.web_checked_at""",
                                      (business["identity"], outcome["status"], outcome["url"], outcome["reason"], Jsonb(outcome["signals"]), now))
                 done += len(batch)
+                if done % 4000 == 0:
+                    refresh_search(conn)  # make progress visible in the app during long runs
                 conn.execute("update public.enrichment_runs set processed = %s, summary = %s where id = %s", (done, Jsonb(dict(stats)), run_id))
                 log(f"Checked {done}/{len(rows)}: {dict(stats)}")
+        refresh_search(conn)
         finish_run(conn, run_id, "completed", done, dict(stats))
         return dict(stats)
     except Exception as error:

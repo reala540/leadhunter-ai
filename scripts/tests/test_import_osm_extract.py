@@ -131,7 +131,7 @@ class ImporterTest(unittest.TestCase):
             importer.load(url, "us-texas", region, truncated[:2], None, 0.5)
         with psycopg.connect(url) as conn:
             statuses = dict(conn.execute("select status, count(*) from public.datasets group by status").fetchall())
-            active = conn.execute("select count(*) from public.active_places").fetchone()[0]
+            active = conn.execute("select count(*) from public.place_search").fetchone()[0]
             failed_rows = conn.execute("select count(*) from public.places p join public.datasets d on d.id = p.dataset_id where d.status = 'failed'").fetchone()[0]
         self.assertEqual(statuses, {"active": 1, "superseded": 1, "failed": 1})
         self.assertEqual(active, 5)

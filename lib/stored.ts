@@ -94,8 +94,9 @@ export interface EnrichmentRun { kind: string; region: string; release: string |
 export async function loadEnrichment(db: Db) {
   const [runs, counts] = await Promise.all([
     db.from("enrichment_runs").select("kind,region,release,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(10),
-    Promise.all(["likely_prospect", "social_only", "broken_website", "needs_review", "has_website", "listed_website", "closed", "unchecked"].map(async (status) =>
-      [status, (await db.from("active_places").select("id", { count: "exact", head: true }).eq("prospect_status", status)).count ?? 0] as const)),
+    db.from("prospect_counts").select("prospect_status,places"),
   ]);
-  return { runs: (runs.data ?? []) as EnrichmentRun[], counts: Object.fromEntries(counts) as Record<string, number> };
+  const totals: Record<string, number> = {};
+  for (const row of counts.data ?? []) totals[row.prospect_status] = (totals[row.prospect_status] ?? 0) + row.places;
+  return { runs: (runs.data ?? []) as EnrichmentRun[], counts: totals };
 }
