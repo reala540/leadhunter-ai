@@ -249,25 +249,51 @@ async function eligibilityFor(db: Db, businessId: string, email: string, confirm
   });
 }
 
+async function draftForLead(db: Db, businessId: string, regenerate = false) {
+  const [{ data: lead }, settings] = await Promise.all([
+    db.from("businesses").select("name,city,category,website_verdict,verified_website,website,verified_at").eq("id", businessId).single(),
+    senderSettings(db),
+  ]);
+  if (!lead) return null;
+  return generateDraft({
+    name: lead.name, city: lead.city, category: lead.category, verdict: lead.website_verdict, website: lead.verified_website,
+    listedWebsite: lead.website, checkedAt: lead.verified_at, senderName: settings.sender_name, senderBusiness: settings.business_name, offer: settings.offer,
+  }, undefined, regenerate);
+}
+
 export async function createDraft(form: FormData) {
   const db = await requireAdmin(true);
   const id = uuid.safeParse(field(form, "business"));
   const email = z.email().safeParse(field(form, "email").toLowerCase());
   if (!id.success) return go("/leads", "Invalid lead.", "error");
   if (!email.success) return go("/leads/" + id.data, "Choose a recorded email address first.", "error");
-  const [{ data: lead }, settings] = await Promise.all([
-    db.from("businesses").select("name,city,category,website_verdict,verified_website,website,verified_at").eq("id", id.data).single(),
-    senderSettings(db),
-  ]);
-  if (!lead) return go("/leads", "Lead not found.", "error");
-  const draft = await generateDraft({
-    name: lead.name, city: lead.city, category: lead.category, verdict: lead.website_verdict, website: lead.verified_website,
-    listedWebsite: lead.website, checkedAt: lead.verified_at, senderName: settings.sender_name, senderBusiness: settings.business_name, offer: settings.offer,
-  });
+  const draft = await draftForLead(db, id.data);
+  if (!draft) return go("/leads", "Lead not found.", "error");
   const { data, error } = await db.from("messages").insert({ owner_id: owner(), business_id: id.data, to_email: email.data,
     subject: draft.subject, body: draft.body, generated_by: draft.generatedBy }).select("id").single();
   if (error || !data) return go("/leads/" + id.data, "Could not save the draft.", "error");
   return go("/outreach?message=" + data.id, draft.generatedBy === "ai" ? "AI draft created. Review it before approving." : "Draft created from the template. Review it before approving.");
+}
+
+export async function regenerateDraft(form: FormData) {
+  const db = await requireAdmin(true);
+  const id = uuid.safeParse(field(form, "id"));
+  if (!id.success) return go("/outreach", "Invalid message.", "error");
+  const back = "/outreach?message=" + id.data;
+  const { data: message, error: readError } = await db.from("messages")
+    .select("business_id,status").eq("id", id.data).maybeSingle();
+  if (readError) return go(back, "Could not load the draft.", "error");
+  if (message?.status !== "draft") return go(back, "Only drafts can be regenerated.", "error");
+
+  const draft = await draftForLead(db, message.business_id, true);
+  if (!draft) return go(back, "Could not load the lead for this draft.", "error");
+  const { data: saved, error } = await db.from("messages")
+    .update({ subject: draft.subject, body: draft.body, generated_by: draft.generatedBy })
+    .eq("id", id.data).eq("status", "draft").select("id").maybeSingle();
+  if (error) return go(back, "Could not save the regenerated draft.", "error");
+  if (!saved) return go(back, "Only drafts can be regenerated.", "error");
+  return go(back, draft.generatedBy === "ai" ? "Draft regenerated. Review it before approving." :
+    "Draft regenerated from the template. With the same lead and settings, the template may produce the same wording.");
 }
 
 export async function updateDraft(form: FormData) {

@@ -6,7 +6,7 @@ import { Submit } from "../discover/submit";
 import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
-import { approveMessage, cancelMessage, checkReplies, sendApproved, updateDraft } from "../workflow";
+import { approveMessage, cancelMessage, checkReplies, regenerateDraft, sendApproved, updateDraft } from "../workflow";
 
 export const maxDuration = 60;
 const statusLabels = { draft: "Drafts", approved: "Ready to send", sent: "Sent", sending: "Sending", failed: "Failed", cancelled: "Cancelled" };
@@ -50,12 +50,17 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       {message.status === "sending" && <p role="status" className="notice">This message is being sent or its final status is pending. Check Gmail Sent before starting another send to this recipient.</p>}
       {message.error && <p role="alert" className="notice">Delivery error: {message.error}</p>}
       {message.status === "draft" ? <>
-        <form action={updateDraft} className="grid gap-4">
+        <form key={JSON.stringify([message.id, message.subject, message.body])} action={updateDraft} className="grid gap-4">
           <input type="hidden" name="id" value={message.id} />
           <label>Subject<input name="subject" defaultValue={message.subject} maxLength={200} required /></label>
           <label>Message<textarea name="body" defaultValue={message.body} rows={12} maxLength={8000} required /></label>
           <p className="text-sm">Your name, business, postal address and an unsubscribe link are added automatically when the email is sent.</p>
           <button className="secondary">Save draft</button>
+        </form>
+        <form action={regenerateDraft} className="space-y-2">
+          <input type="hidden" name="id" value={message.id} />
+          <p className="text-sm">Regenerating replaces the subject and message, including any edits.</p>
+          <Submit label="Regenerate draft" pendingLabel="Regenerating…" />
         </form>
         <details className="panel">
           <summary>Preview saved draft</summary>

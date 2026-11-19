@@ -18,7 +18,7 @@ test("workflow migration enforces approval, suppression, limits, unsubscribe and
       grant usage on schema auth to authenticated, anon;
       insert into auth.users values ('${owner}'), ('${outsider}');
     `);
-    for (const file of ["202611180001_core.sql", "202611180002_osm.sql", "202611180003_workflow.sql"]) {
+    for (const file of ["202611180001_core.sql", "202611180002_osm.sql", "202611180003_workflow.sql", "20261119005739_regenerate_drafts.sql"]) {
       await db.exec(await readFile("supabase/migrations/" + file, "utf8"));
     }
     await db.query("insert into public.profiles (id) values ($1)", [owner]);
@@ -39,9 +39,14 @@ test("workflow migration enforces approval, suppression, limits, unsubscribe and
       values ($1,$2,'owner@example.org','Hello','Body','template',$3) returning id`, [owner, business, status]);
     await assert.rejects(insert("approved"), /start as drafts/);
     const draft = (await insert()).rows[0].id;
+    assert.deepEqual((await db.query(
+      "update public.messages set subject = 'New subject', body = 'New body', generated_by = 'ai' where id = $1 and status = 'draft' returning status, to_email, generated_by",
+      [draft],
+    )).rows, [{ status: "draft", to_email: "owner@example.org", generated_by: "ai" }]);
     await assert.rejects(db.query("update public.messages set status = 'sent' where id = $1", [draft]), /send workflow/);
     await assert.rejects(db.query("select * from public.claim_message($1)", [draft]), /not approved/);
     await db.query("update public.messages set status = 'approved' where id = $1", [draft]);
+    await assert.rejects(db.query("update public.messages set generated_by = 'template' where id = $1", [draft]), /Only drafts can change generation source/);
     await assert.rejects(db.query("update public.messages set body = 'changed' where id = $1", [draft]), /cannot be edited/);
     await assert.rejects(db.query("update public.messages set gmail_thread_id = 'x' where id = $1", [draft]), /permission denied/);
 

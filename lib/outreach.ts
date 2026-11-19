@@ -88,8 +88,8 @@ export const aiProviders: Provider[] = [
 
 // Optional AI drafting. Models only see verified facts and must not invent claims;
 // if every configured provider fails, the template is used.
-export async function generateDraft(facts: DraftFacts, request: typeof fetch = fetch): Promise<{ subject: string; body: string; generatedBy: "template" | "ai" }> {
-  const prompt = "Facts (JSON):\n" + JSON.stringify(facts);
+export async function generateDraft(facts: DraftFacts, request: typeof fetch = fetch, regenerate = false): Promise<{ subject: string; body: string; generatedBy: "template" | "ai" }> {
+  const prompt = "Facts (JSON):\n" + JSON.stringify(facts) + (regenerate ? "\nWrite a fresh take with a different opening and closing question." : "");
   for (const provider of aiProviders.filter((candidate) => candidate.configured())) {
     try {
       const draft = parseDraft(await provider.run(prompt, request));
