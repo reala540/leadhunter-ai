@@ -71,10 +71,20 @@ def log(message: str) -> None:
 def download(url: str, target: Path) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": "LeadHunterAI-importer/1.0"})
     with urllib.request.urlopen(request, timeout=120) as response, open(target, "wb") as out:
+        expected_size = int(response.headers.get("Content-Length") or 0)
         while chunk := response.read(1 << 20):
             out.write(chunk)
-    with urllib.request.urlopen(urllib.request.Request(url + ".md5", headers=request.headers), timeout=60) as response:
-        expected = response.read().decode().split()[0]
+    if expected_size and target.stat().st_size != expected_size:
+        raise RuntimeError("Downloaded extract is incomplete")
+    expected = None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url + ".md5", headers=request.headers), timeout=60) as response:
+            expected = response.read().decode().split()[0]
+    except urllib.error.HTTPError as error:
+        # Geofabrik sometimes serves the extract without its checksum file; read the whole file instead.
+        log(f"Checksum file unavailable ({error.code}); verifying the extract by reading it completely")
+        subprocess.run(["osmium", "fileinfo", "-e", "-j", str(target)], check=True, capture_output=True)
+        return
     digest = hashlib.md5()
     with open(target, "rb") as handle:
         while chunk := handle.read(1 << 20):
@@ -382,7 +392,7 @@ def main() -> int:
                 try:
                     download(region["url"], pbf)
                     break
-                except (urllib.error.URLError, TimeoutError, RuntimeError) as error:
+                except (urllib.error.URLError, TimeoutError, RuntimeError, subprocess.CalledProcessError) as error:
                     log(f"Extract download attempt {attempt} failed: {error}")
                     if attempt == 3:
                         print(f"::error::Geofabrik download or checksum failed for {args.region}: {error}", file=sys.stderr)
