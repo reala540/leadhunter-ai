@@ -21,6 +21,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from collections import Counter
 from pathlib import Path
@@ -268,13 +270,26 @@ def main() -> int:
         if not pbf:
             pbf = work / "extract.osm.pbf"
             log(f"Downloading {region['url']}")
-            download(region["url"], pbf)
+            for attempt in range(1, 4):
+                try:
+                    download(region["url"], pbf)
+                    break
+                except (urllib.error.URLError, TimeoutError, RuntimeError) as error:
+                    log(f"Extract download attempt {attempt} failed: {error}")
+                    if attempt == 3:
+                        print(f"::error::Geofabrik download or checksum failed for {args.region}: {error}", file=sys.stderr)
+                        raise
+                    time.sleep(attempt * 5)
         log(f"Extract size {pbf.stat().st_size / 1e6:.1f} MB")
         timestamp = source_timestamp(pbf)
         log(f"Source timestamp {timestamp}")
         features = filter_and_export(pbf, work)
         observed_at = timestamp or dt.datetime.now(dt.timezone.utc).isoformat()
-        places, stats = build_places(features, region, observed_at)
+        try:
+            places, stats = build_places(features, region, observed_at)
+        except RuntimeError as error:
+            print(f"::error::{error}", file=sys.stderr)
+            raise
 
     log("Summary: " + json.dumps(dict(sorted(stats.items())), indent=None))
     top_cities = Counter(p["city_name"] for p in places if p["city_name"]).most_common(10)
