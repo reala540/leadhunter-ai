@@ -116,7 +116,7 @@ export function normalizeBusinessRecords(rows: Record<string, string>[], filters
 
     const location = [name, country, region, city].map(normalized);
     const identity = sourceId && /^https:\/\/www\.openstreetmap\.org\/(node|way|relation)\/\d+$/.test(sourceUrl)
-      ? ["osm", sourceUrl] : address ? [...location, "address", normalized(address)] :
+      ? ["osm", sourceUrl] : sourceId && sourceUrl.startsWith("https://explore.overturemaps.org/") ? ["overture", sourceId] : address ? [...location, "address", normalized(address)] :
       phone ? [...location, "phone", phone] :
       [...location, "source", sourceUrl, sourceId, ...(sourceId ? [] : [category, email, website])];
     const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");

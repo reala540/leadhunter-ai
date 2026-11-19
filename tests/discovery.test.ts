@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseBusinessCsv, publicLink } from "../lib/discovery";
+import { normalizeBusinessRecords, parseBusinessCsv, publicLink } from "../lib/discovery";
 
 const header = "name,country,region,city,category,source_url,address,phone,email,website,source_id";
 const base = "Fixture Shop,United States,NY,Albany,Bookstore,https://example.org/list,10 Main St,5185550100,OWNER@example.org,example.org,101";
@@ -49,4 +49,11 @@ test("applies discovery filters and counts skipped rows", () => {
   assert.equal(result.records.length, 1);
   assert.equal(result.excluded, 1);
   assert.equal(result.scanned, 2);
+});
+
+test("Overture catalogue records keep the identity the importer gave them", async () => {
+  const { createHash } = await import("node:crypto");
+  const { records } = normalizeBusinessRecords([{ name: "Glow Nails", country: "US", region: "Texas", city: "Austin", category: "beauty salon",
+    source_url: "https://explore.overturemaps.org/#17/30.26/-97.74", source_id: "ovt-glow", address: "1 Main St" }], { limit: 5 }, false);
+  assert.equal(records[0].identity, createHash("sha256").update(JSON.stringify(["overture", "ovt-glow"])).digest("hex"));
 });

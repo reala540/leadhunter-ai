@@ -64,7 +64,7 @@ export async function loadLocationIndex(db: Db) {
 
 export async function loadDatasets(db: Db) {
   const { data, error } = await db.from("datasets").select("id,source,region,region_name,status,record_count,source_timestamp,license,attribution,started_at,finished_at,error")
-    .order("started_at", { ascending: false }).limit(50);
+    .order("started_at", { ascending: false }).limit(200);
   if (error) throw new Error("Could not load datasets");
   return data as Dataset[];
 }
@@ -94,9 +94,13 @@ export interface EnrichmentRun { kind: string; region: string; release: string |
 export async function loadEnrichment(db: Db) {
   const [runs, counts] = await Promise.all([
     db.from("enrichment_runs").select("kind,region,release,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(10),
-    db.from("prospect_counts").select("prospect_status,places"),
+    db.from("prospect_counts").select("prospect_status,places,with_email"),
   ]);
   const totals: Record<string, number> = {};
-  for (const row of counts.data ?? []) totals[row.prospect_status] = (totals[row.prospect_status] ?? 0) + row.places;
-  return { runs: (runs.data ?? []) as EnrichmentRun[], counts: totals };
+  let withEmail = 0;
+  for (const row of counts.data ?? []) {
+    totals[row.prospect_status] = (totals[row.prospect_status] ?? 0) + row.places;
+    if (!["has_website", "closed", "listed_website"].includes(row.prospect_status)) withEmail += row.with_email;
+  }
+  return { runs: (runs.data ?? []) as EnrichmentRun[], counts: totals, withEmail };
 }

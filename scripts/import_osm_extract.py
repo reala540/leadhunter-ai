@@ -3,13 +3,16 @@
 
 Pipeline: download + checksum -> osmium tags-filter (business categories + admin boundaries) ->
 osmium export (GeoJSON sequence) -> keep businesses inside the region boundary, assign county and
-city from OSM boundaries -> load into Supabase in one transaction and activate only if the load is
-complete. A failed or suspiciously small load leaves the previous active dataset untouched.
+city from OSM boundaries -> match Overture Maps Places and add Overture businesses OpenStreetMap lacks ->
+keep only possible prospects (no website of their own, open, not a chain) -> load into Supabase in one
+transaction and activate only if the load is complete. A failed or suspiciously small load leaves the
+previous active dataset untouched.
 
 Usage:
   DATABASE_URL=... python scripts/import_osm_extract.py --region us-texas
   python scripts/import_osm_extract.py --region us-texas --dry-run           # no database writes
   python scripts/import_osm_extract.py --region us-texas --input file.osm.pbf --dry-run
+  DATABASE_URL=... python scripts/import_osm_extract.py --due 3        # regions due for a refresh
 """
 from __future__ import annotations
 
@@ -29,19 +32,17 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from shapely import STRtree
-from shapely.geometry import shape
+from shapely.geometry import Point, shape
 
 ROOT = Path(__file__).resolve().parent.parent
 CATEGORIES: dict[str, list[str]] = json.loads((ROOT / "data" / "categories.json").read_text())
 
-# Regions that fit the Supabase free tier. Each maps to one Geofabrik extract and one subdivision.
+# Every US state (and DC), plus the other markets. Each maps to one Geofabrik extract and one subdivision.
+US_STATES = {"alabama": ("Alabama", "AL"), "alaska": ("Alaska", "AK"), "arizona": ("Arizona", "AZ"), "arkansas": ("Arkansas", "AR"), "california": ("California", "CA"), "colorado": ("Colorado", "CO"), "connecticut": ("Connecticut", "CT"), "delaware": ("Delaware", "DE"), "district-of-columbia": ("District of Columbia", "DC"), "florida": ("Florida", "FL"), "georgia": ("Georgia", "GA"), "hawaii": ("Hawaii", "HI"), "idaho": ("Idaho", "ID"), "illinois": ("Illinois", "IL"), "indiana": ("Indiana", "IN"), "iowa": ("Iowa", "IA"), "kansas": ("Kansas", "KS"), "kentucky": ("Kentucky", "KY"), "louisiana": ("Louisiana", "LA"), "maine": ("Maine", "ME"), "maryland": ("Maryland", "MD"), "massachusetts": ("Massachusetts", "MA"), "michigan": ("Michigan", "MI"), "minnesota": ("Minnesota", "MN"), "mississippi": ("Mississippi", "MS"), "missouri": ("Missouri", "MO"), "montana": ("Montana", "MT"), "nebraska": ("Nebraska", "NE"), "nevada": ("Nevada", "NV"), "new-hampshire": ("New Hampshire", "NH"), "new-jersey": ("New Jersey", "NJ"), "new-mexico": ("New Mexico", "NM"), "new-york": ("New York", "NY"), "north-carolina": ("North Carolina", "NC"), "north-dakota": ("North Dakota", "ND"), "ohio": ("Ohio", "OH"), "oklahoma": ("Oklahoma", "OK"), "oregon": ("Oregon", "OR"), "pennsylvania": ("Pennsylvania", "PA"), "rhode-island": ("Rhode Island", "RI"), "south-carolina": ("South Carolina", "SC"), "south-dakota": ("South Dakota", "SD"), "tennessee": ("Tennessee", "TN"), "texas": ("Texas", "TX"), "utah": ("Utah", "UT"), "vermont": ("Vermont", "VT"), "virginia": ("Virginia", "VA"), "washington": ("Washington", "WA"), "west-virginia": ("West Virginia", "WV"), "wisconsin": ("Wisconsin", "WI"), "wyoming": ("Wyoming", "WY")}
 REGIONS = {
-    "us-texas": {"name": "Texas", "country": "US", "subdivision_code": "US-TX",
-                 "url": "https://download.geofabrik.de/north-america/us/texas-latest.osm.pbf"},
-    "us-florida": {"name": "Florida", "country": "US", "subdivision_code": "US-FL",
-                   "url": "https://download.geofabrik.de/north-america/us/florida-latest.osm.pbf"},
-    "us-georgia": {"name": "Georgia", "country": "US", "subdivision_code": "US-GA",
-                   "url": "https://download.geofabrik.de/north-america/us/georgia-latest.osm.pbf"},
+    **{f"us-{slug}": {"name": name, "country": "US", "subdivision_code": f"US-{code}",
+                      "url": f"https://download.geofabrik.de/north-america/us/{slug}-latest.osm.pbf"}
+       for slug, (name, code) in US_STATES.items()},
     "gb-wales": {"name": "Wales", "country": "GB", "subdivision_code": "GB-WLS",
                  "url": "https://download.geofabrik.de/europe/united-kingdom/wales-latest.osm.pbf"},
     "gb-england": {"name": "England", "country": "GB", "subdivision_code": "GB-ENG",
@@ -51,12 +52,16 @@ REGIONS = {
     "au-new-south-wales": {"name": "New South Wales", "country": "AU", "subdivision_code": "AU-NSW",
                            "url": "https://download.geofabrik.de/australia-oceania/australia-latest.osm.pbf"},
 }
+# Regions refreshed automatically, oldest first (England is too large for the free tier; import it by hand).
+ROTATION = [key for key in REGIONS if key != "gb-england"]
 # Admin levels used for county-like and city-like boundaries in each country.
 LEVELS = {"US": {"county": "6", "city": "8"}, "GB": {"county": "6", "city": "8"},
           "CA": {"county": "6", "city": "8"}, "AU": {"county": "6", "city": "7"}}
 THIRD_PARTY = ("facebook.com", "instagram.com", "linkedin.com", "linktr.ee", "yelp.com", "tiktok.com")
 LICENSE = "Open Database License (ODbL) 1.0"
 ATTRIBUTION = "© OpenStreetMap contributors, via Geofabrik extract"
+OVERTURE_LICENSE = "; Overture Maps Places: CDLA-Permissive-2.0 / Apache-2.0 / CC0"
+OVERTURE_ATTRIBUTION = "; © Overture Maps Foundation"
 
 
 def log(message: str) -> None:
@@ -116,9 +121,86 @@ def website_status(website: str | None) -> tuple[str | None, str]:
     return value[:2048], "third_party_only" if social else "website_candidate"
 
 
-def identity_for(source_url: str) -> str:
-    # Must match lib/discovery.ts: sha256(JSON.stringify(["osm", sourceUrl])).
-    return hashlib.sha256(json.dumps(["osm", source_url], separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+def identity_for(source_url: str, provider: str = "osm") -> str:
+    # Must match lib/discovery.ts: sha256(JSON.stringify(["osm", sourceUrl])) or sha256(JSON.stringify(["overture", id])).
+    return hashlib.sha256(json.dumps([provider, source_url], separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+OVERTURE_FIELDS = ["overture_id", "overture_name", "overture_match", "overture_websites", "overture_socials", "overture_phones",
+                   "overture_emails", "overture_sources", "overture_status", "overture_checked_at"]
+
+
+def overture_step(region: dict, release: str, limit: int, stats: Counter, loader=None):
+    """Return an add_extra callback for build_places: it matches the OpenStreetMap businesses to Overture Maps Places
+    (recording websites, social profiles, phones, emails and closures) and returns Overture businesses that
+    OpenStreetMap lacks and that could need a website."""
+    import overture_match as om
+
+    def run(places: list[dict]) -> list[dict]:
+        lats = [p["lat"] for p in places] or [0.0]
+        lons = [p["lon"] for p in places] or [0.0]
+        bbox = (min(lons) - 0.05, min(lats) - 0.05, max(lons) + 0.05, max(lats) + 0.05)
+        started = time.time()
+        rows = list((loader or om.load_overture)(release, bbox, region["country"], region["subdivision_code"]))
+        log(f"Loaded {len(rows)} Overture places in {time.time() - started:.0f}s")
+        index = om.build_index(rows)
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        matched: set[str] = set()
+        phones: set[str] = set()
+        for place in places:
+            place.update({field: None for field in OVERTURE_FIELDS})
+            place["overture_checked_at"] = now
+            match = om.match_place(place, index)
+            if om.phone_digits(place.get("phone")):
+                phones.add(om.phone_digits(place.get("phone")))
+            if not match:
+                stats["overture_unmatched"] += 1
+                continue
+            stats["overture_matched"] += 1
+            matched.add(match["overture_id"])
+            phones.update(d for d in (om.phone_digits(x) for x in match["overture_phones"]) if d)
+            place.update({field: match[field] for field in OVERTURE_FIELDS if field in match})
+        extra = []
+        for row in om.discover(rows, matched, phones, region["country"], region["subdivision_code"], limit=limit):
+            social = row["socials"][0] if row["socials"] else None
+            source_url = f"https://explore.overturemaps.org/#17/{row['lat']:.5f}/{row['lon']:.5f}"
+            extra.append({
+                "source": "overture", "source_id": row["id"], "source_url": source_url, "identity": identity_for(row["id"], "overture"),
+                "name": row["name"].strip()[:300], "category": row["app_category"], "country": region["country"],
+                "subdivision_code": region["subdivision_code"], "subdivision_name": region["name"],
+                "address": (row.get("address") or "")[:500], "phone": (row["clean_phones"] or [None])[0],
+                "email": (row["clean_emails"] or [None])[0], "website": social[:2048] if social else None,
+                "website_status": "third_party_only" if social else "unknown",
+                "lat": round(row["lat"], 6), "lon": round(row["lon"], 6), "observed_at": now,
+                "overture_id": row["id"], "overture_name": row["name"], "overture_match": "source", "overture_websites": [],
+                "overture_socials": row["socials"], "overture_phones": row["clean_phones"], "overture_emails": row["clean_emails"],
+                "overture_sources": sorted({s for s in (row.get("sources") or []) if s}), "overture_status": row.get("operating_status"),
+                "overture_checked_at": now,
+            })
+        return extra
+    return run
+
+
+def possible_prospects(places: list[dict], stats: Counter, chain_size: int = 5) -> list[dict]:
+    """Keep only businesses that could need a website: drop listed websites of their own, closures and chains."""
+    from overture_match import normalize_name
+
+    def chain_key(name: str) -> str:  # "Quick Lube #12" and "Quick Lube 7" are the same chain
+        return " ".join(token for token in normalize_name(name).split() if not token.isdigit())
+
+    names = Counter(chain_key(place["name"]) for place in places)
+    kept = []
+    for place in places:
+        if place["website_status"] == "website_candidate" or place.get("overture_websites"):
+            stats["dropped_has_website"] += 1
+        elif place.get("overture_status") == "permanently_closed":
+            stats["dropped_closed"] += 1
+        elif names[chain_key(place["name"])] >= chain_size:
+            stats["dropped_chain"] += 1
+        else:
+            kept.append(place)
+    stats["kept"] = len(kept)
+    return kept
 
 
 def category_for(tags: dict) -> str | None:
@@ -130,7 +212,9 @@ def category_for(tags: dict) -> str | None:
     return None
 
 
-def build_places(features: Path, region: dict, observed_at: str) -> tuple[list[dict], Counter]:
+def build_places(features: Path, region: dict, observed_at: str, add_extra=None) -> tuple[list[dict], Counter]:
+    """OpenStreetMap businesses inside the region. add_extra(places) may return further businesses (with lat/lon)
+    that are placed in the same counties and cities."""
     levels = LEVELS[region["country"]]
     boundaries: dict[str, list[tuple]] = {"region": [], "county": [], "city": []}
     pois: list[tuple[dict, object, str, int]] = []
@@ -206,22 +290,35 @@ def build_places(features: Path, region: dict, observed_at: str) -> tuple[list[d
         stats["status:" + status] += 1
         stats["with_city" if city else "without_city"] += 1
         stats["category:" + category] += 1
+    for extra in (add_extra(places) if add_extra else []):
+        point = Point(extra["lon"], extra["lat"])
+        if not region_shape.covers(point):
+            stats["outside_region"] += 1
+            continue
+        county, city = containing("county", point), containing("city", point)
+        extra.update({"county_name": county[1] if county else None, "city_id": f"osm:{city[2]}:{city[3]}" if city else None,
+                      "city_name": city[1] if city else None})
+        places.append(extra)
+        stats["places"] += 1
+        stats["overture_added"] += 1
     return places, stats
 
 
 COLUMNS = ["source", "source_id", "source_url", "identity", "name", "category", "country", "subdivision_code",
            "subdivision_name", "county_name", "city_id", "city_name", "address", "phone", "email", "website",
-           "website_status", "lat", "lon", "observed_at"]
+           "website_status", "lat", "lon", "observed_at", *OVERTURE_FIELDS]
 
 
-def load(database_url: str, region_key: str, region: dict, places: list[dict], timestamp: str | None, min_ratio: float) -> int:
+def load(database_url: str, region_key: str, region: dict, places: list[dict], timestamp: str | None, min_ratio: float,
+         source_records: int | None = None, overture: bool = False) -> int:
     import psycopg
 
     with psycopg.connect(database_url, autocommit=True) as conn:
         dataset_id = conn.execute(
-            """insert into public.datasets (source, region, region_name, source_url, source_timestamp, license, attribution)
-               values ('osm_extract', %s, %s, %s, %s, %s, %s) returning id""",
-            (region_key, region["name"], region["url"], timestamp, LICENSE, ATTRIBUTION)).fetchone()[0]
+            """insert into public.datasets (source, region, region_name, source_url, source_timestamp, license, attribution, source_records)
+               values ('osm_extract', %s, %s, %s, %s, %s, %s, %s) returning id""",
+            (region_key, region["name"], region["url"], timestamp, LICENSE + (OVERTURE_LICENSE if overture else ""),
+             ATTRIBUTION + (OVERTURE_ATTRIBUTION if overture else ""), source_records)).fetchone()[0]
         log(f"Dataset {dataset_id} loading")
         try:
             with conn.transaction():
@@ -234,7 +331,7 @@ def load(database_url: str, region_key: str, region: dict, places: list[dict], t
                 with conn.cursor() as cursor:
                     with cursor.copy(f"copy public.places (dataset_id, {', '.join(COLUMNS)}) from stdin") as copy:
                         for place in places:
-                            copy.write_row([dataset_id, *[place[column] for column in COLUMNS]])
+                            copy.write_row([dataset_id, *[place.get(column) for column in COLUMNS]])
                     total = cursor.execute("select public.activate_dataset(%s::uuid, %s::numeric)", (dataset_id, min_ratio)).fetchone()[0]
             log(f"Activated dataset {dataset_id} with {total} places")
             return total
@@ -245,15 +342,26 @@ def load(database_url: str, region_key: str, region: dict, places: list[dict], t
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--region", required=True, choices=sorted(REGIONS))
+    parser.add_argument("--region", choices=sorted(REGIONS))
+    parser.add_argument("--due", type=int, metavar="N", help="Print (as JSON) up to N regions due for a refresh, oldest first, and exit")
+    parser.add_argument("--refresh-days", type=int, default=30, help="A region is due when its last import is older than this")
+    parser.add_argument("--no-overture", action="store_true", help="Skip Overture Maps matching and discovery")
+    parser.add_argument("--overture-release", help="Overture release (default: latest)")
+    parser.add_argument("--overture-limit", type=int, default=5000, help="Most Overture-only businesses to add per region")
+    parser.add_argument("--keep-all", action="store_true", help="Store every business, not only possible prospects")
     parser.add_argument("--input", type=Path, help="Use a local .osm.pbf instead of downloading")
     parser.add_argument("--dry-run", action="store_true", help="Process without writing to the database")
     parser.add_argument("--max-records", type=int, default=250_000, help="Refuse loads larger than this (free-tier guard)")
     parser.add_argument("--min-ratio", type=float, default=0.5, help="Refuse loads smaller than this share of the active dataset")
     parser.add_argument("--sample", type=Path, help="Write the first 200 processed places to this JSON file")
     args = parser.parse_args()
-    region = REGIONS[args.region]
     database_url = os.environ.get("DATABASE_URL", "").strip()
+    if args.due is not None:
+        print(json.dumps(due_regions(database_url, args.due, args.refresh_days) if database_url else ROTATION[:args.due]))
+        return 0
+    if not args.region:
+        parser.error("--region is required")
+    region = REGIONS[args.region]
     if not args.dry_run and not database_url:
         print("DATABASE_URL is not set; use --dry-run to process without loading.", file=sys.stderr)
         return 2
@@ -285,11 +393,22 @@ def main() -> int:
         log(f"Source timestamp {timestamp}")
         features = filter_and_export(pbf, work)
         observed_at = timestamp or dt.datetime.now(dt.timezone.utc).isoformat()
+        stats_overture: Counter = Counter()
+        extra = None
+        if not args.no_overture:
+            import overture_match
+            release = args.overture_release or overture_match.latest_release()
+            log(f"Overture release {release}")
+            extra = overture_step(region, release, args.overture_limit, stats_overture)
         try:
-            places, stats = build_places(features, region, observed_at)
+            places, stats = build_places(features, region, observed_at, extra)
         except RuntimeError as error:
             print(f"::error::{error}", file=sys.stderr)
             raise
+    stats.update(stats_overture)
+    source_records = stats["places"] - stats["overture_added"]
+    if not args.keep_all:
+        places = possible_prospects(places, stats)
 
     log("Summary: " + json.dumps(dict(sorted(stats.items())), indent=None))
     top_cities = Counter(p["city_name"] for p in places if p["city_name"]).most_common(10)
@@ -305,8 +424,21 @@ def main() -> int:
     if args.dry_run:
         log("Dry run: nothing written")
         return 0
-    load(database_url, args.region, region, places, timestamp, args.min_ratio)
+    load(database_url, args.region, region, places, timestamp, args.min_ratio, source_records, not args.no_overture)
     return 0
+
+
+def due_regions(database_url: str, limit: int, refresh_days: int) -> list[str]:
+    """Regions never imported first, then those whose last successful import is oldest; skip fresh ones."""
+    import psycopg
+
+    with psycopg.connect(database_url) as conn:
+        last = dict(conn.execute("""select region, max(finished_at) from public.datasets
+                                    where status in ('active', 'superseded') group by region""").fetchall())
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=refresh_days)
+    due = [key for key in ROTATION if last.get(key) is None or last[key] < cutoff]
+    due.sort(key=lambda key: (last.get(key) is not None, last.get(key) or cutoff, ROTATION.index(key)))
+    return due[:limit]
 
 
 if __name__ == "__main__":

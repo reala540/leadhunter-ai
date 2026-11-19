@@ -128,8 +128,78 @@ def match_place(place: dict, index) -> dict | None:
     }
 
 
-def load_overture(release: str, bbox: tuple[float, float, float, float]):
-    """Read Overture places inside a bounding box (min_lon, min_lat, max_lon, max_lat) with PyArrow."""
+# Overture taxonomy categories that correspond to the app's business categories.
+CATEGORY_MAP = {
+    "cafe": ["cafe", "coffee_shop", "tea_room"], "bakery": ["bakery", "donut_shop"], "hairdresser": ["hair_salon"],
+    "barber": ["barber"], "beauty_salon": ["beauty_salon", "nail_salon", "day_spa", "waxing", "skin_care_and_makeup", "eyelash_service"],
+    "florist": ["florist", "flowers_and_gifts_store"],
+    "car_repair": ["automotive_repair", "auto_body_shop", "tire_dealer_and_repair", "oil_change_station", "auto_glass_service"],
+    "dentist": ["dental_clinic", "general_dentistry", "dentist", "cosmetic_dentist"], "fast_food": ["fast_food_restaurant", "burger_restaurant"],
+    "pub": ["bar", "pub", "sports_bar"], "veterinary": ["veterinarian", "animal_hospital"], "butcher": ["butcher_shop", "meat_shop"],
+    "clothes": ["clothing_store", "womens_clothing_store", "mens_clothing_store", "fashion_boutique"],
+    "laundry": ["laundromat", "dry_cleaning", "laundry_service"], "car_wash": ["car_wash", "auto_detailing"], "gym": ["gym"],
+    "plumber": ["plumbing"], "electrician": ["electrician"], "carpenter": ["carpenter", "cabinet_maker"],
+    "painter": ["painting", "house_painting"], "photographer": ["photographer", "event_photography_service"],
+    "tailor": ["sewing_and_alterations", "tailor"], "restaurant": ["restaurant"],
+}
+_CATEGORY_BY_TAXONOMY = {value: name for name, values in CATEGORY_MAP.items() for value in values}
+# Broad Overture groups worth reading as match candidates; everything else (parks, schools, banks...) is skipped
+# while streaming so a large state fits in a GitHub runner's memory.
+RELATED_GROUPS = {
+    "personal_or_beauty_service", "restaurant", "casual_eatery", "automotive_service", "food_and_beverage_store",
+    "fashion_and_apparel_store", "home_service", "sport_or_fitness_facility", "gym", "fitness_studio", "animal_or_pet_service",
+    "dental_clinic", "laundry_service", "coffee_shop", "cafe", "bar", "pub", "fast_food_restaurant", "flowers_and_gifts_store",
+    "media_service", "event_or_party_service", "wellness_service", "food_truck_stand", "smoothie_juice_bar", "lounge",
+    "building_or_construction_service", "specialty_store", "personal_care_and_beauty_store", "non_alcoholic_beverage_venue",
+}
+
+
+def app_category(taxonomy: str | None) -> str | None:
+    if not taxonomy:
+        return None
+    if taxonomy in _CATEGORY_BY_TAXONOMY:
+        return _CATEGORY_BY_TAXONOMY[taxonomy]
+    return "restaurant" if taxonomy.endswith("_restaurant") else None
+
+
+def in_region(row: dict, country: str, subdivision_code: str) -> bool:
+    """Overture writes US states as "US-TX" or "TX"; rows without a region stay as matching candidates only."""
+    return row.get("country") == country and row.get("region") in (subdivision_code, subdivision_code.split("-", 1)[1])
+
+
+def discover(rows, matched_ids: set[str], known_phones: set[str], country: str, subdivision_code: str,
+             min_confidence: float = 0.9, limit: int = 5000) -> list[dict]:
+    """Overture businesses that OpenStreetMap lacks and that could need a website: open, in an app category,
+    confident, reachable by email or phone, and without a website of their own. Emails first."""
+    found = []
+    for row in rows:
+        if row["id"] in matched_ids or not in_region(row, country, subdivision_code) or not row.get("name"):
+            continue
+        category = app_category(row.get("category"))
+        if not category or row.get("operating_status") not in (None, "open") or (row.get("confidence") or 0) < min_confidence:
+            continue
+        if row.get("brand"):
+            continue  # part of a chain
+        websites = [w for w in (row.get("websites") or []) if w]
+        if any(not is_third_party(w) for w in websites):
+            continue
+        emails = sorted({e.strip().lower() for e in (row.get("emails") or []) if e and EMAIL.fullmatch(e.strip())})
+        phones = [p for p in (row.get("phones") or []) if p]
+        if not emails and not phones:
+            continue
+        if any(phone_digits(p) in known_phones for p in phones if phone_digits(p)):
+            continue  # the same business is already stored from OpenStreetMap
+        found.append({**row, "app_category": category, "clean_emails": emails, "clean_phones": phones,
+                      "socials": [s for s in (row.get("socials") or []) if s] + [w for w in websites if is_third_party(w)]})
+    found.sort(key=lambda row: (not row["clean_emails"], -(row.get("confidence") or 0), row["id"]))
+    return found[:limit]
+
+
+def load_overture(release: str, bbox: tuple[float, float, float, float], country: str | None = None,
+                  subdivision_code: str | None = None):
+    """Stream Overture places inside a bounding box (min_lon, min_lat, max_lon, max_lat) with PyArrow.
+    With a country and subdivision, places addressed to other states or countries are skipped."""
+    import pyarrow as pa
     import pyarrow.compute as pc
     import pyarrow.dataset as ds
     import pyarrow.fs as pafs
@@ -147,13 +217,33 @@ def load_overture(release: str, bbox: tuple[float, float, float, float]):
     min_lon, min_lat, max_lon, max_lat = bbox
     expression = ((pc.field("bbox", "xmin") >= min_lon) & (pc.field("bbox", "xmin") <= max_lon)
                   & (pc.field("bbox", "ymin") >= min_lat) & (pc.field("bbox", "ymin") <= max_lat))
-    table = dataset.to_table(columns=["id", "names", "websites", "socials", "phones", "emails", "operating_status", "sources", "bbox"], filter=expression)
-    for batch in table.to_batches(max_chunksize=50_000):
+    columns = ["id", "names", "websites", "socials", "phones", "emails", "operating_status", "sources", "bbox",
+               "taxonomy", "basic_category", "confidence", "addresses", "brand"]
+    short = subdivision_code.split("-", 1)[1] if subdivision_code else None
+    wanted = pa.array(sorted(set(_CATEGORY_BY_TAXONOMY) | RELATED_GROUPS))
+    for batch in dataset.to_batches(columns=columns, filter=expression, batch_size=20_000,
+                                     batch_readahead=2, fragment_readahead=1):
+        taxonomy_column = pc.struct_field(batch.column("taxonomy"), "primary")
+        keep = pc.or_kleene(pc.or_kleene(pc.is_in(taxonomy_column, wanted), pc.ends_with(taxonomy_column, "_restaurant")),
+                            pc.is_in(batch.column("basic_category"), wanted))
+        batch = batch.filter(pc.fill_null(keep, False))
         for row in batch.to_pylist():
+            taxonomy = (row.get("taxonomy") or {}).get("primary")
+            if not app_category(taxonomy) and row.get("basic_category") not in RELATED_GROUPS:
+                continue
+            address = (row.get("addresses") or [None])[0] or {}
+            if country and address.get("country") and (address.get("country") != country or
+                                                        (address.get("region") and address.get("region") not in (subdivision_code, short))):
+                continue
             yield {
                 "id": row["id"], "name": (row.get("names") or {}).get("primary"), "websites": row.get("websites"),
                 "socials": row.get("socials"), "phones": row.get("phones"), "emails": row.get("emails"),
                 "operating_status": row.get("operating_status"),
                 "sources": [source.get("dataset") for source in (row.get("sources") or [])],
                 "lat": row["bbox"]["ymin"], "lon": row["bbox"]["xmin"],
+                "category": taxonomy, "confidence": row.get("confidence"),
+                "brand": ((row.get("brand") or {}).get("names") or {}).get("primary") or (row.get("brand") or {}).get("wikidata"),
+                "country": address.get("country"), "region": address.get("region"),
+                "address": ", ".join(part for part in (address.get("freeform"), address.get("postcode")) if part),
+                "locality": address.get("locality"),
             }

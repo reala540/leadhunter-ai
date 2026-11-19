@@ -70,6 +70,22 @@ def build_osm(path: Path, include_cafes: bool = True) -> None:
     subprocess.run(["osmium", "cat", str(xml), "-o", str(path), "--overwrite"], check=True)
 
 
+def fake_overture():
+    """Overture rows around the fixture: two match OpenStreetMap businesses, the rest exist only in Overture."""
+    base = {"socials": [], "phones": [], "emails": [], "websites": [], "operating_status": "open", "sources": ["meta"], "confidence": 0.95,
+            "country": "US", "region": "TX", "address": "", "brand": None, "category": "nail_salon"}
+    return [
+        {**base, "id": "ovt-beans", "name": "Austin Beans", "lat": 2.0, "lon": 2.0, "websites": ["https://austinbeans.example"], "category": "cafe"},
+        {**base, "id": "ovt-bakery", "name": "Springfield Bakery", "lat": 7.0, "lon": 2.0, "operating_status": "permanently_closed", "category": "bakery"},
+        {**base, "id": "ovt-glow", "name": "Glow Nails", "lat": 1.5, "lon": 1.5, "emails": ["Hi@Glow.example"], "phones": ["+15125550199"],
+         "address": "1 Main St, 78701", "socials": ["https://www.facebook.com/glow"]},
+        {**base, "id": "ovt-okie", "name": "Okie Nails", "lat": 4.0, "lon": 4.0, "phones": ["+14055550100"], "region": "US-OK"},
+        {**base, "id": "ovt-chain", "name": "Chain Nails 12", "lat": 4.5, "lon": 4.5, "phones": ["+15125550111"], "brand": "Chain Nails"},
+        {**base, "id": "ovt-dup", "name": "Beans Again", "lat": 3.5, "lon": 3.5, "phones": ["(512) 555-0100"]},
+        {**base, "id": "ovt-site", "name": "Has Site Nails", "lat": 3.6, "lon": 3.6, "phones": ["+15125550122"], "websites": ["https://hassite.example"]},
+    ]
+
+
 class ImporterTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -80,9 +96,9 @@ class ImporterTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def process(self, pbf=None):
+    def process(self, pbf=None, extra=None):
         features = importer.filter_and_export(pbf or self.pbf, self.dir)
-        return importer.build_places(features, importer.REGIONS["us-texas"], "2026-11-18T00:00:00Z")
+        return importer.build_places(features, importer.REGIONS["us-texas"], "2026-11-18T00:00:00Z", extra)
 
     def test_assigns_locations_and_keeps_same_named_cities_distinct(self):
         places, stats = self.process()
@@ -112,6 +128,33 @@ class ImporterTest(unittest.TestCase):
         expected = subprocess.run(["node", "-e", f"const c=require('crypto');console.log(c.createHash('sha256').update(JSON.stringify(['osm','{url}'])).digest('hex'))"],
                                   capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(importer.identity_for(url), expected)
+
+    def test_overture_matching_discovery_and_prospect_selection(self):
+        rows = fake_overture()
+        stats = importer.Counter()
+        places, _ = self.process(extra=importer.overture_step(importer.REGIONS["us-texas"], "2026-11-18.0", 100, stats,
+                                                              loader=lambda *args: iter(rows)))
+        by_name = {p["name"]: p for p in places}
+        self.assertEqual(by_name["Austin Beans"]["overture_websites"], ["https://austinbeans.example"])
+        self.assertEqual(by_name["Springfield Bakery"]["overture_status"], "permanently_closed")
+        added = by_name["Glow Nails"]
+        self.assertEqual((added["source"], added["category"], added["city_name"], added["email"]), ("overture", "beauty_salon", "Austin", "hi@glow.example"))
+        self.assertEqual(added["identity"], importer.identity_for("ovt-glow", "overture"))
+        self.assertTrue(added["source_url"].startswith("https://explore.overturemaps.org/"))
+        self.assertNotIn("Okie Nails", by_name, "a business addressed to another state is not added")
+        self.assertNotIn("Chain Nails 12", by_name, "branded chains are not added")
+        self.assertNotIn("Beans Again", by_name, "a phone already stored is the same business")
+        kept = {p["name"] for p in importer.possible_prospects(places, stats)}
+        self.assertEqual(kept, {"Building Cafe", "Rural Diner", "Glow Nails"},
+                         "own websites (listed in OpenStreetMap or Overture) and closed businesses are dropped")
+        self.assertEqual((stats["dropped_has_website"], stats["dropped_closed"]), (2, 1))
+        chain = [{"name": f"Quick Lube #{i}", "website_status": "unknown"} for i in range(5)] + [{"name": "Solo Lube", "website_status": "unknown"}]
+        self.assertEqual([p["name"] for p in importer.possible_prospects(chain, importer.Counter())], ["Solo Lube"])
+
+    def test_overture_identity_matches_the_app(self):
+        expected = subprocess.run(["node", "-e", "const c=require('crypto');console.log(c.createHash('sha256').update(JSON.stringify(['overture','ovt-1'])).digest('hex'))"],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(importer.identity_for("ovt-1", "overture"), expected)
 
     @unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "TEST_DATABASE_URL not set")
     def test_load_reload_and_refuse_truncated_refresh(self):

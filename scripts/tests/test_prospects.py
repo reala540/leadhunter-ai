@@ -153,68 +153,60 @@ class CheckerTest(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "TEST_DATABASE_URL not set")
 class EnrichmentDatabaseTest(unittest.TestCase):
-    def test_prospect_status_from_overture_and_webcheck(self):
+    def test_import_keeps_prospects_checks_update_them_and_remembered_websites_stay_out(self):
         import psycopg
         import enrich_places
         import import_osm_extract as importer
-        from test_import_osm_extract import build_osm
+        from test_import_osm_extract import build_osm, fake_overture
         import tempfile
 
         url = os.environ["TEST_DATABASE_URL"]
-        with tempfile.TemporaryDirectory() as tmp:
-            pbf = Path(tmp) / "f.osm.pbf"
-            build_osm(pbf)
-            features = importer.filter_and_export(pbf, Path(tmp))
-            places, _ = importer.build_places(features, importer.REGIONS["us-texas"], "2026-11-18T00:00:00Z")
+        region = importer.REGIONS["us-texas"]
+
+        def import_once():
+            with tempfile.TemporaryDirectory() as tmp:
+                pbf = Path(tmp) / "f.osm.pbf"
+                build_osm(pbf)
+                features = importer.filter_and_export(pbf, Path(tmp))
+                stats = importer.Counter()
+                step = importer.overture_step(region, "2026-11-18.0", 100, stats, loader=lambda *args: iter(fake_overture()))
+                places, stats2 = importer.build_places(features, region, "2026-11-18T00:00:00Z", step)
+                kept = importer.possible_prospects(places, stats)
+                return importer.load(url, "us-texas", region, kept, None, 0.5, stats2["places"] - stats2["overture_added"], True)
+
         with psycopg.connect(url, autocommit=True) as conn:
-            conn.execute("delete from public.place_checks; delete from public.enrichment_runs")
-            conn.execute("delete from public.datasets")
-        importer.load(url, "us-texas", importer.REGIONS["us-texas"], places, None, 0.5)
-        by_name = {p["name"]: p for p in places}
-        fake = [
-            {"id": "a", "name": "Austin Beans", "lat": by_name["Austin Beans"]["lat"], "lon": by_name["Austin Beans"]["lon"], "phones": [],
-             "websites": ["https://austinbeans.example"], "socials": [], "operating_status": "open", "sources": ["meta"]},
-            {"id": "b", "name": "Springfield Bakery", "lat": by_name["Springfield Bakery"]["lat"], "lon": by_name["Springfield Bakery"]["lon"],
-             "phones": [], "websites": [], "socials": [], "operating_status": "permanently_closed", "sources": ["meta"]},
-        ]
-        original_loader = enrich_places.overture_match.load_overture
-        enrich_places.overture_match.load_overture = lambda release, bbox: iter(fake)
+            conn.execute("delete from public.place_checks; delete from public.enrichment_runs; delete from public.datasets")
+        self.assertEqual(import_once(), 3)
+
+        class FakeChecker:
+            def __init__(self, **_): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_): return None
+            async def check(self, business):
+                status = "owned" if business["name"] == "Rural Diner" else "no_site_found"
+                return {"status": status, "url": None, "reason": "fixture", "signals": {"x": 1}}
+
+        original = enrich_places.webcheck.Checker
+        enrich_places.webcheck.Checker = FakeChecker
         try:
             with psycopg.connect(url, autocommit=True) as conn:
-                summary = enrich_places.run_overture(conn, "us-texas", False, "2026-11-18.0")
-                self.assertEqual(summary["matched_name"], 2)
-                fake[0]["emails"] = ["hello@austinbeans.example"]
-                enrich_places.run_overture(conn, "us-texas", True, "2026-11-18.0")
-                self.assertEqual(conn.execute("select overture_emails from public.place_search where name = 'Austin Beans'").fetchone()[0],
-                                 ["hello@austinbeans.example"])
-                self.assertEqual(enrich_places.run_overture(conn, "us-texas", False, "2026-11-18.0")["matched"], 0, "same release is skipped")
-
-                class FakeChecker:
-                    def __init__(self, **_): pass
-                    async def __aenter__(self): return self
-                    async def __aexit__(self, *_): return None
-                    async def check(self, business):
-                        status = "owned" if business["overture_websites"] else "no_site_found"
-                        return {"status": status, "url": None, "reason": "fixture", "signals": {}}
-
-                original_checker = enrich_places.webcheck.Checker
-                enrich_places.webcheck.Checker = FakeChecker
-                try:
-                    stats = asyncio.run(enrich_places.run_webcheck(conn, "us-texas", 100, 30, "Austin", 4))
-                finally:
-                    enrich_places.webcheck.Checker = original_checker
-                self.assertEqual(stats, {"owned": 1, "no_site_found": 3}, "the closed business is skipped")
+                order = conn.execute("select name from public.place_search order by web_checked_at nulls first, contact_rank, identity").fetchall()
+                self.assertEqual(order[0][0], "Glow Nails", "businesses with an email are checked first")
+                self.assertEqual(asyncio.run(enrich_places.run_webcheck(conn, 100, 75, 4)), {"owned": 1, "no_site_found": 2})
                 rows = dict(conn.execute("select name, prospect_status from public.place_search").fetchall())
-                self.assertEqual(rows["Austin Beans"], "has_website")
-                self.assertEqual(rows["Springfield Bakery"], "closed")
-                self.assertEqual(rows["Rural Diner"], "likely_prospect")
-                self.assertEqual(rows["Bexar Cuts"], "likely_prospect", "a listed website that the check could not confirm")
-                self.assertEqual(asyncio.run(enrich_places.run_webcheck(conn, "us-texas", 100, 30, None, 4)), {"checked": 0},
-                                 "fresh checks are not repeated")
-                runs = conn.execute("select kind, status from public.enrichment_runs order by started_at").fetchall()
-                self.assertEqual(runs, [("overture", "completed"), ("overture", "completed"), ("webcheck", "completed")])
+                self.assertEqual(rows, {"Rural Diner": "has_website", "Building Cafe": "likely_prospect", "Glow Nails": "social_only"})
+                counts = dict(conn.execute("select prospect_status, places from public.place_status_counts").fetchall())
+                self.assertEqual(counts["has_website"], 1, "summary counts are refreshed after a check run")
+                self.assertEqual(asyncio.run(enrich_places.run_webcheck(conn, 100, 75, 4)), {"checked": 0}, "fresh checks are not repeated")
         finally:
-            enrich_places.overture_match.load_overture = original_loader
+            enrich_places.webcheck.Checker = original
+
+        self.assertEqual(import_once(), 2, "a business found to have a website is not imported again")
+        with psycopg.connect(url, autocommit=True) as conn:
+            rows = dict(conn.execute("select name, prospect_status from public.place_search").fetchall())
+            self.assertEqual(rows, {"Building Cafe": "likely_prospect", "Glow Nails": "social_only"}, "earlier check results are kept")
+            memory = conn.execute("select web_status, web_signals from public.place_checks where web_status = 'owned'").fetchall()
+            self.assertEqual(memory, [("owned", None)], "only a slim memory of the dropped business remains")
 
 
 if __name__ == "__main__":

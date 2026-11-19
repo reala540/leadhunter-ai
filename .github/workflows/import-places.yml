@@ -1,22 +1,25 @@
 name: Import business dataset
 
+# Every day, refresh the regions whose data is oldest (never-imported regions first). Each US state and
+# the other markets are refreshed about once a month; a manual run can import one named region.
 on:
   schedule:
-    - cron: "17 4 * * 0" # Sundays 04:17 UTC
+    - cron: "17 4 * * *" # daily 04:17 UTC
   workflow_dispatch:
     inputs:
       region:
-        description: "Region to import"
-        type: choice
-        options: [additional-regions, us-texas, us-florida, us-georgia, gb-wales, gb-england, ca-ontario, au-new-south-wales]
-        default: us-texas
+        description: "Region key, e.g. us-california (blank = the regions most due for a refresh)"
+        default: ""
+      count:
+        description: "How many due regions to refresh when no region is named"
+        default: "3"
       dry_run:
         description: "Process only; do not write to the database"
         type: boolean
         default: false
 
 concurrency:
-  group: import-places-${{ inputs.region || 'scheduled' }}
+  group: import-places
   cancel-in-progress: false
 
 permissions:
@@ -28,27 +31,31 @@ jobs:
     outputs:
       regions: ${{ steps.select.outputs.regions }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "shapely>=2.0" "psycopg[binary]>=3.1"
       - id: select
         env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
           REQUESTED_REGION: ${{ inputs.region }}
+          COUNT: ${{ inputs.count || '3' }}
         run: |
-          additional=(us-florida us-georgia gb-wales ca-ontario au-new-south-wales)
-          if [ "$REQUESTED_REGION" = "additional-regions" ]; then
-            regions=("${additional[@]}")
-          elif [ -n "$REQUESTED_REGION" ]; then
-            regions=("$REQUESTED_REGION")
+          if [ -n "$REQUESTED_REGION" ]; then
+            regions=$(jq -cn --arg r "$REQUESTED_REGION" '[$r]')
           else
-            rotation=(us-texas "${additional[@]}")
-            week=$(($(date -u +%s) / 604800))
-            regions=("${rotation[week % ${#rotation[@]}]}")
+            regions=$(python scripts/import_osm_extract.py --due "$COUNT")
           fi
-          echo "regions=$(printf '%s\n' "${regions[@]}" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+          echo "Regions: $regions"
+          echo "regions=$regions" >> "$GITHUB_OUTPUT"
 
   import:
     needs: select-regions
+    if: needs.select-regions.outputs.regions != '[]'
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1 # imports share the database budget; one at a time
       matrix:
         region: ${{ fromJSON(needs.select-regions.outputs.regions) }}
     runs-on: ubuntu-latest
@@ -61,7 +68,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install Python packages
-        run: pip install "shapely>=2.0" "psycopg[binary]>=3.1"
+        run: pip install "shapely>=2.0" "psycopg[binary]>=3.1" "pyarrow>=15"
       - name: Import
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}

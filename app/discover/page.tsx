@@ -26,7 +26,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
 
   let index: LocationIndex = { countries: [], subdivisions: {}, cities: {} };
   let datasets: Dataset[] = [];
-  let enrichment: { runs: EnrichmentRun[]; counts: Record<string, number> } = { runs: [], counts: {} };
+  let enrichment: { runs: EnrichmentRun[]; counts: Record<string, number>; withEmail: number } = { runs: [], counts: {}, withEmail: 0 };
   let loadError = false;
   try {
     [index, datasets, enrichment] = await Promise.all([loadLocationIndex(db), loadDatasets(db), loadEnrichment(db)]);
@@ -53,6 +53,11 @@ export default async function Discover({ searchParams }: { searchParams: Promise
   const active = datasets.filter((dataset) => dataset.status === "active");
   const failures = datasets.filter((dataset) => dataset.status === "failed" &&
     !active.some((current) => current.source === dataset.source && current.region === dataset.region && (current.finished_at ?? "") > dataset.started_at));
+  const counts = enrichment.counts;
+  const found = (counts.likely_prospect ?? 0) + (counts.social_only ?? 0) + (counts.broken_website ?? 0);
+  const prospectTotal = found + (counts.needs_review ?? 0) + (counts.unchecked ?? 0);
+  const latest = active.map((dataset) => dataset.finished_at ?? "").sort().at(-1) ?? null;
+  const date = (value: string | null) => value ? value.slice(0, 10) : "—";
   const query = filterQuery(filters);
   const pageLink = (page: number) => "/discover?" + filterQuery(filters, page) + "&search=1";
   const returnPath = "/discover?" + query + (query.size ? "&" : "") + "search=1";
@@ -82,24 +87,24 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       <p>Use live OpenStreetMap search or CSV import while indexed data is unavailable.</p>
       {failures.slice(0, 1).map((dataset) => <p key={dataset.id} className="notice text-sm">The last import attempt failed on {day(dataset.finished_at)}: {dataset.error?.slice(0, 200)}</p>)}
     </section> : <>
-    <section className="panel space-y-3" aria-labelledby="coverage-heading">
-      <h2 id="coverage-heading">Indexed data</h2>
-      {<ul className="space-y-1 text-sm">
-        {active.map((dataset) => <li key={dataset.id}>
-          <strong>{dataset.region_name}</strong> · {sourceLabels[dataset.source] ?? dataset.source} · {dataset.record_count.toLocaleString()} businesses ·
-          data as of {dataset.source_timestamp ? dataset.source_timestamp.slice(0, 10) : "unknown"} · refreshed {day(dataset.finished_at)} · {dataset.attribution}, {dataset.license}
-        </li>)}
-      </ul>}
-      <p className="text-sm"><strong>Website checks:</strong>{" "}
-        {(["likely_prospect", "social_only", "broken_website", "needs_review", "has_website", "listed_website", "closed", "unchecked"] as const)
-          .map((status) => `${prospectLabels[status]}: ${(enrichment.counts[status] ?? 0).toLocaleString()}`).join(" · ")}</p>
-      <p className="text-sm">A business only counts as a prospect after it has been matched against Overture Maps Places (© Overture Maps Foundation, CDLA-Permissive-2.0)
-        and its website check found no website of its own. Checks run daily on GitHub; the last run: {enrichment.runs[0]
-          ? `${enrichment.runs[0].kind} ${enrichment.runs[0].status}, ${enrichment.runs[0].processed.toLocaleString()} businesses, ${day(enrichment.runs[0].finished_at ?? enrichment.runs[0].started_at)}` : "none yet"}.{" "}
-        <Link href="/discover/accuracy">Check accuracy</Link></p>
-      {failures.slice(0, 2).map((dataset) => <p key={dataset.id} className="notice text-sm">
-        The latest {dataset.region_name} refresh failed on {day(dataset.finished_at)}{active.length ? "; the previous data is still being used" : ""}. {dataset.error?.slice(0, 200)}
+    <section className="panel space-y-2" aria-labelledby="coverage-heading">
+      <h2 id="coverage-heading">Business data</h2>
+      <p><strong>{prospectTotal.toLocaleString()} possible prospects</strong> in {active.length} region{active.length === 1 ? "" : "s"} ·{" "}
+        {enrichment.withEmail.toLocaleString()} with an email · updated {date(latest)}</p>
+      <p className="text-sm">No website found: {found.toLocaleString()} · Waiting for a website check: {(enrichment.counts.unchecked ?? 0).toLocaleString()}</p>
+      {failures.slice(0, 1).map((dataset) => <p key={dataset.id} className="notice text-sm">
+        The latest {dataset.region_name} update failed; the previous data is still used.
       </p>)}
+      <details className="text-sm">
+        <summary>Regions and sources</summary>
+        <ul className="mt-2 space-y-1">
+          {active.map((dataset) => <li key={dataset.id}>{dataset.region_name}: {dataset.record_count.toLocaleString()} · updated {date(dataset.finished_at)}</li>)}
+        </ul>
+        <p className="mt-2">Only businesses that may need a website are kept: those with a website of their own, closed businesses and chains are left out.
+          Every business is checked for a website before it counts as a prospect, and checked again every few months.{" "}
+          <Link href="/discover/accuracy">Check accuracy</Link></p>
+        <p className="mt-2">Sources: © OpenStreetMap contributors (ODbL 1.0, via Geofabrik); © Overture Maps Foundation (CDLA-Permissive-2.0).</p>
+      </details>
     </section>
 
     <form action="/discover" method="get" className="panel grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-labelledby="stored-heading">

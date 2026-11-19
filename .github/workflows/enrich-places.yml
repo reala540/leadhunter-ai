@@ -1,28 +1,19 @@
 name: Check business websites
 
+# Runs once a day after the import: checks the stored businesses most in need of a website check across
+# every region (never-checked first, businesses with an email first) and re-checks each every 75 days.
 on:
   workflow_run:
     workflows: ["Import business dataset"]
     types: [completed]
-  schedule:
-    - cron: "43 6 * * *" # daily 06:43 UTC: checks only businesses that are new or due for a re-check
   workflow_dispatch:
     inputs:
       region:
-        description: "Region"
-        type: choice
-        options: [us-texas, us-florida, us-georgia, gb-wales, gb-england, ca-ontario, au-new-south-wales]
-        default: us-texas
-      limit:
-        description: "Maximum businesses to website-check in this run"
-        default: "8000"
-      city:
-        description: "Check this city first (optional)"
+        description: "Only this region, e.g. us-texas (blank = every region)"
         default: ""
-      force_overture:
-        description: "Re-match Overture even if the release has not changed"
-        type: boolean
-        default: false
+      limit:
+        description: "Maximum businesses to check in this run"
+        default: "6000"
 
 concurrency:
   group: enrich-places
@@ -32,45 +23,23 @@ permissions:
   contents: read
 
 jobs:
-  enrich:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+  webcheck:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 45
     env:
       DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
-      REGION: ${{ inputs.region }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install Python packages
-        run: pip install "pyarrow>=15" "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13" "brotli>=1.1"
-      - name: Select the active region least recently checked
-        if: env.REGION == ''
-        run: |
-          python - <<'PYTHON' >> "$GITHUB_ENV"
-          import os
-          import psycopg
-
-          with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-              row = conn.execute("""
-                  select d.region from public.datasets d
-                  left join public.enrichment_runs r on r.region = d.region
-                  where d.status = 'active' and d.source = 'osm_extract'
-                  group by d.region order by max(r.started_at) nulls first, d.region limit 1
-              """).fetchone()
-          print("REGION=" + (row[0] if row else ""))
-          PYTHON
-      - name: Match Overture Maps Places
-        if: env.REGION != ''
-        run: python scripts/enrich_places.py --region "$REGION" overture ${{ inputs.force_overture && '--force' || '' }}
+        run: pip install "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13" "brotli>=1.1"
       - name: Check websites
-        if: env.REGION != ''
         env:
-          LIMIT: ${{ inputs.limit || '8000' }}
-          CITY: ${{ inputs.city || '' }}
+          REGION: ${{ inputs.region || '' }}
+          LIMIT: ${{ inputs.limit || '6000' }}
         run: |
-          args=(--region "$REGION" webcheck --limit "$LIMIT")
-          [ -n "$CITY" ] && args+=(--city "$CITY")
-          python scripts/enrich_places.py "${args[@]}"
+          args=()
+          [ -n "$REGION" ] && args+=(--region "$REGION")
+          python scripts/enrich_places.py "${args[@]}" webcheck --limit "$LIMIT"
