@@ -58,7 +58,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
           <input type="hidden" name="id" value={message.id} />
           <label>Subject<input name="subject" defaultValue={message.subject} maxLength={200} required /></label>
           <label>Message<textarea name="body" defaultValue={message.body} rows={12} maxLength={8000} required /></label>
-          <p className="text-sm">Your name, business, postal address and an unsubscribe link are added automatically when the email is sent.</p>
+          <p className="text-sm">Your name, business (if set), postal address and a line saying “reply Unsubscribe to stop” are added automatically when the email is sent.</p>
           <button className="secondary">Save draft</button>
         </form>
         <form action={regenerateDraft} className="space-y-2">
@@ -71,7 +71,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
           <p className="mt-3 font-semibold">{message.subject}</p>
           <p className="mt-2 whitespace-pre-wrap break-words">{message.body}</p>
           <p className="mt-3 text-sm">{[settings.data?.sender_name, settings.data?.business_name, settings.data?.postal_address].filter(Boolean).join(" · ") || "Set your sender details in Settings."}</p>
-          <p className="text-sm">An unsubscribe link is added at send time.</p>
+          <p className="text-sm">The line “Not interested? Just reply with “Unsubscribe” as the subject…” is added at send time.</p>
         </details>
         <form action={approveMessage} className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
           <input type="hidden" name="id" value={message.id} />
@@ -106,7 +106,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
           <ConfirmButton formAction={clearMessages} name="mode" value="drafts" className="secondary" question="Delete ALL drafts? This cannot be undone.">Clear all drafts</ConfirmButton>
           <ConfirmButton formAction={clearMessages} name="mode" value="closed" className="secondary" question="Delete all cancelled and failed emails?">Clear cancelled &amp; failed</ConfirmButton>
         </div>
-        <p className="text-sm">Tip: open a draft to read or edit it before approving. Sent emails are never deleted — they keep each unsubscribe link working.</p>
+        <p className="text-sm">Tip: open a draft to read or edit it before approving. Sent emails are never deleted — they are your record of who was contacted.</p>
       </div>}
       <p className="mb-3 text-sm">Showing {(page - 1) * pageSize + 1}–{(page - 1) * pageSize + messages.data.length} of {messages.count ?? "an unknown number of"} messages.</p><table className="w-full text-sm">
         <thead><tr><th><span className="sr-only">Select</span></th><th>Subject</th><th>Business</th><th>Recipient</th><th>Status</th><th>Sent</th><th>Reply</th></tr></thead>

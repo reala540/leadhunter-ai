@@ -6,10 +6,9 @@ import { redirect } from "next/navigation";
 import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import { z } from "zod";
 import { requireAdmin } from "../lib/auth";
-import { appUrl } from "../lib/config";
 import { decrypt } from "../lib/crypto";
 import { checkEligibility } from "../lib/eligibility";
-import { accessToken, sendEmail, threadState } from "../lib/gmail";
+import { accessToken, inboxUnsubscribes, sendEmail, threadState } from "../lib/gmail";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
 import { complianceFooter, generateDraft } from "../lib/outreach";
 import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
@@ -354,13 +353,12 @@ async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof s
   const { data: claimed, error } = await db.rpc("claim_message", { message_id: id });
   if (error || !claimed?.length) return error?.message ?? "Could not claim the message";
   const message = claimed[0] as { to_email: string; subject: string; body: string; unsubscribe_token: string };
-  const unsubscribeUrl = appUrl() + "/api/unsubscribe?token=" + message.unsubscribe_token;
   let sent: Awaited<ReturnType<typeof sendEmail>>;
   try {
     sent = await sendEmail(token, {
       from: settings.gmail_address!, fromName: settings.sender_name + (settings.business_name ? " — " + settings.business_name : ""),
-      to: message.to_email, subject: message.subject, unsubscribeUrl,
-      body: message.body + complianceFooter({ senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address }, unsubscribeUrl),
+      to: message.to_email, subject: message.subject,
+      body: message.body + complianceFooter({ senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address }),
     });
   } catch (failure) {
     const reason = failure instanceof Error ? failure.message : "Delivery failed";
@@ -387,6 +385,7 @@ export async function sendApproved(form: FormData) {
   const db = await requireAdmin(true);
   const single = uuid.safeParse(field(form, "id"));
   const { settings, token } = await gmailSession(db);
+  await processUnsubscribes(db, token, 2);  // never email someone who just unsubscribed
   let query = db.from("messages").select("id").eq("status", "approved").order("approved_at").limit(10);
   if (single.success) query = query.eq("id", single.data);
   const { data } = await query;
@@ -411,11 +410,15 @@ export async function checkReplies() {
   const { data } = await db.from("messages").select("id,to_email,gmail_thread_id,businesses(name)").eq("status", "sent")
     .is("replied_at", null).gte("sent_at", since).not("gmail_thread_id", "is", null).limit(50);
   let replies = 0;
+  let unsubscribed = 0;
   let bounces = 0;
   for (const message of data ?? []) {
     try {
       const state = await threadState(token, message.gmail_thread_id!, settings.gmail_address!);
-      if (state === "replied") {
+      if (state === "unsubscribed") {
+        await stopEmailing(db, message.to_email);
+        unsubscribed++;
+      } else if (state === "replied") {
         await db.rpc("record_reply", { message_id: message.id });
         replies++;
         const name = (message.businesses as unknown as { name: string } | null)?.name ?? message.to_email;
@@ -428,7 +431,9 @@ export async function checkReplies() {
       // Skip threads that cannot be read; they are retried on the next check.
     }
   }
-  return go("/outreach", `Checked ${data?.length ?? 0} conversations: ${replies} new repl${replies === 1 ? "y" : "ies"}, ${bounces} bounce${bounces === 1 ? "" : "s"} suppressed.`);
+  unsubscribed += await processUnsubscribes(db, token, 5);
+  return go("/outreach", `Checked ${data?.length ?? 0} conversations: ${replies} new repl${replies === 1 ? "y" : "ies"}, ${bounces} bounce${bounces === 1 ? "" : "s"} suppressed, ` +
+    `${unsubscribed} unsubscribe${unsubscribed === 1 ? "" : "s"} recorded.`);
 }
 
 // ---------- Settings ----------
@@ -773,8 +778,10 @@ export async function approveBatch(ids: string[]): Promise<BatchResult> {
 export async function sendBatch(): Promise<BatchResult> {
   const db = await requireAdmin(true);
   const { settings, token } = await gmailSession(db);
-  const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").order("approved_at").limit(5);
   const result: BatchResult = { done: 0, skipped: [] };
+  const stopped = await processUnsubscribes(db, token, 2);  // never email someone who just unsubscribed
+  if (stopped) result.skipped.push({ name: `${stopped} address${stopped === 1 ? "" : "es"}`, reason: "unsubscribed by email; their emails were cancelled" });
+  const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").order("approved_at").limit(5);
   for (const { id, to_email } of data ?? []) {
     const failure = await deliver(db, id, settings, token);
     if (!failure) { result.done++; continue; }
@@ -818,7 +825,7 @@ export async function clearLeads(form: FormData) {
     kept += (data as { kept: number }).kept;
   }
   const target = /[?&]batch=/.test(back) ? "/leads" : back;
-  return go(target, clearedMessage(removed === 1 ? "lead" : "leads", { removed, kept }, "that were already emailed (their unsubscribe links must keep working — mark them Not a fit instead)"));
+  return go(target, clearedMessage(removed === 1 ? "lead" : "leads", { removed, kept }, "that were already emailed (kept as your record of who was contacted — mark them Not a fit instead)"));
 }
 
 export async function clearMessages(form: FormData) {
@@ -847,4 +854,37 @@ export async function clearDeals(form: FormData) {
   const { data, error } = await db.rpc("clear_deals", { ids });
   if (error) return go("/pipeline", "Could not clear the deals.", "error");
   return go("/pipeline", clearedMessage("deals", data as { removed: number; kept: number }, ""));
+}
+
+// ---- Opt-outs by email: "Unsubscribe" in the subject of a reply or a new email (mail apps' Unsubscribe button
+// sends one). The address goes on the do-not-contact list, its leads are marked Do not contact and any unsent
+// emails to it are cancelled. Checked before every send and on "Check for replies".
+async function stopEmailing(db: Db, email: string) {
+  const address = email.toLowerCase();
+  await db.from("suppressions").upsert({ owner_id: owner(), email: address, reason: "unsubscribed" }, { onConflict: "owner_id,email", ignoreDuplicates: true });
+  const { data } = await db.from("messages").select("business_id").eq("to_email", address);
+  const businesses = [...new Set((data ?? []).map((row) => row.business_id))];
+  if (businesses.length) await db.from("businesses").update({ review_status: "do_not_contact" }).in("id", businesses);
+  await db.from("messages").update({ status: "cancelled" }).eq("to_email", address).in("status", ["draft", "approved"]);
+}
+
+async function processUnsubscribes(db: Db, token: string, pages: number) {
+  let requests: string[];
+  try {
+    requests = await inboxUnsubscribes(token, Date.now() - 60 * 86_400_000, pages);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "unsubscribe_scan_failed", message: error instanceof Error ? error.message.slice(0, 120) : "unknown" }));
+    return 0;
+  }
+  if (!requests.length) return 0;
+  // Only people you emailed, and only once each.
+  const [{ data: emailed }, { data: done }] = await Promise.all([
+    db.from("messages").select("to_email").in("to_email", requests).in("status", ["sending", "sent"]),
+    db.from("suppressions").select("email").in("email", requests),
+  ]);
+  const already = new Set((done ?? []).map((row) => row.email));
+  const fresh = [...new Set((emailed ?? []).map((row) => row.to_email.toLowerCase()))].filter((email) => !already.has(email));
+  for (const email of fresh) await stopEmailing(db, email);
+  if (fresh.length) void notify(`🚫 ${fresh.length} unsubscribe request${fresh.length === 1 ? "" : "s"} received; they will not be emailed again.`);
+  return fresh.length;
 }

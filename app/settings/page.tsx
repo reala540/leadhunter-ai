@@ -25,7 +25,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
     </section>
     <form action={saveSettings} className="panel grid gap-4 sm:grid-cols-2">
       <h2 className="sm:col-span-2">Sender identity</h2>
-      <p className="text-sm sm:col-span-2">Every email includes your name, business and a valid postal address (required by CAN-SPAM, CASL and the Spam Act), plus an unsubscribe link.</p>
+      <p className="text-sm sm:col-span-2">Every email ends with your name, your postal address and “Not interested? Just reply with “Unsubscribe” as the subject…” — what CAN-SPAM, CASL and the Spam Act require. Unsubscribe replies are detected automatically before each send and when you check for replies.</p>
       <label>Your name<input name="sender_name" defaultValue={values.sender_name} maxLength={120} required /></label>
       <label>Business name (optional — leave empty to email as yourself)<input name="business_name" defaultValue={values.business_name} maxLength={160} /></label>
       <label className="sm:col-span-2">Postal address (required by law in sales emails — a P.O. box or mailbox address is fine)<input name="postal_address" defaultValue={values.postal_address} maxLength={400} required /></label>

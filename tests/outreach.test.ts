@@ -42,10 +42,10 @@ test("encrypts tokens with authenticated encryption", () => {
 
 test("builds safe MIME with unsubscribe headers and no header injection", () => {
   const raw = Buffer.from(buildMime({ from: "me@example.org", fromName: "Sam — Sites", to: "x@example.org\r\nBcc: victim@example.org",
-    subject: "Hello\r\nBcc: other@example.org", body: "Hi there", unsubscribeUrl: "https://app.example/api/unsubscribe?token=abc" }), "base64url").toString();
+    subject: "Hello\r\nBcc: other@example.org", body: "Hi there" }), "base64url").toString();
   assert.doesNotMatch(raw, /\r\nBcc:/);
-  assert.match(raw, /List-Unsubscribe: <https:\/\/app\.example\/api\/unsubscribe\?token=abc>/);
-  assert.match(raw, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/);
+  assert.match(raw, /List-Unsubscribe: <mailto:me@example\.org\?subject=unsubscribe>/, "mail apps' Unsubscribe button emails you, not the app");
+  assert.doesNotMatch(raw, /https?:\/\//, "no link to the app anywhere in the email");
   assert.match(raw, /From: =\?UTF-8\?B\?/);
 });
 
@@ -56,9 +56,9 @@ test("drafts are grounded in verified facts and fall back to templates without A
   assert.equal(draft.generatedBy, "template");
   assert.match(draft.body, /facebook\.com/);
   assert.match(templateDraft({ ...facts, verdict: "no_website_found" }).body, /couldn't find a website/);
-  assert.match(complianceFooter({ senderName: "Sam", businessName: "Sam Sites", postalAddress: "1 Main St" }, "https://u"), /1 Main St[\s\S]*https:\/\/u/);
-  const personal = complianceFooter({ senderName: "Sam", businessName: "", postalAddress: "PO Box 12, Austin TX" }, "https://u");
-  assert.equal(personal, "\n\n--\nSam\nPO Box 12, Austin TX\nIf you'd rather not hear from me again: https://u");
+  assert.match(complianceFooter({ senderName: "Sam", businessName: "Sam Sites", postalAddress: "1 Main St" }), /Sam, Sam Sites\n1 Main St/);
+  const personal = complianceFooter({ senderName: "Sam", businessName: "", postalAddress: "PO Box 12, Austin TX" });
+  assert.equal(personal, '\n\n--\nSam\nPO Box 12, Austin TX\nNot interested? Just reply with "Unsubscribe" as the subject and I won\'t email you again.');
 });
 
 test("AI drafts try free providers in order and fall back to the template", async () => {
@@ -112,4 +112,32 @@ test("configuration values tolerate pasted spaces, line breaks and quotes", asyn
   assert.equal(supabaseUrl(), "https://example.supabase.co");
   assert.equal(supabaseKey(), "sb_publishable_x");
   for (const name of ["LEADHUNTER_ADMIN_ID", "NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"]) delete process.env[name];
+});
+
+test("opt-outs by email are recognised in replies and in the inbox", async () => {
+  const { inboxUnsubscribes, threadState, unsubscribeSubject } = await import("../lib/gmail");
+  for (const subject of ["Unsubscribe", "unsubscribe", "Re: Quick question — unsubscribe", "STOP", "Re: stop", "Please remove me", "opt out"]) {
+    assert.ok(unsubscribeSubject.test(subject), subject);
+  }
+  for (const subject of ["Re: Quick question about Gg's Floral", "Stop by our shop", "Bus stop flowers"]) assert.ok(!unsubscribeSubject.test(subject), subject);
+
+  const thread = (subject: string) => (async () => new Response(JSON.stringify({ messages: [
+    { payload: { headers: [{ name: "From", value: "Me <me@example.org>" }, { name: "Subject", value: "Quick question" }] } },
+    { payload: { headers: [{ name: "From", value: "Owner <owner@shop.example>" }, { name: "Subject", value: subject }] } }] }))) as unknown as typeof fetch;
+  assert.equal(await threadState("t", "th", "me@example.org", thread("Re: Quick question")), "replied");
+  assert.equal(await threadState("t", "th", "me@example.org", thread("Unsubscribe")), "unsubscribed");
+
+  const now = Date.now();
+  const part = (id: string, from: string, subject: string, date: number) => `--batch_x\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n` +
+    JSON.stringify({ id, internalDate: String(date), payload: { headers: [{ name: "From", value: from }, { name: "Subject", value: subject }] } }) + "\r\n";
+  const calls: string[] = [];
+  const inbox = (async (url: string) => {
+    calls.push(url.split("?")[0]);
+    if (url.includes("/messages?")) return new Response(JSON.stringify({ messages: [{ id: "1" }, { id: "2" }, { id: "3" }], nextPageToken: "more" }));
+    return new Response(part("1", "Shop Owner <Owner@Shop.example>", "unsubscribe", now - 1000) + part("2", "friend@example.org", "Lunch?", now - 2000) +
+      part("3", "old@example.org", "unsubscribe", now - 90 * 86_400_000) + "--batch_x--");
+  }) as typeof fetch;
+  assert.deepEqual(await inboxUnsubscribes("t", now - 60 * 86_400_000, 3, inbox), ["owner@shop.example"], "only recent opt-outs, address normalised");
+  assert.deepEqual(calls, ["https://gmail.googleapis.com/gmail/v1/users/me/messages", "https://gmail.googleapis.com/batch/gmail/v1"],
+    "stops paging once messages are older than the window; one batch request per page");
 });
