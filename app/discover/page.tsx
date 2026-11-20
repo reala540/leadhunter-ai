@@ -4,8 +4,7 @@ import { requireAdmin } from "../../lib/auth";
 import { csvProvider, publicLink, websiteLabels } from "../../lib/discovery";
 import { countryNames, filterQuery, prospectLabels, prospectStatuses, resolveFilters, storedCategoryKeys, websiteEvidenceLabels, type LocationIndex } from "../../lib/locations";
 import { osmCategories } from "../../lib/overpass";
-import { applyStoredFilters, orderStored, loadDatasets, loadEnrichment, loadLocationIndex, placeColumns, sourceLabels, storedPageSize, type Dataset, type EnrichmentRun, type Place } from "../../lib/stored";
-import { verdictLabels } from "../../lib/verify";
+import { applyStoredFilters, orderStored, loadDatasets, loadEnrichment, loadLocationIndex, placeColumns, storedPageSize, type Dataset, type EnrichmentRun, type Place } from "../../lib/stored";
 import { importCsv, searchOpenStreetMap } from "../actions";
 import { Flash } from "../flash";
 import { day } from "../labels";
@@ -71,12 +70,8 @@ export default async function Discover({ searchParams }: { searchParams: Promise
   const resetNames: Record<string, string> = { country: "country", subdivision: "state / province / region", city: "city" };
 
   return <Shell>
-    <h1>Discover businesses</h1>
-    <nav className="flex flex-wrap gap-4 text-sm" aria-label="Discovery methods">
-      {active.length > 0 && !loadError && <a href="#stored-heading">Indexed search</a>}
-      <Link href="/discover?method=live#live-search">Live OpenStreetMap</Link>
-      <Link href="/discover?method=csv#csv-import">CSV import</Link>
-    </nav>
+    <h1>Find businesses</h1>
+    <p className="text-sm">Pick a place, search, tick the businesses you like and save them to My leads. New businesses are added automatically every day.</p>
     <Flash error={params.error} notice={params.notice} />
     {job?.data && <section className="panel" role="status">
       <h2>{job.data.provider === "openstreetmap" ? "OpenStreetMap import complete" : "Import complete"}</h2>
@@ -109,7 +104,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
     </section>
 
     <form action="/discover" method="get" className="panel grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-labelledby="stored-heading">
-      <h2 id="stored-heading" className="sm:col-span-2 lg:col-span-3">Search indexed businesses</h2>
+      <h2 id="stored-heading" className="sm:col-span-2 lg:col-span-3">Search</h2>
       <input type="hidden" name="search" value="1" />
       <LocationFilters key={[filters.country, filters.subdivision, filters.city].join("|")} index={index}
         country={filters.country} subdivision={filters.subdivision} city={filters.city} />
@@ -118,9 +113,13 @@ export default async function Discover({ searchParams }: { searchParams: Promise
         {storedCategoryKeys.slice().sort().map((category) => <option key={category} value={category}>
           {category.replaceAll("_", " ")}{active.length ? ` (${(categoryCounts.get(category) ?? 0).toLocaleString()} indexed)` : ""}</option>)}
       </select></label>
-      <label>Prospect status (after checks)<select name="prospect" defaultValue={filters.prospect}>
-        <option value="">Any status</option>
-        <option value="prospects">All prospects (no own website found)</option>
+      <label className="flex-row items-center gap-2 self-end"><input type="checkbox" name="email" value="1" defaultChecked={filters.email === "1" || !searched} /> Only businesses with an email address</label>
+      <details className="sm:col-span-2 lg:col-span-3" open={Boolean(filters.website || filters.q || filters.sort || (searched && filters.prospect !== "prospects"))}>
+      <summary className="cursor-pointer text-sm font-semibold">More filters</summary>
+      <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <label>Show<select name="prospect" defaultValue={searched ? filters.prospect : "prospects"}>
+        <option value="prospects">Businesses that need a website (recommended)</option>
+        <option value="">Everything</option>
         {Object.entries(prospectLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
       <label>Website in original source<select name="website" defaultValue={filters.website}>
@@ -132,10 +131,10 @@ export default async function Discover({ searchParams }: { searchParams: Promise
         <option value="">Email first, then phone, then social</option>
         <option value="name">Business name (A–Z)</option>
       </select></label>
-      <label className="flex-row items-center gap-2 self-end"><input type="checkbox" name="email" value="1" defaultChecked={filters.email === "1"} /> Only businesses with an email address</label>
+      </div>
+      </details>
       <div className="flex flex-wrap items-end gap-3 sm:col-span-2 lg:col-span-3">
         <button>Search</button>
-        <Link className="button secondary" href={"/discover?" + new URLSearchParams({ ...Object.fromEntries(filterQuery({ ...filters, prospect: "prospects" }, 1)), search: "1" })}>Show only prospects</Link>
         <Link className="button secondary" href="/discover">Clear filters</Link>
       </div>
     </form>
@@ -158,14 +157,12 @@ export default async function Discover({ searchParams }: { searchParams: Promise
               <SelectAll name="ids" />
               <button name="mode" value="selected">Save selected as leads</button>
               <button name="mode" value="all" className="secondary">Save first 200 matches</button>
-              <label className="flex-row items-center gap-2"><input type="checkbox" name="verify" defaultChecked /> Check websites now for any not yet checked overnight</label>
             </div>
             <div className="panel overflow-x-auto">
               <table className="w-full text-sm"><caption className="sr-only">Indexed businesses matching the filters</caption>
-                <thead><tr><th><span className="sr-only">Select</span></th><th>Business and contact</th><th>Location</th><th>Category</th><th>Prospect status and evidence</th><th>Saved lead</th><th>Source</th></tr></thead>
+                <thead><tr><th><span className="sr-only">Select</span></th><th>Business and contact</th><th>Location</th><th>Category</th><th>Website</th><th>Saved</th></tr></thead>
                 <tbody>{places.map((place) => {
                   const lead = saved.get(place.identity);
-                  const link = publicLink(place.source_url);
                   return <tr key={place.id}>
                     <td>{lead ? <span className="text-xs" title="Already saved">✓</span>
                       : <input id={"pick-" + place.id} type="checkbox" name="ids" value={place.id} className="h-5 w-5 cursor-pointer" aria-label={"Select " + place.name} />}</td>
@@ -180,6 +177,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                     <td className="space-y-1">
                       <span className={"badge " + (prospectStatuses.includes(place.prospect_status) ? "good" : place.prospect_status === "needs_review" ? "warn" : "")}>
                         {prospectLabels[place.prospect_status as keyof typeof prospectLabels] ?? place.prospect_status}</span>
+                      <details className="text-xs"><summary className="cursor-pointer">Why?</summary>
                       <span className="block text-xs">Source: {websiteEvidenceLabels[place.website_status as keyof typeof websiteEvidenceLabels]}</span>
                       {place.overture_checked_at && <span className="block text-xs">Overture: {place.overture_name
                         ? [place.overture_websites?.length ? "website " + place.overture_websites[0].replace(/^https?:\/\/(www\.)?/, "").slice(0, 40) : "",
@@ -187,13 +185,13 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                         : "no match"}</span>}
                       {place.web_checked_at && <span className="block text-xs" title={place.web_reason ?? ""}>Check {place.web_checked_at.slice(0, 10)}: {place.web_url
                         ? <a href={publicLink(place.web_url) ?? "#"} rel="noreferrer">{place.web_url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40)}</a> : (place.web_reason ?? "").slice(0, 60)}</span>}
+                      </details>
                       <a className="button small secondary mt-1" href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [place.name, place.address, place.city_name, place.subdivision_name].filter(Boolean).join(", ") })}
                         target="_blank" rel="noreferrer">Google Maps ↗</a>
                       <a className="button small secondary mt-1" href={"https://www.google.com/search?" + new URLSearchParams({ q: [place.name, place.city_name ?? place.county_name].filter(Boolean).join(" ") })}
                         target="_blank" rel="noreferrer">Search on Google ↗</a>
                     </td>
-                    <td>{lead ? <span className="badge">{verdictLabels[lead.verdict as keyof typeof verdictLabels] ?? lead.verdict}</span> : "Not saved"}</td>
-                    <td>{link ? <a href={link} rel="noreferrer">{sourceLabels[place.source] ?? place.source}</a> : place.source} · {place.observed_at.slice(0, 10)}</td>
+                    <td>{lead ? <Link className="button small secondary" href={"/leads/" + lead.id}>Saved — open</Link> : "—"}</td>
                   </tr>;
                 })}</tbody>
               </table>

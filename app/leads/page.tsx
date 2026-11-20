@@ -36,16 +36,17 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   const pageLink = (number: number) => "/leads?" + new URLSearchParams({ ...filters, page: String(number) });
   const returnPath = "/leads?" + new URLSearchParams({ ...filters, page: String(page) });
   return <Shell>
-    <h1>Business leads</h1>
+    <h1>My leads</h1>
+    <p className="text-sm">Businesses you saved. Websites are checked automatically every night — open a lead to research it and send an email.</p>
     <Flash error={params.error} notice={params.notice} />
-    <p className="flex flex-wrap gap-4">
-      <div className="actions">
-        <Link className="button" href="/leads?verdict=prospects">Show likely website prospects</Link>
-        <Link className="button secondary" href="/discover">Find more businesses</Link>
-        {Boolean(count) && <Link className="button secondary" href={"/leads/export?" + new URLSearchParams(filters)} download prefetch={false}>Export {count} as CSV</Link>}
-      </div>
-    </p>
-    <form className="panel flex flex-wrap items-end gap-4" action="/leads">
+    <div className="actions">
+      <Link className="button" href="/leads?verdict=prospects&email=1">Ready to email</Link>
+      <Link className="button secondary" href="/leads?verdict=prospects">All that need a website</Link>
+      <Link className="button secondary" href="/discover">Find more businesses</Link>
+    </div>
+    <details className="panel" open={Boolean(search || review || stage || country || region || city || source)}>
+    <summary className="cursor-pointer font-semibold">Search and filters</summary>
+    <form className="mt-3 flex flex-wrap items-end gap-4" action="/leads">
       <label>Business name<input name="q" defaultValue={search} maxLength={100} /></label>
       <label>Website verdict<select name="verdict" defaultValue={verdict}><option value="">Any verdict</option><option value="prospects">Likely needs a website</option>
         {Object.entries(verdictLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
@@ -62,32 +63,30 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       <label>Sort by<select name="sort" defaultValue={sort}><option value="contact">Email first, then phone, then social</option><option value="discovered_at">Newest first</option><option value="name">Business name</option></select></label>
       <button>Apply filters</button>
       <Link className="button secondary" href="/leads">Clear filters</Link>
+      {Boolean(count) && <Link className="button secondary" href={"/leads/export?" + new URLSearchParams(filters)} download prefetch={false}>Export {count} as CSV</Link>}
     </form>
+    </details>
     {error ? <p role="alert" className="notice">Leads could not be loaded. Refresh to retry.</p> : data?.length ? <>
       <form id="bulk" action={bulkUpdate} className="panel space-y-3">
         <input type="hidden" name="return" value={returnPath} />
         <div className="actions"><SelectAll name="ids" /><span className="text-sm">{count} matching lead{count === 1 ? "" : "s"}</span></div>
         <div className="actions">
           <span className="text-sm font-semibold">With selected:</span>
-          <button name="action" value="verify">Check websites</button>
-          <button name="action" value="qualified" className="secondary">Mark qualified</button>
-          <button name="action" value="reviewing" className="secondary">Mark reviewing</button>
-          <button name="action" value="poor_fit" className="secondary">Mark poor fit</button>
+          <button name="action" value="qualified">Mark qualified</button>
+          <button name="action" value="poor_fit" className="secondary">Not a fit</button>
           <button name="action" value="do_not_contact" className="danger">Do not contact</button>
         </div>
       </form>
       <div className="panel overflow-x-auto">
         <table className="lead-table w-full text-sm"><caption className="sr-only">Business leads</caption>
-          <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Category</th><th>Website verdict</th><th>Review</th><th>Stage</th><th>How to reach</th><th><span className="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Website</th><th>Status</th><th>How to reach</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{data.map((row) => <tr key={row.id}>
             <td><input type="checkbox" name="ids" value={row.id} form="bulk" className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} /></td>
             <th scope="row"><Link href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>{row.name}</Link></th>
             <td data-label="Location">{[row.city, row.region, row.country].filter(Boolean).join(", ")}</td>
-            <td data-label="Category">{row.category}</td>
             <td data-label="Verification"><span className={"badge " + (row.website_verdict === "no_website_found" ? "good" : ["ambiguous", "unreachable", "parked", "third_party_only"].includes(row.website_verdict) ? "warn" : "")}>
               {verdictLabels[row.website_verdict as keyof typeof verdictLabels]}</span></td>
-            <td data-label="Review">{reviewLabels[row.review_status as keyof typeof reviewLabels]}</td>
-            <td data-label="Stage">{stageLabels[row.stage as keyof typeof stageLabels]}</td>
+            <td data-label="Status">{reviewLabels[row.review_status as keyof typeof reviewLabels]} · {stageLabels[row.stage as keyof typeof stageLabels]}</td>
             <td data-label="How to reach">{reachLabel(row)}</td>
             <td><div className="actions">
               <Link className="button small" href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>Open</Link>

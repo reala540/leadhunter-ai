@@ -1,6 +1,6 @@
 name: Check business websites
 
-# Runs once a day after the import: checks the stored businesses most in need of a website check across
+# Runs once a day after the import: checks your saved leads that are not verified yet, then the stored businesses most in need of a website check across
 # every region (never-checked first, businesses with an email first) and re-checks each every 75 days.
 on:
   workflow_run:
@@ -35,6 +35,8 @@ jobs:
           python-version: "3.12"
       - name: Install Python packages
         run: pip install "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13" "brotli>=1.1"
+      - name: Check saved leads
+        run: python scripts/enrich_places.py leads --limit 300
       - name: Check websites
         env:
           REGION: ${{ inputs.region || '' }}

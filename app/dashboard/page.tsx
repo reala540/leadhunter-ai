@@ -24,43 +24,48 @@ export default async function Dashboard() {
     db.from("work_jobs").select("id", head).in("status", ["queued", "running"]),
     db.from("messages").select("id", head).eq("status", "draft"),
   ]), db.from("deals").select("amount_cents,currency", { count: "exact" }).eq("status", "won").limit(5000)]);
-  const actions = [
-    ["New leads to review", "/leads?review=new", work[0]],
-    ["Verification jobs to resume", "/jobs", work[1]],
-    ["Drafts to approve", "/outreach?status=draft", work[2]],
-  ] as const;
   const labels = ["Discovered businesses", "Website needs review", "Leads with public contact data", "Completed imports",
     "Verified website prospects", "Qualified leads", "Emails sent", "Replies", "Interested prospects", "Websites sold"];
   const revenue = new Map<string, number>();
   for (const deal of won.data ?? []) revenue.set(deal.currency, (revenue.get(deal.currency) ?? 0) + deal.amount_cents);
+  const n = (index: number) => metrics[index].count ?? 0;
+  const steps = [
+    { title: "1. Find businesses", text: "Search a city or state for businesses that need a website and save the ones you like.", href: "/discover", button: "Find businesses", stat: `${n(0).toLocaleString()} saved so far` },
+    { title: "2. Check and qualify", text: "Open each lead, search Google to make sure it has no website, then mark it qualified.", href: "/leads?verdict=prospects&email=1", button: "Open my leads", stat: `${(work[0].count ?? 0).toLocaleString()} new to review · ${n(5).toLocaleString()} qualified` },
+    { title: "3. Send emails", text: "Draft an email from a lead, read it, approve it and send it from your Gmail.", href: "/outreach?status=draft", button: "Go to emails", stat: `${(work[2].count ?? 0).toLocaleString()} drafts waiting · ${n(6).toLocaleString()} sent · ${n(7).toLocaleString()} replies` },
+    { title: "4. Close deals", text: "When someone is interested, add a deal with your price and track it to Won.", href: "/pipeline", button: "Open deals", stat: `${n(8).toLocaleString()} interested · ${n(9).toLocaleString()} sold` },
+  ];
   return <Shell>
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h1>Dashboard</h1>
-      <Link className="primary-link" href="/discover">Discover businesses</Link>
+      <h1>Home</h1>
+      <Link className="button" href="/discover">Find businesses</Link>
     </div>
-    <section aria-labelledby="next-actions" className="space-y-3">
-      <h2 id="next-actions">Up next</h2>
-      <div className="grid gap-3 sm:grid-cols-3">
-        {actions.map(([label, href, result]) => <Link key={href} className="panel action-card" href={href}>
-          <span className="action-label">{label}</span>
-          <span className="mt-2 block text-2xl font-semibold">{result.count ?? "Unavailable"}</span>
-        </Link>)}
+    {metrics.some(({ error }) => error) && <p role="alert" className="notice">Some numbers could not be loaded. Refresh to retry.</p>}
+    <section aria-labelledby="steps" className="space-y-3">
+      <h2 id="steps">How it works — four steps</h2>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {steps.map((step) => <div key={step.title} className="panel space-y-2">
+          <h3 className="font-semibold">{step.title}</h3>
+          <p className="text-sm">{step.text}</p>
+          <p className="text-sm font-semibold">{step.stat}</p>
+          <Link className="button" href={step.href}>{step.button}</Link>
+        </div>)}
       </div>
     </section>
-    <h2>Workspace overview</h2>
-    {metrics.some(({ error }) => error) && <p role="alert" className="notice">Some metrics could not be loaded. Refresh to retry.</p>}
-    <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-      {labels.map((label, index) => <div key={label} className="panel"><dt>{label}</dt>
-        <dd className="mt-2 text-3xl font-semibold">{metrics[index].count ?? "Unavailable"}</dd></div>)}
-      <div className="panel sm:col-span-2"><dt>Recorded revenue</dt>
-        <dd className="mt-2 text-3xl font-semibold">{won.error ? "Unavailable" : revenue.size ? [...revenue].map(([currency, cents]) => money(cents, currency)).join(" · ") : "None yet"}</dd>{(won.count ?? 0) > (won.data?.length ?? 0) && <p className="text-sm">Partial total for {won.data?.length ?? 0} of {won.count} won deals.</p>}</div>
-    </dl>
-    <ol className="panel list-decimal space-y-1 pl-8">
-      <li><Link href="/discover">Discover businesses</Link> from OpenStreetMap or a CSV.</li>
-      <li><Link href="/jobs">Verify websites and contacts</Link> for new leads.</li>
-      <li><Link href="/leads?verdict=prospects">Review likely prospects</Link> and mark the good ones qualified.</li>
-      <li><Link href="/outreach">Draft, approve and send</Link> emails, then check for replies.</li>
-      <li><Link href="/pipeline">Track deals</Link> and revenue.</li>
-    </ol>
+    <section className="panel space-y-1 text-sm" aria-labelledby="automatic">
+      <h2 id="automatic">Runs automatically — nothing to do</h2>
+      <p>• New businesses are added every day, a few US states at a time, and each state is refreshed about once a month.</p>
+      <p>• Every night, businesses are checked for a website of their own; ones that have one are removed from your list.</p>
+      <p>• Your saved leads are checked the same way overnight.</p>
+    </section>
+    <details className="panel">
+      <summary className="cursor-pointer font-semibold">All numbers</summary>
+      <dl className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        {labels.map((label, index) => <div key={label}><dt className="text-sm">{label}</dt>
+          <dd className="mt-1 text-2xl font-semibold">{metrics[index].count ?? "Unavailable"}</dd></div>)}
+        <div className="sm:col-span-2"><dt className="text-sm">Recorded revenue</dt>
+          <dd className="mt-1 text-2xl font-semibold">{won.error ? "Unavailable" : revenue.size ? [...revenue].map(([currency, cents]) => money(cents, currency)).join(" · ") : "None yet"}</dd></div>
+      </dl>
+    </details>
   </Shell>;
 }

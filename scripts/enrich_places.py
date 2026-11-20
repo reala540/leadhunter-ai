@@ -2,6 +2,7 @@
 """Check stored businesses for a website of their own (Overture matching happens during each import).
 
   webcheck  check businesses whose check is missing or older than --max-age-days, across every region
+  leads     check saved leads that have not been verified yet
 
 Usage:
   DATABASE_URL=... python scripts/enrich_places.py webcheck --limit 6000
@@ -96,6 +97,48 @@ async def run_webcheck(conn, limit: int, max_age_days: int, concurrency: int, re
         raise
 
 
+LEAD_VERDICTS = {"owned": "owned", "exists": "owned", "broken": "unreachable", "ambiguous": "ambiguous"}
+
+
+async def run_lead_checks(conn, limit: int, concurrency: int) -> dict:
+    """Check saved leads that have not been verified yet, so nobody has to keep a page open for it.
+    Leads with a finding you recorded, or marked poor fit / do not contact, are left alone."""
+    rows = conn.execute("""
+        select b.id, b.owner_id, b.name, b.country, b.city, b.address, b.phone, b.website, b.website_status
+        from public.businesses b
+        where b.website_verdict = 'unchecked' and b.review_status not in ('poor_fit', 'do_not_contact')
+          and not exists (select 1 from public.verification_checks v where v.business_id = b.id and v.kind = 'manual')
+        order by b.discovered_at desc limit %s""", (limit,)).fetchall()
+    log(f"Saved leads to check: {len(rows)}")
+    if not rows:
+        return {"checked": 0}
+    run_id = start_run(conn, "webcheck", "saved-leads")
+    stats: Counter = Counter()
+    try:
+        async with webcheck.Checker(concurrency=concurrency) as checker:
+            for start in range(0, len(rows), 200):
+                batch = rows[start:start + 200]
+                results = await asyncio.gather(*(checker.check({"identity": str(r[0]), "name": r[2], "country": r[3], "city": r[4], "address": r[5],
+                                                                "phone": r[6], "website": r[7], "overture_websites": [], "phones": []}) for r in batch))
+                now = dt.datetime.now(dt.timezone.utc)
+                with conn.transaction(), conn.cursor() as cursor:
+                    for row, outcome in zip(batch, results):
+                        verdict = LEAD_VERDICTS.get(outcome["status"]) or ("third_party_only" if row[8] == "third_party_only" else "no_website_found")
+                        stats[verdict] += 1
+                        cursor.execute("""insert into public.verification_checks (owner_id, business_id, kind, method, url, verdict, reasoning, signals, checked_at)
+                                          values (%s, %s, 'website', 'bulk_check', %s, %s, %s, %s, %s)""",
+                                       (row[1], row[0], outcome["url"], verdict, ("Overnight check: " + (outcome["reason"] or verdict))[:2000], Jsonb({}), now))
+                        cursor.execute("""update public.businesses set website_verdict = %s, verified_website = %s, verified_at = %s
+                                          where id = %s and website_verdict = 'unchecked'""",
+                                       (verdict, outcome["url"] if verdict in ("owned", "ambiguous") else None, now, row[0]))
+                log(f"Checked {min(start + 200, len(rows))}/{len(rows)} saved leads: {dict(stats)}")
+        finish_run(conn, run_id, "completed", len(rows), dict(stats))
+        return dict(stats)
+    except Exception as error:
+        finish_run(conn, run_id, "failed", 0, dict(stats), str(error)[:1000])
+        raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--region", help="Only check this region (default: every stored region)")
@@ -104,13 +147,19 @@ def main() -> int:
     check.add_argument("--limit", type=int, default=6000)
     check.add_argument("--max-age-days", type=int, default=75)
     check.add_argument("--concurrency", type=int, default=40)
+    leads = sub.add_parser("leads", help="check saved leads that are not verified yet")
+    leads.add_argument("--limit", type=int, default=300)
+    leads.add_argument("--concurrency", type=int, default=30)
     args = parser.parse_args()
     database_url = os.environ.get("DATABASE_URL", "").strip()
     if not database_url:
         print("DATABASE_URL is not set.", file=sys.stderr)
         return 2
     with psycopg.connect(database_url, autocommit=True) as conn:
-        asyncio.run(run_webcheck(conn, args.limit, args.max_age_days, args.concurrency, args.region))
+        if args.command == "leads":
+            asyncio.run(run_lead_checks(conn, args.limit, args.concurrency))
+        else:
+            asyncio.run(run_webcheck(conn, args.limit, args.max_age_days, args.concurrency, args.region))
     return 0
 
 

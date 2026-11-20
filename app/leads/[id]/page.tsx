@@ -65,19 +65,12 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       {lead.review_status !== "do_not_contact" && <form action={quickReview}><input type="hidden" name="id" value={lead.id} />
         <button name="review_status" value="do_not_contact" className="danger">Do not contact</button></form>}
     </div>
-    <dl className="panel evidence-summary">
-      <div><dt>Original listing</dt><dd>{websiteLabels[status]}</dd></div>
-      <div><dt>Verification result</dt><dd>{verdictLabels[verdict]}</dd></div>
-      <div><dt>Last checked</dt><dd>{lead.verified_at ? day(lead.verified_at) : "Awaiting verification"}</dd></div>
-      <div><dt>Review status</dt><dd>{reviewLabels[lead.review_status as keyof typeof reviewLabels]}</dd></div>
-    </dl>
+    <p className="panel text-sm"><strong>Website:</strong> {latestFinding ? findingLabels[latestFinding.verdict as keyof typeof findingLabels] : verdictLabels[verdict]}
+      {" · "}<strong>Status:</strong> {reviewLabels[lead.review_status as keyof typeof reviewLabels]}{" · "}<strong>Stage:</strong> {stageLabels[lead.stage as keyof typeof stageLabels]}</p>
     <ContactPanel business={lead.id} name={lead.name} contacts={contacts.data ?? []} attempts={attempts.data ?? []}
       doNotContact={lead.review_status === "do_not_contact"}
       facts={{ name: lead.name, city: lead.city, category: lead.category, verdict: lead.website_verdict, senderName: settings.data?.sender_name ?? "",
         senderBusiness: settings.data?.business_name ?? "", offer: settings.data?.offer ?? "" }} />
-    <nav className="flex flex-wrap gap-4 text-sm" aria-label="Lead sections">
-      <a href="#contact">Contact</a><a href="#findings">Website research</a><a href="#review">Review lead</a><a href="#contacts">Public contacts</a><a href="#history">Verification history</a><a href="#sources">Source evidence</a>
-    </nav>
     <section className="panel space-y-3" aria-labelledby="findings">
       <h2 id="findings">Website research</h2>
       {latestFinding ? <p><span className={"badge " + (latestFinding.verdict === "official_website" ? "" : latestFinding.verdict === "no_official_found" ? "good" : "warn")}>
@@ -115,7 +108,47 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       {findings.length > 1 && <details className="text-sm"><summary>Earlier findings ({findings.length - 1})</summary>
         <ul className="mt-2 list-disc space-y-1 pl-5">{findings.slice(1).map((finding) => <li key={finding.id}>{day(finding.checked_at)} · {finding.reasoning}</li>)}</ul></details>}
     </section>
-
+    <section className="panel space-y-3" id="outreach">
+      <h2>Outreach</h2>
+      {lead.review_status !== "qualified" && <div className="notice actions text-sm"><span>Emails can only be approved for qualified leads.</span>
+        <form action={quickReview}><input type="hidden" name="id" value={lead.id} /><button name="review_status" value="qualified" className="small">Mark qualified</button></form></div>}
+      <details className="text-sm"><summary className="cursor-pointer">Email rules for this country</summary>
+        <p className="mt-1">{countryRules[lead.country as keyof typeof countryRules]} The app checks these rules again when you approve a draft.</p></details>
+      {emails.length ? <form action={createDraft} className="flex flex-wrap items-end gap-4">
+        <input type="hidden" name="business" value={lead.id} />
+        <label>Recipient<select name="email">{emails.map((contact) => <option key={contact.id} value={contact.value}>{contact.value}</option>)}</select></label>
+        <Submit label="Draft an email" />
+      </form> : <p>No usable email address. Verify the lead or add a published email first.</p>}
+      {Boolean(messages.data?.length) && <ul className="list-disc space-y-1 pl-5">{messages.data!.map((message) => <li key={message.id}>
+        <Link href={"/outreach?message=" + message.id}>{message.subject}</Link> · {message.status}{message.sent_at && <> · sent {day(message.sent_at)}</>}{message.replied_at && <> · replied {day(message.replied_at)}</>}
+      </li>)}</ul>}
+    </section>
+    <section className="panel space-y-3">
+      <h2>Deals</h2>
+      {deals.data?.map((deal) => <div key={deal.id} className="flex flex-wrap items-center gap-3">
+        <strong>{deal.title}</strong> {money(deal.amount_cents, deal.currency)} <span className="badge">{deal.status}</span>
+        {deal.status === "open" && (["won", "lost"] as const).map((next) => <form key={next} action={updateDeal}>
+          <input type="hidden" name="id" value={deal.id} /><input type="hidden" name="status" value={next} /><input type="hidden" name="return" value={"/leads/" + lead.id} />
+          <button className="secondary">Mark {next}</button></form>)}
+      </div>)}
+      <form action={createDeal} className="flex flex-wrap items-end gap-4">
+        <input type="hidden" name="business" value={lead.id} />
+        <label>Deal<input name="title" required maxLength={200} defaultValue={"Website for " + lead.name} /></label>
+        <label>Amount<input name="amount" type="number" min={0} step="0.01" required /></label>
+        <label>Currency<select name="currency" defaultValue={{ US: "USD", GB: "GBP", CA: "CAD", AU: "AUD" }[lead.country as string] ?? "USD"}>
+          <option>USD</option><option>GBP</option><option>CAD</option><option>AUD</option></select></label>
+        <button className="secondary">Add deal</button>
+      </form>
+    </section>
+    <details className="panel space-y-4">
+      <summary className="font-semibold">More details (checks, contacts, notes and sources)</summary>
+      <div className="mt-4 space-y-6">
+    <dl className="panel evidence-summary">
+      <div><dt>Original listing</dt><dd>{websiteLabels[status]}</dd></div>
+      <div><dt>Verification result</dt><dd>{verdictLabels[verdict]}</dd></div>
+      <div><dt>Last checked</dt><dd>{lead.verified_at ? day(lead.verified_at) : "Awaiting verification"}</dd></div>
+      <div><dt>Review status</dt><dd>{reviewLabels[lead.review_status as keyof typeof reviewLabels]}</dd></div>
+    </dl>
     <div className="grid gap-6 lg:grid-cols-2">
       <section className="panel space-y-3">
         <h2>Business record</h2>
@@ -138,7 +171,6 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
         <p className="text-sm">Checks the listed link and likely domains for the business name. Each page is matched against the listed name, telephone, address and city. Robots.txt is respected and social platforms are not fetched.</p>
       </section>
     </div>
-
     <section className="panel space-y-4">
       <h2 id="review">Review</h2>
       <form action={updateLead} className="grid gap-4 sm:grid-cols-3">
@@ -153,7 +185,6 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
         <button>Save review</button>
       </form>
     </section>
-
     <section className="panel space-y-3">
       <h2 id="contacts">Public contacts</h2>
       {contacts.data?.length ? <div className="overflow-x-auto"><table className="w-full text-sm">
@@ -177,40 +208,6 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
         <button className="secondary">Add contact</button>
       </form>
     </section>
-
-    <section className="panel space-y-3" id="outreach">
-      <h2>Outreach</h2>
-      {lead.review_status !== "qualified" && <div className="notice actions text-sm"><span>Emails can only be approved for qualified leads.</span>
-        <form action={quickReview}><input type="hidden" name="id" value={lead.id} /><button name="review_status" value="qualified" className="small">Mark qualified</button></form></div>}
-      <p className="text-sm">{countryRules[lead.country as keyof typeof countryRules]} Eligibility is checked again when you approve a draft.</p>
-      {emails.length ? <form action={createDraft} className="flex flex-wrap items-end gap-4">
-        <input type="hidden" name="business" value={lead.id} />
-        <label>Recipient<select name="email">{emails.map((contact) => <option key={contact.id} value={contact.value}>{contact.value}</option>)}</select></label>
-        <Submit label="Draft an email" />
-      </form> : <p>No usable email address. Verify the lead or add a published email first.</p>}
-      {Boolean(messages.data?.length) && <ul className="list-disc space-y-1 pl-5">{messages.data!.map((message) => <li key={message.id}>
-        <Link href={"/outreach?message=" + message.id}>{message.subject}</Link> · {message.status}{message.sent_at && <> · sent {day(message.sent_at)}</>}{message.replied_at && <> · replied {day(message.replied_at)}</>}
-      </li>)}</ul>}
-    </section>
-
-    <section className="panel space-y-3">
-      <h2>Deals</h2>
-      {deals.data?.map((deal) => <div key={deal.id} className="flex flex-wrap items-center gap-3">
-        <strong>{deal.title}</strong> {money(deal.amount_cents, deal.currency)} <span className="badge">{deal.status}</span>
-        {deal.status === "open" && (["won", "lost"] as const).map((next) => <form key={next} action={updateDeal}>
-          <input type="hidden" name="id" value={deal.id} /><input type="hidden" name="status" value={next} /><input type="hidden" name="return" value={"/leads/" + lead.id} />
-          <button className="secondary">Mark {next}</button></form>)}
-      </div>)}
-      <form action={createDeal} className="flex flex-wrap items-end gap-4">
-        <input type="hidden" name="business" value={lead.id} />
-        <label>Deal<input name="title" required maxLength={200} defaultValue={"Website for " + lead.name} /></label>
-        <label>Amount<input name="amount" type="number" min={0} step="0.01" required /></label>
-        <label>Currency<select name="currency" defaultValue={{ US: "USD", GB: "GBP", CA: "CAD", AU: "AUD" }[lead.country as string] ?? "USD"}>
-          <option>USD</option><option>GBP</option><option>CAD</option><option>AUD</option></select></label>
-        <button className="secondary">Add deal</button>
-      </form>
-    </section>
-
     <section className="space-y-3">
       <h2 id="history">Verification history</h2>
       {checks.data?.length ? checks.data.map((check) => {
@@ -247,5 +244,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
         </article>;
       })}
     </section>
+      </div>
+    </details>
   </Shell>;
 }

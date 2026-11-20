@@ -209,5 +209,50 @@ class EnrichmentDatabaseTest(unittest.TestCase):
             self.assertEqual(memory, [("owned", None)], "only a slim memory of the dropped business remains")
 
 
+@unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "TEST_DATABASE_URL not set")
+class SavedLeadCheckTest(unittest.TestCase):
+    def test_overnight_check_of_saved_leads(self):
+        import psycopg
+        import enrich_places
+
+        url = os.environ["TEST_DATABASE_URL"]
+        owner = "aaaa1111-1111-4111-8111-111111111111"
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute("delete from public.businesses")
+            conn.execute("delete from public.profiles")
+            conn.execute("delete from auth.users where id = %s", (owner,))
+            conn.execute("insert into auth.users (id) values (%s)", (owner,))
+            conn.execute("insert into public.profiles (id) values (%s)", (owner,))
+            ids = {}
+            for name, review, website_status in [("Has Site", "new", "unknown"), ("No Site", "new", "unknown"), ("Social", "new", "third_party_only"),
+                                                 ("Skip Me", "do_not_contact", "unknown"), ("Researched", "new", "unknown")]:
+                ids[name] = conn.execute("""insert into public.businesses (owner_id, identity, name, country, region, city, category, address, website_status)
+                    values (%s, md5(%s) || md5(%s), %s, 'US', 'Texas', 'Austin', 'cafe', '', %s) returning id""", (owner, name, name, name, website_status)).fetchone()[0]
+                conn.execute("update public.businesses set review_status = %s where id = %s", (review, ids[name]))
+            conn.execute("""insert into public.verification_checks (owner_id, business_id, kind, method, verdict, reasoning)
+                            values (%s, %s, 'manual', 'manual', 'no_official_found', 'x')""", (owner, ids["Researched"]))
+
+            class FakeChecker:
+                def __init__(self, **_): pass
+                async def __aenter__(self): return self
+                async def __aexit__(self, *_): return None
+                async def check(self, business):
+                    owned = business["name"] == "Has Site"
+                    return {"status": "owned" if owned else "no_site_found", "url": "https://hassite.example/" if owned else None, "reason": "fixture", "signals": {}}
+
+            original = enrich_places.webcheck.Checker
+            enrich_places.webcheck.Checker = FakeChecker
+            try:
+                stats = asyncio.run(enrich_places.run_lead_checks(conn, 100, 4))
+            finally:
+                enrich_places.webcheck.Checker = original
+            self.assertEqual(stats, {"owned": 1, "no_website_found": 1, "third_party_only": 1})
+            verdicts = dict(conn.execute("select name, website_verdict from public.businesses").fetchall())
+            self.assertEqual(verdicts, {"Has Site": "owned", "No Site": "no_website_found", "Social": "third_party_only",
+                                        "Skip Me": "unchecked", "Researched": "unchecked"})
+            self.assertEqual(conn.execute("select verified_website from public.businesses where name = 'Has Site'").fetchone()[0], "https://hassite.example/")
+            self.assertEqual(asyncio.run(enrich_places.run_lead_checks(conn, 100, 4)), {"checked": 0}, "checked leads are not repeated")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

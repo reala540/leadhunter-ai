@@ -116,7 +116,7 @@ test("the built app protects private routes and signs in the configured administ
     assert.equal(dashboard.status, 200, logs);
     const html = await dashboard.text();
     assert.match(html, /Discovered businesses/);
-    assert.match(html, /Up next/);
+    assert.match(html, /How it works/);
     assert.match(html, /aria-current="page" href="\/dashboard"/);
     assert.match(html, />0<\/dd>/);
     const leads = await fetch(base + "/leads", { headers: { Cookie: cookie } });

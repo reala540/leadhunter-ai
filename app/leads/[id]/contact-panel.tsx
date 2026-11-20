@@ -35,10 +35,10 @@ export function ContactPanel({ business, name, facts, contacts, attempts, doNotC
   }
   return <section id="contact" className="panel space-y-4" aria-labelledby="contact-heading">
     <h2 id="contact-heading">Contact this business</h2>
-    {!phones.length && !socials.length && !emails.length && <p>No phone, social profile or email is recorded yet. Use <strong>Check on Google Maps</strong> to find one, then add it under Public contacts.</p>}
+    {!phones.length && !socials.length && !emails.length && <p>No phone, social profile or email is recorded yet. Use <strong>Search on Google</strong> to find one, then add it under More details → Public contacts.</p>}
 
-    {phones.length > 0 && <details open className="space-y-2">
-      <summary className="cursor-pointer font-semibold">📞 Call {phones.map((phone) => phone.value).join(" or ")}</summary>
+    {phones.length > 0 && <details className="space-y-2">
+      <summary className="cursor-pointer font-semibold">📞 Phone {phones.map((phone) => phone.value).join(" or ")} — open for the call script</summary>
       <p className="flex flex-wrap gap-3">{phones.map((phone) => <a key={phone.id} className="button" href={"tel:" + phone.value}>☎ Call {phone.value}</a>)}</p>
       <pre className="whitespace-pre-wrap rounded-md bg-slate-100 p-3 font-sans text-sm dark:bg-slate-800">{script}</pre>
       <CopyButton text={script} label="Copy call script" />
@@ -46,7 +46,7 @@ export function ContactPanel({ business, name, facts, contacts, attempts, doNotC
       <OutcomeForm business={business} name={name} channel="phone" />
     </details>}
 
-    {socials.length > 0 && <details open={!phones.length} className="space-y-2">
+    {socials.length > 0 && <details className="space-y-2">
       <summary className="cursor-pointer font-semibold">💬 Message on {socials.map((social) => socialLabel(social.value)).join(", ")}</summary>
       <p className="flex flex-wrap gap-3">{socials.map((social) => {
         const link = publicLink(social.value);

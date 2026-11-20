@@ -4,12 +4,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const destinations = [
-  ["/dashboard", "Dashboard"],
-  ["/discover", "Discover"],
-  ["/leads", "Leads"],
-  ["/jobs", "Verification jobs"],
-  ["/outreach", "Outreach"],
-  ["/pipeline", "Pipeline"],
+  ["/dashboard", "Home"],
+  ["/discover", "1. Find businesses"],
+  ["/leads", "2. My leads"],
+  ["/outreach", "3. Emails"],
+  ["/pipeline", "4. Deals"],
   ["/settings", "Settings"],
 ];
 
