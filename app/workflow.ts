@@ -526,7 +526,7 @@ export async function saveStoredPlaces(form: FormData) {
   const back = /^\/discover(\?[\w=&%.:+-]*)?$/.test(field(form, "return")) ? field(form, "return") : "/discover";
   let ids = form.getAll("ids").map(String).filter((value) => uuid.safeParse(value).success).slice(0, 200);
   if (field(form, "mode") === "all") {
-    const { filters, coverage } = resolveFilters(Object.fromEntries([...form.entries()].map(([key, value]) => [key, String(value)])), await loadLocationIndex(db));
+    const { filters, coverage } = resolveFilters(Object.fromEntries([...form.entries()].map(([key, value]) => [key, String(value)])), await loadLocationIndex(db, field(form, "subdivision"), field(form, "city")));
     if (coverage !== "covered") return go(back, "There is no indexed data for this location.", "error");
     const { data, error } = await orderStored(applyStoredFilters(db.from("active_places").select("id"), filters), filters).limit(200);
     if (error) return go(back, "Could not load the matching businesses.", "error");

@@ -8,7 +8,7 @@ import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, place
 export async function GET(request: NextRequest) {
   const db = await requireAdmin();
   const params = Object.fromEntries(request.nextUrl.searchParams);
-  const [index, datasets] = await Promise.all([loadLocationIndex(db), loadDatasets(db)]);
+  const [index, datasets] = await Promise.all([loadLocationIndex(db, params.subdivision ?? "", params.city ?? ""), loadDatasets(db)]);
   const { filters, coverage } = resolveFilters(params, index);
   if (coverage !== "covered") return new Response("No indexed data for this location.", { status: 404 });
   const byId = new Map(datasets.map((dataset) => [dataset.id, dataset]));

@@ -17,6 +17,8 @@ import { Submit } from "./submit";
 export const maxDuration = 60;
 type Params = Record<string, string | undefined>;
 
+const text = (value: unknown) => typeof value === "string" ? value.slice(0, 120) : "";
+
 export default async function Discover({ searchParams }: { searchParams: Promise<Params> }) {
   const db = await requireAdmin();
   const params = await searchParams;
@@ -29,7 +31,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
   let enrichment: { runs: EnrichmentRun[]; counts: Record<string, number>; withEmail: number } = { runs: [], counts: {}, withEmail: 0 };
   let loadError = false;
   try {
-    [index, datasets, enrichment] = await Promise.all([loadLocationIndex(db), loadDatasets(db), loadEnrichment(db)]);
+    [index, datasets, enrichment] = await Promise.all([loadLocationIndex(db, text(params.subdivision), text(params.city)), loadDatasets(db), loadEnrichment(db)]);
   } catch {
     loadError = true;
   }

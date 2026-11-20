@@ -1,6 +1,6 @@
 import type { requireAdmin } from "./auth";
 import { normalizeBusinessRecords } from "./discovery";
-import { buildLocationIndex, prospectStatuses, type LocationRow, type StoredFilters } from "./locations";
+import { buildLocationIndex, countryNames, prospectStatuses, type LocationIndex, type LocationRow, type StoredFilters } from "./locations";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
 export const storedPageSize = 50;
@@ -49,13 +49,37 @@ export function orderStored<T>(query: T, filters: StoredFilters): T {
   return result as unknown as T;
 }
 
-export async function loadLocationIndex(db: Db) {
+// Countries and states from a small summary; cities only for one state (the chosen one, or the state of a
+// chosen city). Keeps Discover fast no matter how many states are stored.
+export async function loadLocationIndex(db: Db, subdivision = "", city = ""): Promise<LocationIndex> {
+  const { data: summary, error } = await db.from("place_subdivisions").select("country,subdivision_code,subdivision_name,places").order("country");
+  if (error) throw new Error("Could not load indexed locations");
+  let state = subdivision;
+  if (!state && city) {
+    const { data } = await db.from("place_locations").select("subdivision_code").eq("city_id", city).limit(1).maybeSingle();
+    state = data?.subdivision_code ?? "";
+  }
+  const index: LocationIndex = { countries: [], subdivisions: {}, cities: {} };
+  const totals = new Map<string, number>();
+  for (const row of summary as LocationRow[]) totals.set(row.country, (totals.get(row.country) ?? 0) + row.places);
+  for (const [code, places] of [...totals].sort(([a], [b]) => a.localeCompare(b))) {
+    index.countries.push({ code, name: countryNames[code as keyof typeof countryNames] ?? code, places });
+    index.subdivisions[code] = (summary as LocationRow[]).filter((row) => row.country === code && row.subdivision_code)
+      .map((row) => ({ code: row.subdivision_code!, name: row.subdivision_name ?? row.subdivision_code!, places: row.places }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    index.cities[code] = [];
+  }
+  if (state) Object.assign(index.cities, (await loadCities(db, state)).cities);
+  return index;
+}
+
+export async function loadCities(db: Db, subdivision: string) {
   const rows: LocationRow[] = [];
-  for (let offset = 0; offset < 50_000; offset += 1000) {
+  for (let offset = 0; offset < 10_000; offset += 1000) {
     const { data, error } = await db.from("place_locations")
       .select("country,subdivision_code,subdivision_name,city_id,city_name,county_name,places")
-      .order("country").order("subdivision_code").order("city_id").order("county_name").range(offset, offset + 999);
-    if (error) throw new Error("Could not load indexed locations");
+      .eq("subdivision_code", subdivision).not("city_id", "is", null).order("city_id").order("county_name").range(offset, offset + 999);
+    if (error) throw new Error("Could not load cities");
     rows.push(...(data as LocationRow[]));
     if (data.length < 1000) break;
   }
