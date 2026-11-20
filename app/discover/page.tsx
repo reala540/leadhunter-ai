@@ -9,6 +9,7 @@ import { verdictLabels } from "../../lib/verify";
 import { importCsv, searchOpenStreetMap } from "../actions";
 import { Flash } from "../flash";
 import { day } from "../labels";
+import { SelectAll } from "../components/select-all";
 import { Shell } from "../shell";
 import { saveStoredPlaces } from "../workflow";
 import { LocationFilters } from "./location-filters";
@@ -153,7 +154,8 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             <input type="hidden" name="return" value={returnPath} />
             {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, prospect: filters.prospect, q: filters.q, email: filters.email, sort: filters.sort })
               .map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
-            <div className="panel flex flex-wrap items-end gap-3">
+            <div className="panel flex flex-wrap items-center gap-3">
+              <SelectAll name="ids" />
               <button name="mode" value="selected">Save selected as leads</button>
               <button name="mode" value="all" className="secondary">Save first 200 matches</button>
               <label className="flex-row items-center gap-2"><input type="checkbox" name="verify" defaultChecked /> Check websites now for any not yet checked overnight</label>
@@ -165,8 +167,9 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                   const lead = saved.get(place.identity);
                   const link = publicLink(place.source_url);
                   return <tr key={place.id}>
-                    <td>{!lead && <input type="checkbox" name="ids" value={place.id} aria-label={"Select " + place.name} />}</td>
-                    <th scope="row">{lead ? <Link href={"/leads/" + lead.id}>{place.name}</Link> : place.name}
+                    <td>{lead ? <span className="text-xs" title="Already saved">✓</span>
+                      : <input id={"pick-" + place.id} type="checkbox" name="ids" value={place.id} className="h-5 w-5 cursor-pointer" aria-label={"Select " + place.name} />}</td>
+                    <th scope="row">{lead ? <Link href={"/leads/" + lead.id}>{place.name}</Link> : <label htmlFor={"pick-" + place.id} className="inline cursor-pointer">{place.name}</label>}
                       <span className="block text-xs font-normal">{[
                         (place.email ?? place.overture_emails?.[0]) && "✉ " + (place.email ?? place.overture_emails?.[0]),
                         (place.phone ?? place.overture_phones?.[0]) && "☎ " + (place.phone ?? place.overture_phones?.[0]),
