@@ -246,7 +246,7 @@ export async function retryJob(form: FormData) {
 
 async function senderSettings(db: Db) {
   const { data } = await db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address,gmail_token").maybeSingle();
-  return data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 20, gmail_address: null, gmail_token: null };
+  return data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, gmail_address: null, gmail_token: null };
 }
 
 async function eligibilityFor(db: Db, businessId: string, email: string, confirmedPublication: boolean) {
@@ -715,4 +715,72 @@ export async function quickReview(form: FormData) {
   const { error } = await db.from("businesses").update({ review_status: status.data }).eq("id", id.data);
   if (error) return go("/leads/" + id.data, "Could not update the lead.", "error");
   return go("/leads/" + id.data, "Marked as " + status.data.replaceAll("_", " ") + ".");
+}
+
+// ---- Bulk email: draft, approve and send in small batches. The page calls these repeatedly so each request
+// stays inside Cloudflare's per-request limits; the daily sending limit is enforced by the database.
+export interface BatchResult { done: number; skipped: { name: string; reason: string }[]; remaining?: number; stop?: string }
+const batchIds = (ids: unknown) => (Array.isArray(ids) ? ids : []).map(String).filter((id) => uuid.safeParse(id).success).slice(0, 5);
+
+export async function draftBatch(ids: string[]): Promise<BatchResult> {
+  const db = await requireAdmin(true);
+  const result: BatchResult = { done: 0, skipped: [] };
+  for (const id of batchIds(ids)) {
+    const [{ data: lead }, { data: contacts }, { count: open }] = await Promise.all([
+      db.from("businesses").select("name,review_status").eq("id", id).maybeSingle(),
+      db.from("business_contacts").select("value,status").eq("business_id", id).eq("kind", "email").neq("status", "rejected"),
+      db.from("messages").select("id", { count: "exact", head: true }).eq("business_id", id).in("status", ["draft", "approved", "sending", "sent"]),
+    ]);
+    const name = lead?.name ?? "Unknown lead";
+    if (!lead) { result.skipped.push({ name, reason: "not found" }); continue; }
+    if (["poor_fit", "do_not_contact"].includes(lead.review_status)) { result.skipped.push({ name, reason: "marked " + lead.review_status.replaceAll("_", " ") }); continue; }
+    if (open) { result.skipped.push({ name, reason: "already has an email" }); continue; }
+    const rank = (status: string) => ["confirmed", "corroborated", "source_listed"].indexOf(status);
+    const email = (contacts ?? []).filter((contact) => rank(contact.status) >= 0).sort((a, b) => rank(a.status) - rank(b.status))[0]?.value;
+    if (!email) { result.skipped.push({ name, reason: "no email address" }); continue; }
+    if (await confirmedWebsite(db, id)) { result.skipped.push({ name, reason: "has an official website" }); continue; }
+    if (lead.review_status !== "qualified") await db.from("businesses").update({ review_status: "qualified" }).eq("id", id);
+    const draft = await draftForLead(db, id);
+    if (!draft) { result.skipped.push({ name, reason: "could not write the draft" }); continue; }
+    const { error } = await db.from("messages").insert({ owner_id: owner(), business_id: id, to_email: email,
+      subject: draft.subject, body: draft.body, generated_by: draft.generatedBy });
+    if (error) result.skipped.push({ name, reason: "could not save the draft" });
+    else result.done++;
+  }
+  return result;
+}
+
+export async function approveBatch(ids: string[]): Promise<BatchResult> {
+  const db = await requireAdmin(true);
+  const result: BatchResult = { done: 0, skipped: [] };
+  for (const id of batchIds(ids)) {
+    const { data: message } = await db.from("messages").select("business_id,to_email,status,businesses(name,country)").eq("id", id).maybeSingle();
+    const business = message?.businesses as unknown as { name: string; country: string } | null;
+    const name = business?.name ?? message?.to_email ?? "Unknown message";
+    if (!message || message.status !== "draft") { result.skipped.push({ name, reason: "not a draft" }); continue; }
+    if (business && ["CA", "AU"].includes(business.country)) { result.skipped.push({ name, reason: "Canada/Australia: open it and confirm the address is published" }); continue; }
+    const eligibility = await eligibilityFor(db, message.business_id, message.to_email, false);
+    if (!eligibility.eligible) { result.skipped.push({ name, reason: eligibility.blockers.join(" ") }); continue; }
+    const { error } = await db.from("messages").update({ status: "approved", eligibility: { ...eligibility, checked_at: new Date().toISOString() } })
+      .eq("id", id).eq("status", "draft");
+    if (error) result.skipped.push({ name, reason: "could not approve" });
+    else result.done++;
+  }
+  return result;
+}
+
+export async function sendBatch(): Promise<BatchResult> {
+  const db = await requireAdmin(true);
+  const { settings, token } = await gmailSession(db);
+  const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").order("approved_at").limit(5);
+  const result: BatchResult = { done: 0, skipped: [] };
+  for (const { id, to_email } of data ?? []) {
+    const failure = await deliver(db, id, settings, token);
+    if (!failure) { result.done++; continue; }
+    result.skipped.push({ name: to_email, reason: failure });
+    if (/limit/i.test(failure)) { result.stop = "Today's sending limit is reached. The rest will be ready to send tomorrow."; break; }
+  }
+  const { count } = await db.from("messages").select("id", { count: "exact", head: true }).eq("status", "approved");
+  result.remaining = count ?? 0;
+  return result;
 }

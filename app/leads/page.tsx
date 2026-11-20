@@ -7,7 +7,8 @@ import { Flash } from "../flash";
 import { reviewLabels, stageLabels } from "../labels";
 import { SelectAll } from "../components/select-all";
 import { Shell } from "../shell";
-import { bulkUpdate } from "../workflow";
+import { bulkUpdate, draftBatch } from "../workflow";
+import { BatchRunner } from "../components/batch-runner";
 
 const pageSize = 25;
 type Params = { batch?: string; saved?: string; back?: string; region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
@@ -80,7 +81,9 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
         <div className="actions"><SelectAll name="ids" /><span className="text-sm">{count} matching lead{count === 1 ? "" : "s"}</span></div>
         <div className="actions">
           <span className="text-sm font-semibold">With selected:</span>
-          <button name="action" value="qualified">Mark qualified</button>
+          <BatchRunner label="Draft emails for selected" busyLabel="Drafting" name="ids" run={draftBatch} next={{ href: "/outreach?status=draft", label: "Review the drafts →" }}
+            confirm="Write email drafts for {n} lead(s)? They are marked qualified; leads without an email or with an official website are skipped." />
+          <button name="action" value="qualified" className="secondary">Mark qualified</button>
           <button name="action" value="poor_fit" className="secondary">Not a fit</button>
           <button name="action" value="do_not_contact" className="danger">Do not contact</button>
         </div>

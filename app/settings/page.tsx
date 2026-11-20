@@ -12,7 +12,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
     db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address").maybeSingle(),
     db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(200),
   ]);
-  const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 20, gmail_address: null };
+  const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, gmail_address: null };
   return <Shell>
     <h1>Settings</h1>
     <Flash error={flash.error} notice={flash.notice} />

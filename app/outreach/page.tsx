@@ -6,7 +6,9 @@ import { Submit } from "../discover/submit";
 import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
-import { approveMessage, cancelMessage, checkReplies, regenerateDraft, sendApproved, updateDraft } from "../workflow";
+import { approveBatch, approveMessage, cancelMessage, checkReplies, regenerateDraft, sendApproved, sendBatch, updateDraft } from "../workflow";
+import { BatchRunner } from "../components/batch-runner";
+import { SelectAll } from "../components/select-all";
 
 export const maxDuration = 60;
 const statusLabels = { draft: "Drafts", approved: "Ready to send", sent: "Sent", sending: "Sending", failed: "Failed", cancelled: "Cancelled" };
@@ -33,13 +35,14 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const message = selected?.data;
   const business = message?.businesses as unknown as { name: string; country: keyof typeof countryRules } | null;
   const eligibility = message?.eligibility as { blockers?: string[]; warnings?: string[]; checked_at?: string } | undefined;
-  const limit = settings.data?.daily_limit ?? 20;
+  const limit = settings.data?.daily_limit ?? 50;
   return <Shell>
-    <h1>Outreach</h1>
+    <h1>Emails</h1>
     <Flash error={params.error} notice={params.notice} />
     <section className="panel flex flex-wrap items-center gap-4">
       <p>Gmail: {settings.data?.gmail_address ? <strong>{settings.data.gmail_address}</strong> : <Link href="/settings">not connected</Link>} · {sentToday.count ?? "Unavailable"}/{limit} sent in the last 24 hours</p>
-      <form action={sendApproved}><Submit label="Send approved messages" pendingLabel="Sending…" /></form>
+      <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" run={sendBatch}
+        confirm="Send all approved emails now from your Gmail? Sending stops at today's limit." />
       <form action={checkReplies}><Submit label="Check for replies" pendingLabel="Checking…" /></form>
     </section>
 
@@ -91,13 +94,21 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       <Link href="/outreach" aria-current={!status ? "page" : undefined}>All</Link>{statuses.map((value) => <Link key={value} aria-current={status === value ? "page" : undefined} href={"/outreach?status=" + value}>{statusLabels[value]}</Link>)}
     </nav>
     {messages.error ? <p role="alert" className="notice">Messages could not be loaded.</p> : messages.data.length ?
-      <div className="panel overflow-x-auto"><p className="mb-3 text-sm">Showing {(page - 1) * pageSize + 1}–{(page - 1) * pageSize + messages.data.length} of {messages.count ?? "an unknown number of"} messages.</p><table className="w-full text-sm">
-        <thead><tr><th>Subject</th><th>Business</th><th>Recipient</th><th>Status</th><th>Sent</th><th>Reply</th></tr></thead>
+      <form className="panel overflow-x-auto">
+      {messages.data.some((row) => row.status === "draft") && <div className="mb-3 space-y-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+        <div className="actions"><SelectAll name="drafts" />
+          <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="drafts" run={approveBatch}
+            confirm="Approve {n} draft(s)? Read them first — approved emails can be sent right away." /></div>
+        <p className="text-sm">Tip: open a draft to read or edit it before approving. Each approval re-checks the email rules.</p>
+      </div>}
+      <p className="mb-3 text-sm">Showing {(page - 1) * pageSize + 1}–{(page - 1) * pageSize + messages.data.length} of {messages.count ?? "an unknown number of"} messages.</p><table className="w-full text-sm">
+        <thead><tr><th><span className="sr-only">Select</span></th><th>Subject</th><th>Business</th><th>Recipient</th><th>Status</th><th>Sent</th><th>Reply</th></tr></thead>
         <tbody>{messages.data.map((row) => <tr key={row.id}>
+          <td>{row.status === "draft" && <input type="checkbox" name="drafts" value={row.id} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.subject} />}</td>
           <th scope="row"><Link href={"/outreach?message=" + row.id}>{row.subject}</Link> <Link className="button small secondary ml-2" href={"/outreach?message=" + row.id}>Open</Link></th>
           <td>{(row.businesses as unknown as { name: string } | null)?.name}</td><td>{row.to_email}</td><td>{row.status}</td>
           <td>{row.sent_at ? day(row.sent_at) : "—"}</td><td>{row.replied_at ? day(row.replied_at) : "—"}</td>
-        </tr>)}</tbody></table></div> : <p className="panel">{status || page > 1 ? "No messages on this page." : <>No messages yet. Open a qualified lead and choose <strong>Draft an email</strong>.</>}</p>}
+        </tr>)}</tbody></table></form> : <p className="panel">{status || page > 1 ? "No messages on this page." : <>No messages yet. Open a qualified lead and choose <strong>Draft an email</strong>.</>}</p>}
     {!messages.error && <nav aria-label="Message pages" className="flex gap-4">
       {page > 1 && <Link className="button secondary" href={"/outreach?" + new URLSearchParams({ status, page: String(page - 1) })}>Previous page</Link>}
       {page < 10000 && (messages.count ?? 0) > page * pageSize && <Link className="button secondary" href={"/outreach?" + new URLSearchParams({ status, page: String(page + 1) })}>Next page</Link>}

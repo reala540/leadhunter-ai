@@ -1,0 +1,68 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useRef, useState } from "react";
+import type { BatchResult } from "../workflow";
+
+// Runs a bulk action in small batches and shows progress. With `name`, it works on the checkboxes of that
+// name in its form (inside it, or linked with the form attribute); without, it repeats until nothing is left.
+export function BatchRunner({ label, busyLabel, name, run, confirm: question, className = "", next }: {
+  label: string; busyLabel: string; name?: string; run: (ids: string[]) => Promise<BatchResult>; confirm?: string; className?: string;
+  next?: { href: string; label: string };
+}) {
+  const router = useRouter();
+  const button = useRef<HTMLButtonElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [status, setStatus] = useState("");
+  const [skipped, setSkipped] = useState<{ name: string; reason: string }[]>([]);
+
+  const start = async () => {
+    let ids: string[] = [];
+    if (name) {
+      const form = button.current?.form;
+      ids = form ? [...form.elements].filter((element): element is HTMLInputElement =>
+        element instanceof HTMLInputElement && element.type === "checkbox" && element.name === name && element.checked).map((box) => box.value) : [];
+      if (!ids.length) { setStatus("Tick at least one first."); return; }
+    }
+    if (question && !window.confirm(question.replace("{n}", String(ids.length || "all")))) return;
+    setBusy(true);
+    setSkipped([]);
+    let done = 0;
+    const notes: { name: string; reason: string }[] = [];
+    try {
+      if (name) {
+        for (let index = 0; index < ids.length; index += 5) {
+          setStatus(`${busyLabel} ${Math.min(index + 5, ids.length)} of ${ids.length}…`);
+          const result = await run(ids.slice(index, index + 5));
+          done += result.done;
+          notes.push(...result.skipped);
+        }
+      } else {
+        for (let round = 0; round < 60; round++) {
+          const result = await run([]);
+          done += result.done;
+          notes.push(...result.skipped);
+          setStatus(`${busyLabel} ${done} done${result.remaining ? `, ${result.remaining} left` : ""}…`);
+          if (result.stop) { notes.push({ name: "Stopped", reason: result.stop }); break; }
+          if (!result.remaining || !result.done) break;
+        }
+      }
+      setStatus(`Finished: ${done} done${notes.length ? `, ${notes.length} skipped` : ""}.`);
+      setFinished(done > 0);
+    } catch {
+      setStatus(`Stopped after ${done}: something went wrong. Refresh and try again.`);
+    }
+    setSkipped(notes);
+    setBusy(false);
+    router.refresh();
+  };
+
+  return <div className="space-y-1">
+    <button ref={button} type="button" className={className} disabled={busy} onClick={start}>{busy ? busyLabel + "…" : label}</button>
+    {status && <p role="status" className="text-sm">{status}</p>}
+    {finished && next && <a className="button small" href={next.href}>{next.label}</a>}
+    {skipped.length > 0 && <details className="text-sm"><summary className="cursor-pointer">Skipped ({skipped.length})</summary>
+      <ul className="list-disc pl-5">{skipped.map((item, index) => <li key={index}>{item.name}: {item.reason}</li>)}</ul></details>}
+  </div>;
+}
