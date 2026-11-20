@@ -10,8 +10,9 @@ export interface SearchResult { urls: string[]; claimed: string | null; summary:
 export type SecondOpinion = "own" | "not_own" | "unsure";
 
 // Automatic verification uses Brave only (if configured). Google Search grounding through Gemini is an
-// on-demand check for saved leads and stays OFF unless GOOGLE_GROUNDING_ENABLED=true is set after confirming
-// that the model and project get it at no cost (billing off).
+// on-demand check for saved leads, enabled with GOOGLE_GROUNDING_ENABLED=true. It relies on the Gemini
+// project staying on the free tier (no billing account): requests beyond the free allowance then fail
+// instead of being charged.
 export function searchConfigured() {
   return Boolean(process.env.BRAVE_SEARCH_API_KEY);
 }
@@ -62,32 +63,80 @@ export function cleanUrl(value: unknown): string | null {
   }
 }
 
-// Gemini searches Google and reports the business's own website (if any). Grounding sources are returned
-// as redirect links whose titles are the result domains, so the domains are used as extra candidates.
-export async function googleSearch(lead: LeadFacts, request: typeof fetch = fetch): Promise<SearchResult> {
-  const model = process.env.GEMINI_SEARCH_MODEL || process.env.GEMINI_MODEL || "gemini-flash-lite-latest";
+// Gemini models the key can use, rotated so no single model's free allowance is used up first. Models that
+// cannot search (embeddings, images, audio, Gemma...) are skipped. The list is refreshed hourly.
+const notForSearch = /(embedding|image|imagen|veo|tts|audio|live|native|aqa|gemma|robotics|computer-use|learnlm|thinking-exp)/i;
+let modelCache: { at: number; models: string[] } | null = null;
+let rotation = 0;
+export async function searchModels(request: typeof fetch = fetch): Promise<string[]> {
+  if (modelCache && Date.now() - modelCache.at < 3_600_000) return modelCache.models;
+  const models: string[] = [];
+  let pageToken = "";
+  for (let page = 0; page < 3; page++) {
+    const response = await request("https://generativelanguage.googleapis.com/v1beta/models?" + new URLSearchParams({ pageSize: "200", ...(pageToken ? { pageToken } : {}) }), {
+      headers: { "x-goog-api-key": process.env.GEMINI_API_KEY! }, signal: AbortSignal.timeout(10_000), redirect: "manual", cache: "no-store",
+    });
+    if (!response.ok) throw new Error("Could not list Gemini models (HTTP " + response.status + ")");
+    const json = await response.json() as { models?: { name?: string; supportedGenerationMethods?: string[] }[]; nextPageToken?: string };
+    for (const model of json.models ?? []) {
+      const name = (model.name ?? "").replace(/^models\//, "");
+      if (name.startsWith("gemini") && !notForSearch.test(name) && model.supportedGenerationMethods?.includes("generateContent")) models.push(name);
+    }
+    if (!json.nextPageToken) break;
+    pageToken = json.nextPageToken;
+  }
+  // Lighter models first: they have the largest free allowances.
+  const weight = (name: string) => (name.includes("flash-lite") ? 0 : name.includes("flash") ? 1 : 2);
+  const sorted = [...new Set(models)].sort((a, b) => weight(a) - weight(b) || b.localeCompare(a));
+  if (!sorted.length) throw new Error("No Gemini model on this key can run a Google search");
+  modelCache = { at: Date.now(), models: sorted };
+  return sorted;
+}
+
+type GroundedResponse = { candidates?: { content?: { parts?: { text?: string }[] };
+  groundingMetadata?: { groundingChunks?: { web?: { uri?: string; title?: string } }[]; webSearchQueries?: string[] } }[] };
+
+// Gemini searches Google and reports the business's own website (if any). Each request tries the next model in
+// the rotation and moves on when a model is out of free allowance, unavailable, or answers without searching.
+// Grounding sources are redirect links whose titles are the result domains, so those domains become candidates.
+export async function googleSearch(lead: LeadFacts, request: typeof fetch = fetch, maxAttempts = 4): Promise<SearchResult> {
+  const models = await searchModels(request);
   const prompt = "Search Google for this local business and find its OWN website (a site it controls, not Facebook, Instagram, Yelp, " +
     "Google Maps, directories, booking platforms or review sites).\nBusiness: " + describe(lead) +
     '\nReply with JSON only: {"own_website": "https://... or null", "other_sites": ["urls of directory or social pages seen"], "reason": "one short sentence"}';
-  const response = await request(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-    method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY! },
-    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], tools: [{ google_search: {} }],
-      generationConfig: { temperature: 0, maxOutputTokens: 1024 } }),
-    signal: AbortSignal.timeout(25_000), redirect: "manual", cache: "no-store",
-  });
-  if (response.status === 429) throw new Error("Google search through Gemini has reached its free limit for now");
-  if (!response.ok) throw new Error("Google search through Gemini returned HTTP " + response.status);
-  const json = await response.json() as { candidates?: { content?: { parts?: { text?: string }[] };
-    groundingMetadata?: { groundingChunks?: { web?: { uri?: string; title?: string } }[]; webSearchQueries?: string[] } }[] };
-  const candidate = json.candidates?.[0];
-  const text = (candidate?.content?.parts ?? []).map((part) => part.text ?? "").join("");
-  const parsed = firstJson(text) ?? {};
-  const claimed = cleanUrl(parsed.own_website);
-  const domains = (candidate?.groundingMetadata?.groundingChunks ?? []).map((chunk) => cleanUrl(chunk.web?.title)).filter((url): url is string => Boolean(url));
-  const urls = [...new Set([claimed, ...domains].filter((url): url is string => Boolean(url)))].slice(0, 8);
-  const searched = candidate?.groundingMetadata?.webSearchQueries?.length ?? 0;
-  return { urls, claimed, provider: "Google (via Gemini)",
-    summary: (typeof parsed.reason === "string" ? parsed.reason : "").slice(0, 300) + (searched ? "" : " (Gemini did not run a Google search)") };
+  const failures: string[] = [];
+  const start = rotation++;
+  for (let attempt = 0; attempt < Math.min(maxAttempts, models.length); attempt++) {
+    const model = models[(start + attempt) % models.length];
+    let response: Response;
+    try {
+      response = await request(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY! },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], tools: [{ google_search: {} }],
+          generationConfig: { temperature: 0, maxOutputTokens: 1024 } }),
+        signal: AbortSignal.timeout(25_000), redirect: "manual", cache: "no-store",
+      });
+    } catch (error) {
+      failures.push(`${model}: ${error instanceof Error ? error.message.slice(0, 60) : "failed"}`);
+      continue;
+    }
+    if (!response.ok) {
+      failures.push(`${model}: ${response.status === 429 ? "free limit reached" : "HTTP " + response.status}`);
+      continue;
+    }
+    const candidate = (await response.json() as GroundedResponse).candidates?.[0];
+    if (!candidate?.groundingMetadata?.webSearchQueries?.length) {
+      failures.push(`${model}: answered without searching Google`);
+      continue;
+    }
+    const text = (candidate.content?.parts ?? []).map((part) => part.text ?? "").join("");
+    const parsed = firstJson(text) ?? {};
+    const claimed = cleanUrl(parsed.own_website);
+    const domains = (candidate.groundingMetadata.groundingChunks ?? []).map((chunk) => cleanUrl(chunk.web?.title)).filter((url): url is string => Boolean(url));
+    const urls = [...new Set([claimed, ...domains].filter((url): url is string => Boolean(url)))].slice(0, 8);
+    return { urls, claimed, provider: `Google (via Gemini, ${model})`, summary: (typeof parsed.reason === "string" ? parsed.reason : "").slice(0, 300) };
+  }
+  throw new Error("No Gemini model could search Google right now (" + failures.join("; ").slice(0, 300) + ")");
 }
 
 // OpenRouter double-checks a website Gemini found when the page check could not confirm it.

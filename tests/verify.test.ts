@@ -124,22 +124,37 @@ test("a Google search claim is confirmed on the page, or held for review with Op
   assert.match(nothing.checks.find((check) => check.verdict === "no_result")?.reasoning ?? "", /Google \(via Gemini\) found no website/);
 });
 
-test("Google search through Gemini reads the claimed site and the grounding domains", async () => {
+test("Google search through Gemini rotates models, skips ones that cannot search, and reads the result", async () => {
   const { googleSearch, cleanUrl } = await import("../lib/search");
   process.env.GEMINI_API_KEY = "test-key";
-  let sent: { tools?: unknown } = {};
-  const fake = (async (_url: string, init: RequestInit) => {
-    sent = JSON.parse(String(init.body));
-    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '```json\n{"own_website": "rosiesbakery.co.uk", "reason": "Official site in results"}\n```' }] },
-      groundingMetadata: { webSearchQueries: ["Rosie's Bakery Bristol"], groundingChunks: [{ web: { uri: "https://vertexaisearch.cloud.google.com/x", title: "yelp.co.uk" } },
-        { web: { title: "rosiesbakery.co.uk" } }] } }] }), { status: 200 });
+  const calls: string[] = [];
+  const grounded = { candidates: [{ content: { parts: [{ text: '```json\n{"own_website": "rosiesbakery.co.uk", "reason": "Official site in results"}\n```' }] },
+    groundingMetadata: { webSearchQueries: ["Rosie's Bakery Bristol"], groundingChunks: [{ web: { uri: "https://vertexaisearch.cloud.google.com/x", title: "yelp.co.uk" } },
+      { web: { title: "rosiesbakery.co.uk" } }] } }] };
+  const fake = (async (url: string, init?: RequestInit) => {
+    if (url.includes("/models?")) return new Response(JSON.stringify({ models: [
+      { name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-2.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] },
+      { name: "models/gemma-3-27b-it", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-2.5-flash-image", supportedGenerationMethods: ["generateContent"] }] }));
+    const model = /models\/([^:]+):/.exec(url)![1];
+    calls.push(model);
+    assert.deepEqual(JSON.parse(String(init?.body)).tools, [{ google_search: {} }]);
+    if (model === "gemini-2.5-flash-lite") return new Response("{}", { status: 429 });
+    return new Response(JSON.stringify(grounded));
   }) as typeof fetch;
-  const result = await googleSearch(lead, fake);
+  const first = await googleSearch(lead, fake);
+  assert.deepEqual(calls, ["gemini-2.5-flash-lite", "gemini-2.5-flash"], "a model out of free allowance passes to the next one");
+  assert.equal(first.claimed, "https://rosiesbakery.co.uk/");
+  assert.deepEqual(first.urls, ["https://rosiesbakery.co.uk/", "https://yelp.co.uk/"]);
+  assert.match(first.provider, /gemini-2.5-flash\)/);
+  calls.length = 0;
+  await googleSearch(lead, fake);
+  assert.equal(calls[0], "gemini-2.5-flash", "the next search starts with the next model");
+  await assert.rejects(googleSearch(lead, (async (url: string) => url.includes("/models?") ? fake(url) : new Response("{}", { status: 429 })) as typeof fetch),
+    /No Gemini model could search Google right now .*free limit reached/);
   delete process.env.GEMINI_API_KEY;
-  assert.deepEqual(sent.tools, [{ google_search: {} }]);
-  assert.equal(result.claimed, "https://rosiesbakery.co.uk/");
-  assert.deepEqual(result.urls, ["https://rosiesbakery.co.uk/", "https://yelp.co.uk/"]);
   assert.equal(cleanUrl("null"), null);
   assert.equal(cleanUrl("javascript:alert(1)"), null);
-  await assert.rejects(googleSearch(lead, (async () => new Response("{}", { status: 429 })) as unknown as typeof fetch), /free limit/);
 });

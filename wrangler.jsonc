@@ -18,6 +18,9 @@
 		"NEXT_PUBLIC_SUPABASE_URL": "https://gkxkjwjzdymvwivnsoad.supabase.co",
 		"NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_oyfMHgujbvt_jLwR70oWrQ_71eQdRf4",
 		"LEADHUNTER_ADMIN_ID": "645a0a2c-9109-4b76-8746-3a67661ba1a1",
-		"APP_URL": "https://leadhunter-ai.atonymutembei.workers.dev"
+		"APP_URL": "https://leadhunter-ai.atonymutembei.workers.dev",
+		// On-demand Google check for saved leads, rotating across every Gemini model the key can use.
+		// Keep the Gemini project on the free tier (no billing) so it can never be charged.
+		"GOOGLE_GROUNDING_ENABLED": "true"
 	}
 }

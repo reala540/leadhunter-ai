@@ -16,7 +16,7 @@ export function integrationStatus() {
     { name: "Encryption secret (LEADHUNTER_SECRET)", ready: secretConfigured(), required: "Required for Gmail" },
     { name: "Gmail OAuth (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)", ready: gmailConfigured(), required: "Required to send email" },
     { name: "Telegram (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)", ready: telegramConfigured(), required: "Optional notifications" },
-    { name: "On-demand Google check (Gemini grounding, GOOGLE_GROUNDING_ENABLED)", ready: groundingEnabled(), required: "Off until confirmed free for your model and project; use Search on Google meanwhile" },
+    { name: "On-demand Google check (Gemini grounding, rotates across available models)", ready: groundingEnabled(), required: "Optional, free while your Gemini project has no billing; uses GEMINI_API_KEY" },
     { name: "AI drafts — Gemini (GEMINI_API_KEY)", ready: Boolean(process.env.GEMINI_API_KEY), required: "Optional, free: tried first" },
     { name: "AI drafts — OpenRouter (OPENROUTER_API_KEY)", ready: Boolean(process.env.OPENROUTER_API_KEY), required: "Optional, free: tried second; the built-in template is used otherwise" },
   ];
