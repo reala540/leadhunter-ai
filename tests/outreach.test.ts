@@ -42,10 +42,11 @@ test("encrypts tokens with authenticated encryption", () => {
 
 test("builds safe MIME with unsubscribe headers and no header injection", () => {
   const raw = Buffer.from(buildMime({ from: "me@example.org", fromName: "Sam — Sites", to: "x@example.org\r\nBcc: victim@example.org",
-    subject: "Hello\r\nBcc: other@example.org", body: "Hi there" }), "base64url").toString();
+    subject: "Hello\r\nBcc: other@example.org", body: "Hi there", html: "<p>Hi there</p>" }), "base64url").toString();
   assert.doesNotMatch(raw, /\r\nBcc:/);
   assert.match(raw, /List-Unsubscribe: <mailto:me@example\.org\?subject=unsubscribe>/, "mail apps' Unsubscribe button emails you, not the app");
   assert.doesNotMatch(raw, /https?:\/\//, "no link to the app anywhere in the email");
+  assert.match(raw, /Content-Type: multipart\/alternative[\s\S]*text\/plain[\s\S]*text\/html/, "plain text and HTML versions");
   assert.match(raw, /From: =\?UTF-8\?B\?/);
 });
 
@@ -58,7 +59,12 @@ test("drafts are grounded in verified facts and fall back to templates without A
   assert.match(templateDraft({ ...facts, verdict: "no_website_found" }).body, /couldn't find a website/);
   assert.match(complianceFooter({ senderName: "Sam", businessName: "Sam Sites", postalAddress: "1 Main St" }), /Sam, Sam Sites\n1 Main St/);
   const personal = complianceFooter({ senderName: "Sam", businessName: "", postalAddress: "PO Box 12, Austin TX" });
-  assert.equal(personal, '\n\n--\nSam\nPO Box 12, Austin TX\nNot interested? Just reply with "Unsubscribe" as the subject and I won\'t email you again.');
+  assert.equal(personal, '\n\n--\nSam\nPO Box 12, Austin TX\nNot interested? Reply "Unsubscribe" and I won\'t email you again.');
+  const { htmlEmail } = await import("../lib/outreach");
+  const html = htmlEmail("Hi <team>,\n\nLine two\nmore", { senderName: "Sam", businessName: "", postalAddress: "PO Box 12", email: "me@example.org" });
+  assert.match(html, /<p>Hi &lt;team&gt;,<\/p>\n<p>Line two<br>more<\/p>/);
+  assert.match(html, /<a href="mailto:me@example\.org\?subject=Unsubscribe"[^>]*>Unsubscribe<\/a>/, "a clickable Unsubscribe link that emails you");
+  assert.doesNotMatch(html, /https?:\/\//);
 });
 
 test("AI drafts try free providers in order and fall back to the template", async () => {
@@ -126,6 +132,13 @@ test("opt-outs by email are recognised in replies and in the inbox", async () =>
     { payload: { headers: [{ name: "From", value: "Owner <owner@shop.example>" }, { name: "Subject", value: subject }] } }] }))) as unknown as typeof fetch;
   assert.equal(await threadState("t", "th", "me@example.org", thread("Re: Quick question")), "replied");
   assert.equal(await threadState("t", "th", "me@example.org", thread("Unsubscribe")), "unsubscribed");
+
+  const { asksToUnsubscribe } = await import("../lib/gmail");
+  assert.equal(asksToUnsubscribe("Re: A dedicated website for 108 Nail Bar", "Unsubscribe On Fri, Nov 20, 2026 at 3:23 PM Chris wrote: Hi 108 Nail Bar team"), true,
+    "a reply whose text starts with Unsubscribe counts");
+  assert.equal(asksToUnsubscribe("Re: A dedicated website", "Sounds good! On Fri, Nov 20 Chris wrote: ... Not interested? Reply &quot;Unsubscribe&quot;"), false,
+    "our own footer in the quoted text never counts");
+  assert.equal(asksToUnsubscribe("Re: hello", "Please stop emailing me"), true);
 
   const now = Date.now();
   const part = (id: string, from: string, subject: string, date: number) => `--batch_x\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n` +

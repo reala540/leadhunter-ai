@@ -107,5 +107,16 @@ export async function generateDraft(facts: DraftFacts, request: typeof fetch = f
 // app); the app watches for it and stops all email to that address.
 export function complianceFooter(sender: { senderName: string; businessName: string; postalAddress: string }) {
   return `\n\n--\n${sender.senderName}${sender.businessName ? ", " + sender.businessName : ""}\n${sender.postalAddress}\n` +
-    `Not interested? Just reply with "Unsubscribe" as the subject and I won't email you again.`;
+    `Not interested? Reply "Unsubscribe" and I won't email you again.`;
+}
+
+const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// HTML version of the email: the same text, with a clickable Unsubscribe link at the bottom that opens an email to
+// your own address with the subject "Unsubscribe" (no link to the app).
+export function htmlEmail(body: string, sender: { senderName: string; businessName: string; postalAddress: string; email: string }) {
+  const paragraphs = escapeHtml(body.trim()).split(/\n{2,}/).map((part) => `<p>${part.replace(/\n/g, "<br>")}</p>`).join("\n");
+  const unsubscribe = `mailto:${encodeURIComponent(sender.email).replace(/%40/g, "@")}?subject=Unsubscribe`;
+  return `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#222">\n${paragraphs}\n` +
+    `<p style="margin-top:24px;font-size:12px;color:#777">${escapeHtml(sender.senderName)}${sender.businessName ? ", " + escapeHtml(sender.businessName) : ""}<br>` +
+    `${escapeHtml(sender.postalAddress)}<br><a href="${unsubscribe}" style="color:#777">Unsubscribe</a></p>\n</body></html>`;
 }

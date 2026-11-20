@@ -36,8 +36,10 @@ export default async function Settings({ searchParams }: { searchParams: Promise
     <section className="panel space-y-3">
       <h2>Gmail</h2>
       {values.gmail_address ? <><p>Connected as <strong>{values.gmail_address}</strong>.</p>
-        <form action={disconnectGmail}><button className="danger">Disconnect Gmail</button></form></> :
-        <p><a className="button" href="/api/gmail/connect">Connect Gmail</a> — grants permission to send email and read message headers to detect replies.</p>}
+        <div className="actions"><a className="button" href="/api/gmail/connect">Reconnect Gmail</a>
+          <form action={disconnectGmail}><button className="danger">Disconnect Gmail</button></form></div>
+        <p className="text-sm">Reconnect once so the app can also read the first words of replies — that is how a reply saying “Unsubscribe” is noticed.</p></> :
+        <p><a className="button" href="/api/gmail/connect">Connect Gmail</a> — lets the app send your emails and notice replies, bounces and “Unsubscribe” requests.</p>}
     </section>
     <section className="panel space-y-3">
       <h2>Telegram</h2>

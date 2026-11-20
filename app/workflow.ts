@@ -8,9 +8,9 @@ import { z } from "zod";
 import { requireAdmin } from "../lib/auth";
 import { decrypt } from "../lib/crypto";
 import { checkEligibility } from "../lib/eligibility";
-import { accessToken, inboxUnsubscribes, sendEmail, threadState } from "../lib/gmail";
+import { accessToken, inboxUnsubscribes, sendEmail, threadStates } from "../lib/gmail";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
-import { complianceFooter, generateDraft } from "../lib/outreach";
+import { complianceFooter, generateDraft, htmlEmail } from "../lib/outreach";
 import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
@@ -359,6 +359,7 @@ async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof s
       from: settings.gmail_address!, fromName: settings.sender_name + (settings.business_name ? " — " + settings.business_name : ""),
       to: message.to_email, subject: message.subject,
       body: message.body + complianceFooter({ senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address }),
+      html: htmlEmail(message.body, { senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address, email: settings.gmail_address! }),
     });
   } catch (failure) {
     const reason = failure instanceof Error ? failure.message : "Delivery failed";
@@ -406,33 +407,42 @@ export async function sendApproved(form: FormData) {
 export async function checkReplies() {
   const db = await requireAdmin(true);
   const { settings, token } = await gmailSession(db);
-  const since = new Date(Date.now() - 45 * 86_400_000).toISOString();
-  const { data } = await db.from("messages").select("id,to_email,gmail_thread_id,businesses(name)").eq("status", "sent")
-    .is("replied_at", null).gte("sent_at", since).not("gmail_thread_id", "is", null).limit(50);
+  const since = new Date(Date.now() - 60 * 86_400_000).toISOString();
+  // Every conversation from the last 60 days, including ones that already have a reply: a later reply may ask to stop.
+  const { data } = await db.from("messages").select("id,to_email,gmail_thread_id,replied_at,businesses(name)").eq("status", "sent")
+    .gte("sent_at", since).not("gmail_thread_id", "is", null).order("sent_at", { ascending: false }).limit(200);
+  const { data: suppressed } = await db.from("suppressions").select("email");
+  const blocked = new Set((suppressed ?? []).map((row) => row.email));
   let replies = 0;
-  let unsubscribed = 0;
   let bounces = 0;
+  let unsubscribed = 0;
+  let states = new Map<string, string>();
+  try {
+    states = await threadStates(token, (data ?? []).map((message) => message.gmail_thread_id!), settings.gmail_address!);
+  } catch (error) {
+    return go("/outreach", "Could not read Gmail: " + (error instanceof Error ? error.message : "unknown error").slice(0, 120) + ". Try again in a minute.", "error");
+  }
   for (const message of data ?? []) {
-    try {
-      const state = await threadState(token, message.gmail_thread_id!, settings.gmail_address!);
-      if (state === "unsubscribed") {
-        await stopEmailing(db, message.to_email);
-        unsubscribed++;
-      } else if (state === "replied") {
-        await db.rpc("record_reply", { message_id: message.id });
-        replies++;
-        const name = (message.businesses as unknown as { name: string } | null)?.name ?? message.to_email;
-        void notify(`💬 Reply received from ${name}. Open LeadHunter to follow up.`);
-      } else if (state === "bounced") {
-        await db.from("suppressions").upsert({ owner_id: owner(), email: message.to_email, reason: "bounced" }, { onConflict: "owner_id,email", ignoreDuplicates: true });
-        bounces++;
-      }
-    } catch {
-      // Skip threads that cannot be read; they are retried on the next check.
+    const state = states.get(message.gmail_thread_id!);
+    const name = (message.businesses as unknown as { name: string } | null)?.name ?? message.to_email;
+    if (state === "unsubscribed" && !blocked.has(message.to_email)) {
+      if (!message.replied_at) await db.rpc("record_reply", { message_id: message.id });
+      await stopEmailing(db, message.to_email);
+      blocked.add(message.to_email);
+      unsubscribed++;
+      void notify(`🚫 ${name} asked to unsubscribe. They will not be emailed again.`);
+    } else if (state === "replied" && !message.replied_at) {
+      await db.rpc("record_reply", { message_id: message.id });
+      replies++;
+      void notify(`💬 Reply received from ${name}. Open LeadHunter to follow up.`);
+    } else if (state === "bounced" && !blocked.has(message.to_email)) {
+      await db.from("suppressions").upsert({ owner_id: owner(), email: message.to_email, reason: "bounced" }, { onConflict: "owner_id,email", ignoreDuplicates: true });
+      blocked.add(message.to_email);
+      bounces++;
     }
   }
-  unsubscribed += await processUnsubscribes(db, token, 5);
-  return go("/outreach", `Checked ${data?.length ?? 0} conversations: ${replies} new repl${replies === 1 ? "y" : "ies"}, ${bounces} bounce${bounces === 1 ? "" : "s"} suppressed, ` +
+  unsubscribed += await processUnsubscribes(db, token, 3);
+  return go("/outreach", `Checked ${data?.length ?? 0} conversations: ${replies} new repl${replies === 1 ? "y" : "ies"}, ${bounces} bounce${bounces === 1 ? "" : "s"}, ` +
     `${unsubscribed} unsubscribe${unsubscribed === 1 ? "" : "s"} recorded.`);
 }
 

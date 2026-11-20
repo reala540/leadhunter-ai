@@ -1,7 +1,7 @@
-// Gmail OAuth and delivery through the Gmail REST API. Only the gmail.send and gmail.metadata
-// scopes are requested: the app can send mail and read message headers to detect replies,
-// but it never reads message bodies.
-export const gmailScopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.metadata"];
+// Gmail OAuth and delivery through the Gmail REST API. gmail.send to send, gmail.readonly to notice replies,
+// bounces and "Unsubscribe" requests (the app reads only headers and Gmail's short preview of each message).
+// Connections made before readonly was added keep working with headers only (gmail.metadata).
+export const gmailScopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
 
 export function gmailConfigured() {
   return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
@@ -10,7 +10,7 @@ export function gmailConfigured() {
 export function authorizationUrl(redirectUri: string, state: string) {
   return "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID ?? "", redirect_uri: redirectUri, response_type: "code",
-    scope: gmailScopes.join(" "), access_type: "offline", prompt: "consent", include_granted_scopes: "true", state,
+    scope: gmailScopes.join(" "), access_type: "offline", prompt: "consent", include_granted_scopes: "false", state,
   });
 }
 
@@ -51,21 +51,24 @@ const headerValue = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
 const encodeHeader = (value: string) => /^[\x20-\x7e]*$/.test(value) ? headerValue(value) :
   "=?UTF-8?B?" + Buffer.from(headerValue(value), "utf8").toString("base64") + "?=";
 
-export interface OutgoingEmail { from: string; fromName: string; to: string; subject: string; body: string }
+export interface OutgoingEmail { from: string; fromName: string; to: string; subject: string; body: string; html?: string }
 
+const base64Lines = (text: string) => Buffer.from(text.replace(/\r?\n/g, "\r\n"), "utf8").toString("base64").replace(/.{76}/g, "$&\r\n");
 export function buildMime(email: OutgoingEmail) {
-  const body = Buffer.from(email.body.replace(/\r?\n/g, "\r\n"), "utf8").toString("base64").replace(/.{76}/g, "$&\r\n");
+  const boundary = "lh_" + Buffer.from(email.to + email.subject).toString("hex").slice(0, 24);
+  const content = email.html ? [
+    `Content-Type: multipart/alternative; boundary="${boundary}"`, "", `--${boundary}`,
+    "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", base64Lines(email.body), `--${boundary}`,
+    "Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64", "", base64Lines(email.html), `--${boundary}--`,
+  ] : ["Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", base64Lines(email.body)];
   const lines = [
     `From: ${encodeHeader(email.fromName)} <${headerValue(email.from)}>`,
     `To: <${headerValue(email.to)}>`,
     `Subject: ${encodeHeader(email.subject)}`,
     "MIME-Version: 1.0",
-    "Content-Type: text/plain; charset=UTF-8",
-    "Content-Transfer-Encoding: base64",
     // Mail apps show an "Unsubscribe" button that emails you with this subject; the app watches for it.
     `List-Unsubscribe: <mailto:${headerValue(email.from)}?subject=unsubscribe>`,
-    "",
-    body,
+    ...content,
   ];
   return Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
 }
@@ -76,27 +79,67 @@ export async function sendEmail(token: string, email: OutgoingEmail, request: ty
   return { id: sent.id, threadId: sent.threadId };
 }
 
-// Opt-out requests are recognised from the subject line (the app can read headers only, not message text).
+// Opt-out requests: "Unsubscribe" (or stop / remove me / opt out) as the subject, or as the first words of a reply.
+// The reply text is Gmail's short preview, cut before the quoted original so our own footer never counts.
 export const unsubscribeSubject = /\b(unsubscribe|remove me|opt[ -]?out)\b|^\s*(re:\s*)?stop\s*$/i;
+const unsubscribeText = /^\s*(please\s+)?(unsubscribe|stop|remove me|opt[ -]?out)\b/i;
 type Header = { name: string; value: string };
 const header = (headers: Header[] | undefined, name: string) => (headers ?? []).find((item) => item.name.toLowerCase() === name)?.value ?? "";
 export const senderAddress = (from: string) => (/<([^>]+)>/.exec(from)?.[1] ?? from).trim().toLowerCase();
+const ownWords = (snippet: string) => snippet.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&")
+  .split(/\bOn\s.{0,120}?wrote:|-{2,}\s*Original Message|From:\s/i)[0];
+export const asksToUnsubscribe = (subject: string, snippet = "") => unsubscribeSubject.test(subject) || unsubscribeText.test(ownWords(snippet));
 
-export type ThreadState = "no_reply" | "replied" | "bounced" | "unsubscribed";
-export async function threadState(token: string, threadId: string, ownAddress: string, request: typeof fetch = fetch): Promise<ThreadState> {
-  const thread = await gmailApi("threads/" + encodeURIComponent(threadId) + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject", token, request) as {
-    messages?: { payload?: { headers?: Header[] } }[];
-  };
-  const replies = (thread.messages ?? []).slice(1).map((message) => ({
-    from: header(message.payload?.headers, "from").toLowerCase(), subject: header(message.payload?.headers, "subject") }));
-  if (replies.some((reply) => /mailer-daemon|postmaster/.test(reply.from))) return "bounced";
-  const theirs = replies.filter((reply) => reply.from && !reply.from.includes(ownAddress.toLowerCase()));
-  if (theirs.some((reply) => unsubscribeSubject.test(reply.subject))) return "unsubscribed";
-  return theirs.length ? "replied" : "no_reply";
+interface GmailMessage { id?: string; threadId?: string; internalDate?: string; snippet?: string; payload?: { headers?: Header[] } }
+
+// Up to 100 GET requests in one call (Cloudflare's free plan allows about 50 outbound requests per page).
+async function batchGet<T>(token: string, paths: string[], request: typeof fetch): Promise<T[]> {
+  if (!paths.length) return [];
+  const boundary = "batch_leadhunter";
+  const body = paths.map((path, index) => `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <m${index}>\r\n\r\n` +
+    `GET /gmail/v1/users/me/${path}\r\n\r\n`).join("") + `--${boundary}--`;
+  const response = await request("https://gmail.googleapis.com/batch/gmail/v1", {
+    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/mixed; boundary=" + boundary }, body,
+    signal: AbortSignal.timeout(25_000), redirect: "manual", cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Gmail batch request returned HTTP " + response.status);
+  const results: T[] = [];
+  for (const part of (await response.text()).split(/\r?\n--batch_/)) {
+    const start = part.indexOf("{");
+    const end = part.lastIndexOf("}");
+    if (start < 0 || end < start || !/HTTP\/1\.1 200/.test(part)) continue;
+    try { results.push(JSON.parse(part.slice(start, end + 1)) as T); } catch { /* not JSON */ }
+  }
+  return results;
 }
 
-// Senders of recent inbox emails whose subject asks to unsubscribe. Uses Gmail's batch endpoint so up to 100
-// messages cost one request (Cloudflare's free plan allows about 50 outbound requests per page).
+export type ThreadState = "no_reply" | "replied" | "bounced" | "unsubscribed";
+function stateOf(messages: GmailMessage[], ownAddress: string): ThreadState {
+  const replies = messages.slice(1).map((message) => ({ from: header(message.payload?.headers, "from").toLowerCase(),
+    subject: header(message.payload?.headers, "subject"), snippet: message.snippet ?? "" }));
+  if (replies.some((reply) => /mailer-daemon|postmaster/.test(reply.from))) return "bounced";
+  const theirs = replies.filter((reply) => reply.from && !reply.from.includes(ownAddress.toLowerCase()));
+  if (theirs.some((reply) => asksToUnsubscribe(reply.subject, reply.snippet))) return "unsubscribed";
+  return theirs.length ? "replied" : "no_reply";
+}
+const threadPath = (threadId: string) => "threads/" + encodeURIComponent(threadId) + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject";
+
+export async function threadState(token: string, threadId: string, ownAddress: string, request: typeof fetch = fetch): Promise<ThreadState> {
+  const thread = await gmailApi(threadPath(threadId), token, request) as { messages?: GmailMessage[] };
+  return stateOf(thread.messages ?? [], ownAddress);
+}
+
+// Many conversations in one batch request; threads Gmail cannot return are left out.
+export async function threadStates(token: string, threadIds: string[], ownAddress: string, request: typeof fetch = fetch) {
+  const states = new Map<string, ThreadState>();
+  for (let index = 0; index < threadIds.length; index += 100) {
+    const threads = await batchGet<{ id?: string; messages?: GmailMessage[] }>(token, threadIds.slice(index, index + 100).map(threadPath), request);
+    for (const thread of threads) if (thread.id) states.set(thread.id, stateOf(thread.messages ?? [], ownAddress));
+  }
+  return states;
+}
+
+// Senders of recent inbox emails asking to unsubscribe (subject, or first words of the message).
 export async function inboxUnsubscribes(token: string, sinceMs: number, pages = 3, request: typeof fetch = fetch): Promise<string[]> {
   const found = new Set<string>();
   let pageToken = "";
@@ -105,29 +148,14 @@ export async function inboxUnsubscribes(token: string, sinceMs: number, pages = 
       { messages?: { id: string }[]; nextPageToken?: string };
     const ids = (list.messages ?? []).map((message) => message.id);
     if (!ids.length) break;
-    const boundary = "batch_leadhunter";
-    const body = ids.map((id, index) => `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <m${index}>\r\n\r\n` +
-      `GET /gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject\r\n\r\n`).join("") + `--${boundary}--`;
-    const response = await request("https://gmail.googleapis.com/batch/gmail/v1", {
-      method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/mixed; boundary=" + boundary }, body,
-      signal: AbortSignal.timeout(20_000), redirect: "manual", cache: "no-store",
-    });
-    if (!response.ok) throw new Error("Gmail batch request returned HTTP " + response.status);
+    const messages = await batchGet<GmailMessage>(token, ids.map((id) => `messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`), request);
     let oldest = Infinity;
-    for (const part of (await response.text()).split(/\r?\n--batch_/)) {
-      const start = part.indexOf("{");
-      const end = part.lastIndexOf("}");
-      if (start < 0 || end < start) continue;
-      try {
-        const message = JSON.parse(part.slice(start, end + 1)) as { internalDate?: string; payload?: { headers?: Header[] } };
-        const date = Number(message.internalDate ?? 0);
-        if (date) oldest = Math.min(oldest, date);
-        if (date >= sinceMs && unsubscribeSubject.test(header(message.payload?.headers, "subject"))) {
-          const from = senderAddress(header(message.payload?.headers, "from"));
-          if (from.includes("@")) found.add(from);
-        }
-      } catch {
-        // Skip parts that are not message metadata.
+    for (const message of messages) {
+      const date = Number(message.internalDate ?? 0);
+      if (date) oldest = Math.min(oldest, date);
+      if (date >= sinceMs && asksToUnsubscribe(header(message.payload?.headers, "subject"), message.snippet)) {
+        const from = senderAddress(header(message.payload?.headers, "from"));
+        if (from.includes("@")) found.add(from);
       }
     }
     if (oldest < sinceMs || !list.nextPageToken) break;
