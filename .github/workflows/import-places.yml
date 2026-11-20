@@ -5,6 +5,7 @@ name: Import business dataset
 on:
   schedule:
     - cron: "17 4 * * *" # daily 04:17 UTC
+    - cron: "17 16 * * *" # 16:17 UTC: picks up regions the morning run could not download
   workflow_dispatch:
     inputs:
       region:

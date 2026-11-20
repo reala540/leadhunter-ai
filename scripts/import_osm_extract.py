@@ -93,6 +93,11 @@ def download(url: str, target: Path) -> None:
         raise RuntimeError("Checksum mismatch for downloaded extract")
 
 
+def mirror_url(url: str) -> str:
+    """The same extract on the OpenStreetMap France mirror (download.openstreetmap.fr/extracts/...)."""
+    return url.replace("https://download.geofabrik.de/", "https://download.openstreetmap.fr/extracts/")
+
+
 def clip_polygon(region: dict):
     """The Geofabrik .poly file that defines the extract's area (outer rings; '!' sections are holes)."""
     url = region["url"].replace("-latest.osm.pbf", ".poly")
@@ -452,16 +457,21 @@ def main() -> int:
         if not pbf:
             pbf = work / "extract.osm.pbf"
             log(f"Downloading {region['url']}")
-            for attempt in range(1, 4):
+            # Geofabrik briefly serves 404s while it publishes new extracts; wait, then try the OpenStreetMap France
+            # mirror (same file layout) before giving up. A missed region is retried by the next scheduled run.
+            sources = [region["url"], region["url"], mirror_url(region["url"]), region["url"]]
+            for attempt, url in enumerate(sources, start=1):
                 try:
-                    download(region["url"], pbf)
+                    if url != region["url"]:
+                        log(f"Trying mirror {url}")
+                    download(url, pbf)
                     break
                 except (urllib.error.URLError, TimeoutError, RuntimeError, subprocess.CalledProcessError) as error:
                     log(f"Extract download attempt {attempt} failed: {error}")
-                    if attempt == 3:
-                        print(f"::error::Geofabrik download or checksum failed for {args.region}: {error}", file=sys.stderr)
+                    if attempt == len(sources):
+                        print(f"::error::Extract download failed for {args.region}: {error}", file=sys.stderr)
                         raise
-                    time.sleep(attempt * 5)
+                    time.sleep(30 * attempt)
         log(f"Extract size {pbf.stat().st_size / 1e6:.1f} MB")
         timestamp = source_timestamp(pbf)
         log(f"Source timestamp {timestamp}")
