@@ -11,7 +11,7 @@ import { checkEligibility } from "../lib/eligibility";
 import { accessToken, sendEmail, threadState } from "../lib/gmail";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
 import { complianceFooter, generateDraft } from "../lib/outreach";
-import { braveSearch, searchConfigured } from "../lib/search";
+import { searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
 import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
@@ -113,12 +113,27 @@ async function storeVerification(db: Db, id: string, result: VerificationResult)
   if (error) throw new Error("Could not store the verdict");
 }
 
+// Google searches use the free Gemini allowance; keep well inside it.
+const searchesPerDay = () => Math.max(0, Number(process.env.GOOGLE_CHECKS_PER_DAY) || 300);
+async function searchAllowed(db: Db) {
+  if (!searchConfigured()) return false;
+  const { count } = await db.from("verification_checks").select("id", { count: "exact", head: true })
+    .eq("method", "web_search").gte("checked_at", new Date(Date.now() - 86_400_000).toISOString());
+  return (count ?? 0) < searchesPerDay();
+}
+
 async function verifyOne(db: Db, id: string) {
   const facts = await leadFacts(db, id);
   if (!facts) throw new Error("Lead not found");
+  // Cloudflare's free plan allows 50 outbound requests per page; keep verification well under it
+  // (a page fetch can take a robots.txt request, a DNS lookup and a redirect).
+  let budget = 34;
+  const spend = (cost: number) => { budget -= cost; if (budget < 0) throw new Error("Request budget for this check used up"); };
   const result = await verifyBusiness(facts, {
-    fetchPage: safeFetchPage, resolves: resolvesPublicly,
-    search: searchConfigured() ? (query, country) => braveSearch(query, country) : undefined,
+    fetchPage: (url) => { spend(3); return safeFetchPage(url); },
+    resolves: async (host) => { if (budget < 12) return false; spend(1); return resolvesPublicly(host); },
+    search: await searchAllowed(db) ? (lead) => { spend(1); return webSearch(lead); } : undefined,
+    secondOpinion: secondOpinionConfigured() ? (lead, url, evidence) => { spend(1); return secondOpinion(lead, url, evidence); } : undefined,
     deadline: Date.now() + 40_000,
   });
   await storeVerification(db, id, result);
@@ -268,12 +283,29 @@ export async function createDraft(form: FormData) {
   const email = z.email().safeParse(field(form, "email").toLowerCase());
   if (!id.success) return go("/leads", "Invalid lead.", "error");
   if (!email.success) return go("/leads/" + id.data, "Choose a recorded email address first.", "error");
+  // Search Google for the business's own website before the first email (once every 30 days).
+  let warning = "";
+  if (searchConfigured()) {
+    const { count } = await db.from("verification_checks").select("id", { count: "exact", head: true }).eq("business_id", id.data)
+      .eq("method", "web_search").neq("verdict", "error").gte("checked_at", new Date(Date.now() - 30 * 86_400_000).toISOString());
+    if (!count) {
+      try {
+        const result = await verifyOne(db, id.data);
+        if (result.verdict === "owned") {
+          return go("/leads/" + id.data, `Not drafted: a website of its own was found (${result.website}). See Verification history.`, "error");
+        }
+        if (result.verdict === "ambiguous") warning = ` Check first: a possible website was found (${result.website}); see the lead's Verification history.`;
+      } catch (error) {
+        console.error(JSON.stringify({ event: "draft_google_check_failed", message: error instanceof Error ? error.message.slice(0, 120) : "unknown" }));
+      }
+    }
+  }
   const draft = await draftForLead(db, id.data);
   if (!draft) return go("/leads", "Lead not found.", "error");
   const { data, error } = await db.from("messages").insert({ owner_id: owner(), business_id: id.data, to_email: email.data,
     subject: draft.subject, body: draft.body, generated_by: draft.generatedBy }).select("id").single();
   if (error || !data) return go("/leads/" + id.data, "Could not save the draft.", "error");
-  return go("/outreach?message=" + data.id, draft.generatedBy === "ai" ? "AI draft created. Review it before approving." : "Draft created from the template. Review it before approving.");
+  return go("/outreach?message=" + data.id, (draft.generatedBy === "ai" ? "AI draft created. Review it before approving." : "Draft created from the template. Review it before approving.") + warning);
 }
 
 export async function regenerateDraft(form: FormData) {

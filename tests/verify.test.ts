@@ -91,9 +91,55 @@ test("verification reports prospects: no website, social-only, unreachable", asy
 
   const searched = await verifyBusiness(lead, {
     resolves: async () => false,
-    search: async () => ["https://www.yelp.co.uk/biz/rosies", "https://rosies-bristol.example/"],
+    search: async () => ({ urls: ["https://www.yelp.co.uk/biz/rosies", "https://rosies-bristol.example/"], claimed: null, summary: "", provider: "test" }),
     fetchPage: async (url) => page(ownedHtml, url),
   });
   assert.equal(searched.verdict, "owned");
   assert.equal(searched.checks.find((check) => check.verdict === "owned")?.method, "web_search");
+});
+
+test("a Google search claim is confirmed on the page, or held for review with OpenRouter's second opinion", async () => {
+  const claim = (claimed: string | null, urls = claimed ? [claimed] : []) => async () => ({ urls, claimed, summary: "Found on Google", provider: "Google (via Gemini)" });
+  const blocked = async () => { throw new Error("HTTP 403"); };
+
+  const confirmed = await verifyBusiness(lead, { resolves: async () => false, search: claim("https://rosies-bristol.example/"), fetchPage: async (url) => page(ownedHtml, url) });
+  assert.equal(confirmed.verdict, "owned", "the claimed site passes the ownership test");
+
+  const held = await verifyBusiness(lead, { resolves: async () => false, search: claim("https://rosies-bristol.example/"), fetchPage: blocked,
+    secondOpinion: async () => "own" });
+  assert.equal(held.verdict, "ambiguous", "a site Google found but the page check could not confirm is not a prospect");
+  assert.equal(held.website, "https://rosies-bristol.example/");
+  assert.match(held.checks.find((check) => check.verdict === "search_claims_site")?.reasoning ?? "", /second opinion: own/);
+
+  const unsure = await verifyBusiness(lead, { resolves: async () => false, search: claim("https://rosies-bristol.example/"), fetchPage: blocked });
+  assert.equal(unsure.verdict, "ambiguous", "without a second opinion the claim is still held for review");
+
+  const rejected = await verifyBusiness(lead, { resolves: async () => false, search: claim("https://rosies-bristol.example/"), fetchPage: blocked,
+    secondOpinion: async () => "not_own" });
+  assert.equal(rejected.verdict, "no_website_found");
+  assert.ok(rejected.checks.some((check) => check.verdict === "search_claim_rejected"));
+
+  const nothing = await verifyBusiness(lead, { resolves: async () => false, search: claim(null, ["https://www.facebook.com/rosies"]), fetchPage: blocked });
+  assert.equal(nothing.verdict, "no_website_found");
+  assert.match(nothing.checks.find((check) => check.verdict === "no_result")?.reasoning ?? "", /Google \(via Gemini\) found no website/);
+});
+
+test("Google search through Gemini reads the claimed site and the grounding domains", async () => {
+  const { googleSearch, cleanUrl } = await import("../lib/search");
+  process.env.GEMINI_API_KEY = "test-key";
+  let sent: { tools?: unknown } = {};
+  const fake = (async (_url: string, init: RequestInit) => {
+    sent = JSON.parse(String(init.body));
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '```json\n{"own_website": "rosiesbakery.co.uk", "reason": "Official site in results"}\n```' }] },
+      groundingMetadata: { webSearchQueries: ["Rosie's Bakery Bristol"], groundingChunks: [{ web: { uri: "https://vertexaisearch.cloud.google.com/x", title: "yelp.co.uk" } },
+        { web: { title: "rosiesbakery.co.uk" } }] } }] }), { status: 200 });
+  }) as typeof fetch;
+  const result = await googleSearch(lead, fake);
+  delete process.env.GEMINI_API_KEY;
+  assert.deepEqual(sent.tools, [{ google_search: {} }]);
+  assert.equal(result.claimed, "https://rosiesbakery.co.uk/");
+  assert.deepEqual(result.urls, ["https://rosiesbakery.co.uk/", "https://yelp.co.uk/"]);
+  assert.equal(cleanUrl("null"), null);
+  assert.equal(cleanUrl("javascript:alert(1)"), null);
+  await assert.rejects(googleSearch(lead, (async () => new Response("{}", { status: 429 })) as unknown as typeof fetch), /free limit/);
 });

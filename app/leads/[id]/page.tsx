@@ -74,9 +74,10 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
         {verified && <p>Website found: <a href={verified} rel="noreferrer">{verified}</a></p>}
         {prospectVerdicts.includes(verdict) && <p>Review the evidence before qualifying this prospect.</p>}
         <p><a href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [lead.name, lead.address, lead.city, lead.region, lead.country].filter(Boolean).join(", ") })}
-          target="_blank" rel="noreferrer">Check on Google Maps ↗</a> — opens a manual search so you can confirm the website, hours and reviews yourself.</p>
+          target="_blank" rel="noreferrer">Check on Google Maps ↗</a> · <a href={"https://www.google.com/search?" + new URLSearchParams({ q: [lead.name, lead.city, lead.region].filter(Boolean).join(" ") })}
+          target="_blank" rel="noreferrer">Search on Google ↗</a> — open these to confirm the website, hours and reviews yourself.</p>
         <form action={verifyNow}><input type="hidden" name="id" value={lead.id} /><Submit label={lead.verified_at ? "Re-run verification" : "Verify website and contacts"} /></form>
-        <p className="text-sm">Checks the listed link, likely domains for the business name and (if configured) web search. Each page is matched against the listed name, telephone, address and city. Robots.txt is respected and social platforms are not fetched.</p>
+        <p className="text-sm">Checks the listed link, likely domains for the business name and a Google search (through Gemini, with OpenRouter double-checking). Each page is matched against the listed name, telephone, address and city. Robots.txt is respected and social platforms are not fetched.</p>
       </section>
     </div>
 

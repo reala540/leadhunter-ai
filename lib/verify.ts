@@ -1,3 +1,4 @@
+import type { SearchResult, SecondOpinion } from "./search";
 import { findPhoneNumbersInText, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import { z } from "zod";
 import thirdPartyList from "../data/third_party_hosts.json";
@@ -164,7 +165,8 @@ export interface VerificationResult { verdict: Verdict; website: string | null; 
 export interface VerifyDeps {
   fetchPage: PageFetcher;
   resolves: (host: string) => Promise<boolean>;
-  search?: (query: string, country: string) => Promise<string[]>;
+  search?: (lead: LeadFacts) => Promise<SearchResult>;
+  secondOpinion?: (lead: LeadFacts, url: string, evidence: string) => Promise<SecondOpinion>;
   deadline?: number;
 }
 
@@ -223,21 +225,45 @@ export async function verifyBusiness(lead: LeadFacts, deps: VerifyDeps): Promise
     }
   }
 
-  // 3. Optional web search, skipping directories and social platforms.
+  // 3. Web search (Google through Gemini, or Brave), skipping directories and social platforms. Every site found
+  //    is visited and must pass the same ownership test. When Gemini names a website the page check cannot
+  //    confirm, OpenRouter gives a second opinion and the lead is held for review rather than called a prospect.
   if (!owned && deps.search && Date.now() < deadline) {
     try {
-      const results = await deps.search(`"${lead.name}" ${lead.city}`, lead.country);
+      const result = await deps.search(lead);
       let fetched = 0;
-      for (const url of results) {
+      let claimedOutcome: string | null = null;
+      for (const url of result.urls) {
         if (owned || fetched >= 3 || Date.now() > deadline) break;
         let host: string;
         try { host = new URL(url).hostname; } catch { continue; }
         if (isThirdPartyHost(host)) continue;
         fetched++;
-        await inspect(url, "web_search");
+        const outcome = await inspect(url, "web_search");
+        if (url === result.claimed) claimedOutcome = outcome ?? "already_checked";
       }
-      if (!fetched) checks.push({ kind: "website", method: "web_search", url: null, verdict: "no_result",
-        reasoning: "Web search returned only directories or social profiles.", signals: { results: results.length } });
+      const claimedHost = result.claimed ? (() => { try { return new URL(result.claimed!).hostname; } catch { return ""; } })() : "";
+      if (!owned && result.claimed && claimedHost && !isThirdPartyHost(claimedHost)) {
+        let opinion: SecondOpinion | "none" = "none";
+        if (deps.secondOpinion) {
+          try {
+            opinion = await deps.secondOpinion(lead, result.claimed, `${result.provider} says: ${result.summary}. Our page check: ${claimedOutcome ?? "not loaded"}.`);
+          } catch {
+            opinion = "unsure";
+          }
+        }
+        const held = opinion !== "not_own" && claimedOutcome !== "unrelated";
+        if (held && !ambiguous) ambiguous = result.claimed;
+        checks.push({ kind: "website", method: "web_search", url: result.claimed, verdict: held ? "search_claims_site" : "search_claim_rejected",
+          reasoning: `${result.provider} found ${result.claimed} as the business's website (${result.summary.trim() || "no reason given"}). ` +
+            `The page check result was "${claimedOutcome ?? "not loaded"}". ` +
+            (opinion === "none" ? "No second opinion is configured." : `OpenRouter's second opinion: ${opinion.replace("_", " ")}.`) +
+            (held ? " Held for review instead of being treated as a prospect." : " Not treated as the business's website."),
+          signals: { claimed: true, opinion, provider: result.provider } });
+      }
+      if (!fetched && !result.claimed) checks.push({ kind: "website", method: "web_search", url: null, verdict: "no_result",
+        reasoning: `${result.provider} found no website of the business's own` + (result.summary ? `: ${result.summary}` : ".") +
+          (result.urls.length ? " Only directories or social profiles appeared." : ""), signals: { results: result.urls.length, provider: result.provider } });
     } catch (error) {
       checks.push({ kind: "website", method: "web_search", url: null, verdict: "error",
         reasoning: "Web search failed: " + (error instanceof Error ? error.message : "unknown error").slice(0, 200), signals: {} });
