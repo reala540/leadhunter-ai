@@ -119,6 +119,19 @@ class CheckerTest(unittest.IsolatedAsyncioTestCase):
     def url(self, path):
         return f"http://127.0.0.1:{self.port}{path}"
 
+    async def test_square_hosted_site_requires_matching_evidence(self):
+        url = "https://20kcutz.square.site/"
+        body = ('<meta name="generator" content="Square Online"><script>'
+                '{"subdomain":"20kcutz.square.site","ops":[{"insert":"Phoenix, AZ 85044\\n(715)-821-6133"}]}</script>')
+        business = {"name": "20K Cutz", "country": "US", "city": "Phoenix", "phone": "+17158216133"}
+        async with wc.Checker() as checker:
+            checker.resolves = lambda host: asyncio.sleep(0, result=host == "20kcutz.square.site")
+            checker.fetch = lambda candidate, country: asyncio.sleep(0, result=wc.extract(candidate, 200, body, country))
+            result = await checker.check(business)
+            self.assertEqual((result["status"], result["url"]), ("owned", url))
+            body = body.replace("821-6133", "555-0100")
+            self.assertNotEqual((await checker.check(business))["status"], "owned")
+
     async def test_check_statuses_and_safety(self):
         original = wc.safe_url
         # Production refuses IP-literal URLs; allow the local test server's address only in this test.

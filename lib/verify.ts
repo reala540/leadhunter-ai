@@ -1,12 +1,13 @@
 import type { SearchResult, SecondOpinion } from "./search";
 import { findPhoneNumbersInText, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import { z } from "zod";
+import hostedSiteDomains from "../data/hosted_site_domains.json";
 import thirdPartyList from "../data/third_party_hosts.json";
 import type { FetchedPage, PageFetcher } from "./net";
 
 export const verdictLabels = {
   unchecked: "Not yet verified",
-  no_website_found: "No website found",
+  no_website_found: "No website found in our checks",
   third_party_only: "Only a third-party profile",
   unreachable: "Listed website is unreachable",
   parked: "Domain is parked or for sale",
@@ -21,7 +22,7 @@ export const prospectVerdicts: Verdict[] = ["no_website_found", "third_party_onl
 
 export interface LeadFacts {
   name: string; country: string; city: string; address: string;
-  website: string | null; website_status: string; email: string | null; phone: string | null;
+  website: string | null; websiteCandidates?: string[]; website_status: string; email: string | null; phone: string | null;
 }
 
 export interface PageEvidence {
@@ -31,9 +32,14 @@ export interface PageEvidence {
 
 // Social, directory, review, booking and delivery platforms: a listing there is not the business's own website.
 const thirdPartyHosts: string[] = thirdPartyList;
+export function isHostedSite(host: string) {
+  const normalized = host.toLowerCase().replace(/\.$/, "");
+  return Object.keys(hostedSiteDomains).some((domain) => normalized.endsWith("." + domain));
+}
+
 export function isThirdPartyHost(host: string) {
   const normalized = host.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
-  return thirdPartyHosts.some((domain) => normalized === domain || normalized.endsWith("." + domain));
+  return !isHostedSite(normalized) && thirdPartyHosts.some((domain) => normalized === domain || normalized.endsWith("." + domain));
 }
 
 const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", rsquo: "’", lsquo: "‘", ndash: "–", mdash: "—" };
@@ -56,7 +62,17 @@ export function extractPage(page: FetchedPage, country: string): PageEvidence {
   const title = squash(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? "").slice(0, 300);
   const siteName = squash(/<meta[^>]+property=["']og:site_name["'][^>]*content=["']([^"']*)["']/i.exec(html)?.[1] ??
     /<meta[^>]+content=["']([^"']*)["'][^>]*property=["']og:site_name["']/i.exec(html)?.[1] ?? "").slice(0, 300);
-  const text = squash(html.replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ")).slice(0, 60_000);
+  const rendered = squash(html.replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ")).slice(0, 60_000);
+  const hostname = new URL(page.finalUrl).hostname;
+  // Square Online stores public page copy in rich-text operations before it renders in the browser.
+  const squareCopy = hostname.endsWith(".square.site") &&
+    /<meta[^>]*name=["']generator["'][^>]*content=["']Square Online["']/i.test(html) &&
+    html.includes('"subdomain":' + JSON.stringify(hostname))
+    ? [...html.matchAll(/"insert"\s*:\s*("(?:[^"\\]|\\.)*")/g)].slice(0, 200).map((match) => {
+      try { return JSON.parse(match[1]) as string; } catch { return ""; }
+    }).join(" ")
+    : "";
+  const text = squash(rendered + " " + squareCopy).slice(0, 60_000);
   const hrefs = [...html.matchAll(/<a\b[^>]*?href\s*=\s*["']([^"']+)["']/gi)].map((match) => decode(match[1]).trim());
 
   const emails = new Set<string>();
@@ -110,6 +126,7 @@ export function assessOwnership(lead: LeadFacts, page: PageEvidence): Assessment
   const body = normalizeText(page.text.slice(0, 20_000));
   const share = (haystack: string) => tokens.length ? tokens.filter((token) => new RegExp("\\b" + token + "\\b").test(haystack)).length / tokens.length : 0;
   const slug = tokens.join("");
+  const hosted = isHostedSite(host);
   const signals = {
     phone: Boolean(lead.phone && page.phones.includes(lead.phone)),
     email: Boolean(lead.email && (page.emails.includes(lead.email) || lead.email.split("@")[1] === host)),
@@ -139,7 +156,7 @@ export function assessOwnership(lead: LeadFacts, page: PageEvidence): Assessment
   const named = signals.nameInTitle || signals.nameInText || signals.domainMatchesName;
   const hard = (signals.phone || signals.address || signals.email) && named;
   const verdict = hard && score >= 4 ? "owned" :
-    signals.nameInTitle && signals.city && signals.domainMatchesName ? "owned" :
+    !hosted && signals.nameInTitle && signals.city && signals.domainMatchesName ? "owned" :
     score >= 2 ? "ambiguous" : "unrelated";
   if (!reasons.length) reasons.push("No matching name, telephone, address or email was found.");
   if (verdict === "ambiguous") reasons.push("The evidence is not strong enough to confirm ownership; review manually.");
@@ -155,7 +172,11 @@ export function domainCandidates(name: string, country: string) {
   const tokens = all.filter((token) => !["cafe", "restaurant", "shop"].includes(token) || all.length === 1);
   const slugs = [...new Set([all.join(""), tokens.join(""), all.join("-")])].filter((slug) => slug.length >= 4 && slug.length <= 50);
   const tlds = { US: ["com", "net", "us"], GB: ["co.uk", "com", "uk"], CA: ["ca", "com"], AU: ["com.au", "au", "com"] }[country] ?? ["com"];
-  return slugs.flatMap((slug) => tlds.map((tld) => slug + "." + tld)).slice(0, 6);
+  const domains = slugs.flatMap((slug) => tlds.map((tld) => slug + "." + tld)).slice(0, 6);
+  const primary = all.join("");
+  if (primary.length < 4 || primary.length > 50) return domains;
+  const hosted = Object.entries(hostedSiteDomains).filter(([, guess]) => guess).map(([domain]) => primary + "." + domain);
+  return [domains[0], ...hosted, ...domains.slice(1)].filter(Boolean);
 }
 
 export interface CheckRecord { kind: "website" | "contact"; method: "source_link" | "domain_guess" | "web_search" | "site_page"; url: string | null; verdict: string; reasoning: string; signals: Record<string, unknown> }
@@ -179,14 +200,21 @@ export async function verifyBusiness(lead: LeadFacts, deps: VerifyDeps): Promise
   let sourceOutcome: Verdict | null = null;
 
   const inspect = async (url: string, method: CheckRecord["method"]) => {
-    const host = new URL(url).hostname.replace(/^www\./, "");
-    if (tried.has(host) || Date.now() > deadline) return null;
-    tried.add(host);
+    const candidate = new URL(url);
+    const host = candidate.hostname.replace(/^www\./, "");
+    const key = isHostedSite(host) ? host + candidate.pathname : host;
+    if (tried.has(key) || Date.now() > deadline) return null;
+    tried.add(key);
     try {
       const fetched = await deps.fetchPage(url);
       if (fetched.status >= 400) {
         checks.push({ kind: "website", method, url, verdict: "unreachable", reasoning: `The site returned HTTP ${fetched.status}.`, signals: { status: fetched.status } });
         return "unreachable" as const;
+      }
+      if (isThirdPartyHost(new URL(fetched.finalUrl).hostname)) {
+        checks.push({ kind: "website", method, url: fetched.finalUrl, verdict: "third_party_only",
+          reasoning: "The address redirects to a third-party profile or directory.", signals: {} });
+        return "third_party_only" as const;
       }
       const page = extractPage(fetched, lead.country);
       const assessment = assessOwnership(lead, page);
@@ -212,11 +240,22 @@ export async function verifyBusiness(lead: LeadFacts, deps: VerifyDeps): Promise
     } else {
       const outcome = await inspect(lead.website, "source_link");
       sourceOutcome = outcome === "owned" ? "owned" : outcome === "parked" ? "parked" : outcome === "unrelated" ? "unrelated" :
-        outcome === "ambiguous" ? "ambiguous" : "unreachable";
+        outcome === "ambiguous" ? "ambiguous" : outcome === "third_party_only" ? "third_party_only" : "unreachable";
     }
   }
 
-  // 2. Likely domains derived from the business name.
+  // 2. Previously discovered candidates. Recheck the actual page before accepting ownership.
+  if (!owned) {
+    for (const candidate of [...new Set(lead.websiteCandidates ?? [])].slice(0, 5)) {
+      if (owned || Date.now() >= deadline) break;
+      let url: URL;
+      try { url = new URL(candidate); } catch { continue; }
+      if (!/^https?:$/.test(url.protocol) || isThirdPartyHost(url.hostname)) continue;
+      await inspect(url.href, "source_link");
+    }
+  }
+
+  // 3. Likely domains derived from the business name.
   if (!owned) {
     for (const domain of domainCandidates(lead.name, lead.country)) {
       if (Date.now() > deadline || owned) break;
@@ -225,7 +264,7 @@ export async function verifyBusiness(lead: LeadFacts, deps: VerifyDeps): Promise
     }
   }
 
-  // 3. Web search (Google through Gemini, or Brave), skipping directories and social platforms. Every site found
+  // 4. Web search (Google through Gemini, or Brave), skipping directories and social platforms. Every site found
   //    is visited and must pass the same ownership test. When Gemini names a website the page check cannot
   //    confirm, OpenRouter gives a second opinion and the lead is held for review rather than called a prospect.
   if (!owned && deps.search && Date.now() < deadline) {
@@ -270,7 +309,7 @@ export async function verifyBusiness(lead: LeadFacts, deps: VerifyDeps): Promise
     }
   }
 
-  // 4. Contact pages on the verified site.
+  // 5. Contact pages on the verified site.
   const found = owned as { page: PageEvidence; url: string } | null;
   const sitePages: PageEvidence[] = found ? [found.page] : [];
   if (found) {

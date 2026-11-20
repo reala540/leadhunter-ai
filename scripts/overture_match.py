@@ -20,6 +20,7 @@ from pathlib import Path
 BUCKET = "overturemaps-us-west-2"
 LICENSE = "CDLA-Permissive-2.0 / Apache-2.0 / CC0 (per source)"
 ATTRIBUTION = "© Overture Maps Foundation"
+HOSTED_SITE_DOMAINS = json.loads((Path(__file__).resolve().parent.parent / "data" / "hosted_site_domains.json").read_text())
 THIRD_PARTY = tuple(json.loads((Path(__file__).resolve().parent.parent / "data" / "third_party_hosts.json").read_text()))
 STOPWORDS = {"the", "and", "of", "ltd", "limited", "llc", "inc", "co", "company", "corp", "plc", "llp", "pty", "a", "an", "at",
              "on", "in", "by", "&", "atx", "tx"}
@@ -39,7 +40,8 @@ def latest_release(fetch=urllib.request.urlopen) -> str:
 
 def is_third_party(url: str) -> bool:
     host = re.sub(r"^https?://", "", url.strip().lower()).split("/")[0].split(":")[0].removeprefix("www.").rstrip(".")
-    return any(host == domain or host.endswith("." + domain) for domain in THIRD_PARTY)
+    hosted = any(host.endswith("." + domain) for domain in HOSTED_SITE_DOMAINS)
+    return not hosted and any(host == domain or host.endswith("." + domain) for domain in THIRD_PARTY)
 
 
 def normalize_name(name: str) -> str:
