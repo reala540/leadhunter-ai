@@ -479,7 +479,8 @@ def main() -> int:
                     download(url, pbf)
                     break
                 except (urllib.error.URLError, TimeoutError, RuntimeError, subprocess.CalledProcessError) as error:
-                    log(f"Extract download attempt {attempt} failed: {error}")
+                    where = getattr(error, "url", None) or getattr(error, "filename", None)
+                    log(f"Extract download attempt {attempt} failed: {error}" + (f" (final address {where})" if where and where != url else ""))
                     if attempt == len(sources):
                         print(f"::error::Extract download failed for {args.region}: {error}", file=sys.stderr)
                         raise
