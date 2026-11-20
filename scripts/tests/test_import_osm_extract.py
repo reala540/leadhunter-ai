@@ -179,6 +179,27 @@ class ImporterTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             importer.fit_budget(places, 0)
 
+    def test_overture_only_backup_uses_overture_boundaries(self):
+        from shapely.geometry import box
+        areas = [("region", "r1", "Texas", box(0, 0, 10, 10)), ("county", "c1", "Travis County", box(0, 0, 5, 10)),
+                 ("county", "c2", "Denverish", box(5, 0, 10, 10)), ("locality", "l1", "Austin", box(1, 1, 3, 3))]
+        stats = importer.Counter()
+        places = importer.overture_only_places(importer.REGIONS["us-texas"], "2026-11-18.0", 100, stats,
+                                               loader=lambda *args: iter(fake_overture()), areas_loader=lambda *args: areas)
+        by_name = {p["name"]: p for p in places}
+        self.assertEqual((by_name["Glow Nails"]["city_name"], by_name["Glow Nails"]["county_name"]), ("Austin", "Travis County"))
+        self.assertEqual(by_name["Glow Nails"]["city_id"], "ovt:l1")
+        self.assertNotIn("Has Site Nails", by_name, "a business with its own website is not added")
+        self.assertNotIn("Okie Nails", by_name)
+        self.assertEqual(stats["overture_only"], 1)
+        other = [dict(row, id="ovt-city", name="City County Cuts", lat=7.0, lon=7.0, phones=["+15125550177"]) for row in fake_overture()[:1]]
+        other[0]["websites"] = ["https://citycuts.square.site/"]
+        other[0]["category"] = "barber"
+        kept = importer.overture_only_places(importer.REGIONS["us-texas"], "2026-11-18.0", 100, importer.Counter(),
+                                             loader=lambda *args: iter(other), areas_loader=lambda *args: areas)
+        self.assertEqual(kept[0]["city_name"], "Denverish", "a consolidated city-county is used as the city")
+        self.assertEqual(kept[0]["overture_websites"], ["https://citycuts.square.site/"], "free-builder sites are kept for the upgrade check")
+
     def test_overture_identity_matches_the_app(self):
         expected = subprocess.run(["node", "-e", "const c=require('crypto');console.log(c.createHash('sha256').update(JSON.stringify(['overture','ovt-1'])).digest('hex'))"],
                                   capture_output=True, text=True, check=True).stdout.strip()

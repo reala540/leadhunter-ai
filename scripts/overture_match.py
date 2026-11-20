@@ -38,6 +38,11 @@ def latest_release(fetch=urllib.request.urlopen) -> str:
     return releases[-1]
 
 
+def is_builder_site(url: str) -> bool:
+    host = re.sub(r"^https?://", "", url.strip().lower()).split("/")[0].split(":")[0].removeprefix("www.").rstrip(".")
+    return any(host.endswith("." + domain) for domain in HOSTED_SITE_DOMAINS)
+
+
 def is_third_party(url: str) -> bool:
     host = re.sub(r"^https?://", "", url.strip().lower()).split("/")[0].split(":")[0].removeprefix("www.").rstrip(".")
     hosted = any(host.endswith("." + domain) for domain in HOSTED_SITE_DOMAINS)
@@ -170,7 +175,7 @@ def in_region(row: dict, country: str, subdivision_code: str) -> bool:
 
 
 def discover(rows, matched_ids: set[str], known_phones: set[str], country: str, subdivision_code: str,
-             min_confidence: float = 0.9, limit: int = 5000) -> list[dict]:
+             min_confidence: float = 0.9, limit: int = 5000, allow_builder_sites: bool = False) -> list[dict]:
     """Overture businesses that OpenStreetMap lacks and that could need a website: open, in an app category,
     confident, reachable by email or phone, and without a website of their own. Emails first."""
     found = []
@@ -183,7 +188,8 @@ def discover(rows, matched_ids: set[str], known_phones: set[str], country: str, 
         if row.get("brand"):
             continue  # part of a chain
         websites = [w for w in (row.get("websites") or []) if w]
-        if any(not is_third_party(w) for w in websites):
+        own = [w for w in websites if not is_third_party(w)]
+        if own and not (allow_builder_sites and all(is_builder_site(w) for w in own)):
             continue
         emails = sorted({e.strip().lower() for e in (row.get("emails") or []) if e and EMAIL.fullmatch(e.strip())})
         phones = [p for p in (row.get("phones") or []) if p]
@@ -191,7 +197,7 @@ def discover(rows, matched_ids: set[str], known_phones: set[str], country: str, 
             continue
         if any(phone_digits(p) in known_phones for p in phones if phone_digits(p)):
             continue  # the same business is already stored from OpenStreetMap
-        found.append({**row, "app_category": category, "clean_emails": emails, "clean_phones": phones,
+        found.append({**row, "app_category": category, "clean_emails": emails, "clean_phones": phones, "builder_sites": own,
                       "socials": [s for s in (row.get("socials") or []) if s] + [w for w in websites if is_third_party(w)]})
     found.sort(key=lambda row: (not row["clean_emails"], -(row.get("confidence") or 0), row["id"]))
     return found[:limit]
@@ -249,3 +255,32 @@ def load_overture(release: str, bbox: tuple[float, float, float, float], country
                 "address": ", ".join(part for part in (address.get("freeform"), address.get("postcode")) if part),
                 "locality": address.get("locality"),
             }
+
+
+def load_division_areas(release: str, country: str, subdivision_code: str):
+    """Overture's boundaries for one state/province: the region itself, its counties and its localities (cities and
+    towns), as (subtype, id, name, shapely geometry). Used when no OpenStreetMap extract is available."""
+    import pyarrow.compute as pc
+    import pyarrow.dataset as ds
+    import pyarrow.fs as pafs
+    from shapely import from_wkb
+
+    kwargs = {"anonymous": True, "region": "us-west-2"}
+    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+    if proxy:
+        kwargs["proxy_options"] = proxy
+    if os.environ.get("AWS_CA_BUNDLE"):
+        kwargs["tls_ca_file_path"] = os.environ["AWS_CA_BUNDLE"]
+    fs = pafs.S3FileSystem(**kwargs)
+    base = f"{BUCKET}/release/{release}/theme=divisions/type=division_area/"
+    files = [info.path for info in fs.get_file_info(pafs.FileSelector(base)) if info.type == pafs.FileType.File]
+    table = ds.dataset(files, filesystem=fs, format="parquet").to_table(
+        columns=["id", "subtype", "names", "geometry", "is_land"],
+        filter=(pc.field("country") == country) & (pc.field("region") == subdivision_code)
+        & pc.field("subtype").isin(["region", "county", "locality"]))
+    areas = []
+    for row in table.to_pylist():
+        if row.get("is_land") is False or not row.get("geometry"):
+            continue
+        areas.append((row["subtype"], row["id"], (row.get("names") or {}).get("primary") or "", from_wkb(row["geometry"])))
+    return areas

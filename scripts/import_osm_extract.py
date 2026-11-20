@@ -20,6 +20,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import re
 import os
 import subprocess
 import sys
@@ -241,24 +242,8 @@ def overture_step(region: dict, release: str, limit: int, stats: Counter, loader
             matched.add(match["overture_id"])
             phones.update(d for d in (om.phone_digits(x) for x in match["overture_phones"]) if d)
             place.update({field: match[field] for field in OVERTURE_FIELDS if field in match})
-        extra = []
-        for row in om.discover(rows, matched, phones, region["country"], region["subdivision_code"], limit=limit):
-            social = row["socials"][0] if row["socials"] else None
-            source_url = f"https://explore.overturemaps.org/#17/{row['lat']:.5f}/{row['lon']:.5f}"
-            extra.append({
-                "source": "overture", "source_id": row["id"], "source_url": source_url, "identity": identity_for(row["id"], "overture"),
-                "name": row["name"].strip()[:300], "category": row["app_category"], "country": region["country"],
-                "subdivision_code": region["subdivision_code"], "subdivision_name": region["name"],
-                "address": (row.get("address") or "")[:500], "phone": (row["clean_phones"] or [None])[0],
-                "email": (row["clean_emails"] or [None])[0], "website": social[:2048] if social else None,
-                "website_status": "third_party_only" if social else "unknown",
-                "lat": round(row["lat"], 6), "lon": round(row["lon"], 6), "observed_at": now,
-                "overture_id": row["id"], "overture_name": row["name"], "overture_match": "source", "overture_websites": [],
-                "overture_socials": row["socials"], "overture_phones": row["clean_phones"], "overture_emails": row["clean_emails"],
-                "overture_sources": sorted({s for s in (row.get("sources") or []) if s}), "overture_status": row.get("operating_status"),
-                "overture_checked_at": now,
-            })
-        return extra
+        return [overture_place(row, region, now) for row in
+                om.discover(rows, matched, phones, region["country"], region["subdivision_code"], limit=limit, allow_builder_sites=True)]
     return run
 
 
@@ -270,6 +255,68 @@ def is_builder_site(url: str) -> bool:
     decides whether it is a website-upgrade lead."""
     host = (urlparse(url if "://" in url else "https://" + url).hostname or "").lower().rstrip(".")
     return any(host.endswith("." + domain) for domain in HOSTED_SITE_DOMAINS)
+
+
+def overture_place(row: dict, region: dict, now: str) -> dict:
+    """A business found only in Overture Maps, as a catalogue record."""
+    social = row["socials"][0] if row["socials"] else None
+    return {
+        "source": "overture", "source_id": row["id"], "source_url": f"https://explore.overturemaps.org/#17/{row['lat']:.5f}/{row['lon']:.5f}",
+        "identity": identity_for(row["id"], "overture"), "name": row["name"].strip()[:300], "category": row["app_category"],
+        "country": region["country"], "subdivision_code": region["subdivision_code"], "subdivision_name": region["name"],
+        "address": (row.get("address") or "")[:500], "phone": (row["clean_phones"] or [None])[0],
+        "email": (row["clean_emails"] or [None])[0], "website": social[:2048] if social else None,
+        "website_status": "third_party_only" if social else "unknown",
+        "lat": round(row["lat"], 6), "lon": round(row["lon"], 6), "observed_at": now,
+        "overture_id": row["id"], "overture_name": row["name"], "overture_match": "source", "overture_websites": row.get("builder_sites") or [],
+        "overture_socials": row["socials"], "overture_phones": row["clean_phones"], "overture_emails": row["clean_emails"],
+        "overture_sources": sorted({s for s in (row.get("sources") or []) if s}), "overture_status": row.get("operating_status"),
+        "overture_checked_at": now,
+    }
+
+
+def overture_only_places(region: dict, release: str, limit: int, stats: Counter, loader=None, areas_loader=None) -> list[dict]:
+    """Backup when no OpenStreetMap extract can be downloaded: the region's businesses from Overture Maps alone,
+    placed in counties and cities using Overture's own boundaries."""
+    import overture_match as om
+    from shapely.ops import unary_union
+
+    areas = (areas_loader or om.load_division_areas)(release, region["country"], region["subdivision_code"])
+    regions = [geometry for subtype, _, _, geometry in areas if subtype == "region"]
+    if not regions:
+        raise RuntimeError(f"Overture has no boundary for {region['name']}")
+    region_shape = unary_union(regions)
+    trees = {}
+    for kind in ("county", "locality"):
+        items = [(geometry, area_id, name) for subtype, area_id, name, geometry in areas if subtype == kind]
+        trees[kind] = (STRtree([item[0] for item in items]), items)
+
+    def containing(kind: str, point):
+        tree, items = trees[kind]
+        hits = tree.query(point, predicate="within") if items else []
+        return min((items[i] for i in hits), key=lambda item: item[0].area) if len(hits) else None
+
+    started = time.time()
+    rows = list((loader or om.load_overture)(release, region_shape.bounds, region["country"], region["subdivision_code"]))
+    log(f"Loaded {len(rows)} Overture places and {len(areas)} boundaries in {time.time() - started:.0f}s")
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    places = []
+    for row in om.discover(rows, set(), set(), region["country"], region["subdivision_code"], limit=limit, allow_builder_sites=True):
+        point = Point(row["lon"], row["lat"])
+        if not region_shape.covers(point):
+            stats["outside_region"] += 1
+            continue
+        place = overture_place(row, region, now)
+        county, city = containing("county", point), containing("locality", point)
+        if not city and county and not re.search(r"\b(county|parish|borough|census area|municipality)\b", county[2], re.I):
+            city = county  # a consolidated city-county such as Denver or San Francisco
+        place.update({"county_name": county[2] if county else None, "city_id": f"ovt:{city[1]}" if city else None,
+                      "city_name": city[2] if city else None})
+        places.append(place)
+    stats["places"] = len(places)
+    stats["overture_added"] = len(places)
+    stats["overture_only"] = 1
+    return places
 
 
 def possible_prospects(places: list[dict], stats: Counter, chain_size: int = 5) -> list[dict]:
@@ -429,15 +476,17 @@ def fit_budget(places: list[dict], room: int) -> list[dict]:
 
 
 def load(database_url: str, region_key: str, region: dict, places: list[dict], timestamp: str | None, min_ratio: float,
-         source_records: int | None = None, overture: bool = False) -> int:
+         source_records: int | None = None, overture: bool = False, overture_only: bool = False) -> int:
     import psycopg
 
     with psycopg.connect(database_url, autocommit=True) as conn:
         dataset_id = conn.execute(
             """insert into public.datasets (source, region, region_name, source_url, source_timestamp, license, attribution, source_records)
                values ('osm_extract', %s, %s, %s, %s, %s, %s, %s) returning id""",
-            (region_key, region["name"], region["url"], timestamp, LICENSE + (OVERTURE_LICENSE if overture else ""),
-             ATTRIBUTION + (OVERTURE_ATTRIBUTION if overture else ""), source_records)).fetchone()[0]
+            (region_key, region["name"], region["url"], timestamp,
+             OVERTURE_LICENSE.lstrip("; ") if overture_only else LICENSE + (OVERTURE_LICENSE if overture else ""),
+             OVERTURE_ATTRIBUTION.lstrip("; ") if overture_only else ATTRIBUTION + (OVERTURE_ATTRIBUTION if overture else ""),
+             source_records)).fetchone()[0]
         log(f"Dataset {dataset_id} loading")
         try:
             with conn.transaction():
@@ -469,6 +518,9 @@ def main() -> int:
     parser.add_argument("--overture-release", help="Overture release (default: latest)")
     parser.add_argument("--overture-limit", type=int, default=3000, help="Most Overture-only businesses to add per region")
     parser.add_argument("--keep-all", action="store_true", help="Store every business, not only possible prospects")
+    parser.add_argument("--overture-only", action="store_true", help="Import from Overture Maps alone (no OpenStreetMap extract)")
+    parser.add_argument("--overture-backup-limit", type=int, default=8000,
+                        help="Most businesses to add per region when importing from Overture alone")
     parser.add_argument("--input", type=Path, help="Use a local .osm.pbf instead of downloading")
     parser.add_argument("--dry-run", action="store_true", help="Process without writing to the database")
     parser.add_argument("--max-records", type=int, default=250_000, help="Refuse loads larger than this (free-tier guard)")
@@ -495,7 +547,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         pbf = args.input
-        if not pbf:
+        if not pbf and not args.overture_only:
             pbf = work / "extract.osm.pbf"
             log(f"Downloading {region['url']}")
             # Geofabrik briefly serves 404s while it publishes new extracts; wait, then try the OpenStreetMap France
@@ -515,28 +567,44 @@ def main() -> int:
                     where = getattr(error, "url", None) or getattr(error, "filename", None)
                     log(f"Extract download attempt {attempt} failed: {error}" + (f" (final address {where})" if where and where != url else ""))
                     if attempt == len(sources):
-                        print(f"::error::Extract download failed for {args.region}: {error}", file=sys.stderr)
-                        raise
+                        if not overture_backup_allowed(args, database_url):
+                            print(f"::error::Extract download failed for {args.region}: {error}", file=sys.stderr)
+                            raise
+                        print(f"::warning::OpenStreetMap extract unavailable for {args.region} ({error}); importing from Overture Maps only.",
+                              file=sys.stderr)
+                        pbf = None
+                        break
                     time.sleep(30 * attempt)
-        log(f"Extract size {pbf.stat().st_size / 1e6:.1f} MB")
-        timestamp = source_timestamp(pbf)
-        log(f"Source timestamp {timestamp}")
-        features = filter_and_export(pbf, work)
-        observed_at = timestamp or dt.datetime.now(dt.timezone.utc).isoformat()
         stats_overture: Counter = Counter()
-        extra = None
-        if not args.no_overture:
+        timestamp = None
+        if pbf is None or args.overture_only:
+            # Backup: Overture Maps alone, with Overture's own county and city boundaries.
             import overture_match
             release = args.overture_release or overture_match.latest_release()
-            log(f"Overture release {release}")
-            extra = overture_step(region, release, args.overture_limit, stats_overture)
-        try:
-            places, stats = build_places(features, region, observed_at, extra)
-        except RuntimeError as error:
-            print(f"::error::{error}", file=sys.stderr)
-            raise
+            log(f"Overture-only import, release {release}")
+            places = overture_only_places(region, release, args.overture_backup_limit, stats_overture)
+            stats = Counter()
+            region = {**region, "url": f"https://docs.overturemaps.org/release/{release}"}
+        else:
+            log(f"Extract size {pbf.stat().st_size / 1e6:.1f} MB")
+            timestamp = source_timestamp(pbf)
+            log(f"Source timestamp {timestamp}")
+            features = filter_and_export(pbf, work)
+            observed_at = timestamp or dt.datetime.now(dt.timezone.utc).isoformat()
+            extra = None
+            if not args.no_overture:
+                import overture_match
+                release = args.overture_release or overture_match.latest_release()
+                log(f"Overture release {release}")
+                extra = overture_step(region, release, args.overture_limit, stats_overture)
+            try:
+                places, stats = build_places(features, region, observed_at, extra)
+            except RuntimeError as error:
+                print(f"::error::{error}", file=sys.stderr)
+                raise
     stats.update(stats_overture)
-    source_records = stats["places"] - stats["overture_added"]
+    overture_only = bool(stats.get("overture_only"))
+    source_records = stats["places"] - stats["overture_added"] if not overture_only else stats["places"]
     if not args.keep_all:
         places = possible_prospects(places, stats)
 
@@ -554,8 +622,22 @@ def main() -> int:
     if args.dry_run:
         log("Dry run: nothing written")
         return 0
-    load(database_url, args.region, region, places, timestamp, args.min_ratio, source_records, not args.no_overture)
+    load(database_url, args.region, region, places, timestamp, args.min_ratio, source_records, not args.no_overture,
+         overture_only=overture_only)
     return 0
+
+
+def overture_backup_allowed(args, database_url: str) -> bool:
+    """Use the Overture-only backup only for regions not stored yet: a stored region keeps its existing data
+    (which includes OpenStreetMap businesses) until the extract can be downloaded again."""
+    if args.no_overture:
+        return False
+    if not database_url or args.dry_run:
+        return True
+    import psycopg
+    with psycopg.connect(database_url) as conn:
+        stored = conn.execute("select 1 from public.datasets where region = %s and status = 'active'", (args.region,)).fetchone()
+    return stored is None
 
 
 def due_regions(database_url: str, limit: int, refresh_days: int) -> list[str]:
