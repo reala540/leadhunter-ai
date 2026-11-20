@@ -109,6 +109,17 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       {findings.length > 1 && <details className="text-sm"><summary>Earlier findings ({findings.length - 1})</summary>
         <ul className="mt-2 list-disc space-y-1 pl-5">{findings.slice(1).map((finding) => <li key={finding.id}>{day(finding.checked_at)} · {finding.reasoning}</li>)}</ul></details>}
     </section>
+    {lead.website_verdict === "upgrade" && (() => {
+      const upgrade = (checks.data ?? []).find((check) => check.verdict === "upgrade");
+      const items: string[] = (upgrade?.reasoning ?? "").split("Improvements: ")[1]?.split(/(?<=\.)\s+/).filter(Boolean) ?? [];
+      return <section className="panel space-y-2">
+        <h2>Website upgrade lead</h2>
+        <p className="text-sm">This business has a basic site on a free website builder{lead.verified_website ? <>: <a href={publicLink(lead.verified_website) ?? "#"} target="_blank" rel="noreferrer">{lead.verified_website}</a></> : null}.
+          Emails to it offer an upgrade and mention these specific improvements — never “I couldn&apos;t find your website”.</p>
+        {items.length ? <ul className="list-disc pl-5 text-sm">{items.map((item) => <li key={item}>{item}</li>)}</ul> : <p className="notice text-sm">No specific improvement is recorded, so no upgrade email can be drafted.</p>}
+      </section>;
+    })()}
+
     <section className="panel space-y-3" id="outreach">
       <h2>Outreach</h2>
       {lead.review_status !== "qualified" && <div className="notice actions text-sm"><span>Emails can only be approved for qualified leads.</span>

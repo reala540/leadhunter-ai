@@ -57,7 +57,8 @@ export default async function Discover({ searchParams }: { searchParams: Promise
     !active.some((current) => current.source === dataset.source && current.region === dataset.region && (current.finished_at ?? "") > dataset.started_at));
   const counts = enrichment.counts;
   const found = (counts.likely_prospect ?? 0) + (counts.social_only ?? 0) + (counts.broken_website ?? 0);
-  const prospectTotal = found + (counts.needs_review ?? 0) + (counts.unchecked ?? 0);
+  const waiting = (counts.unchecked ?? 0) + (counts.check_incomplete ?? 0);
+  const prospectTotal = found + (counts.needs_review ?? 0) + waiting;
   const latest = active.map((dataset) => dataset.finished_at ?? "").sort().at(-1) ?? null;
   const date = (value: string | null) => value ? value.slice(0, 10) : "—";
   const query = filterQuery(filters);
@@ -89,7 +90,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       <h2 id="coverage-heading">Business data</h2>
       <p><strong>{prospectTotal.toLocaleString()} possible prospects</strong> in {active.length} region{active.length === 1 ? "" : "s"} ·{" "}
         {enrichment.withEmail.toLocaleString()} with an email · updated {date(latest)}</p>
-      <p className="text-sm">No website found: {found.toLocaleString()} · Waiting for a website check: {(enrichment.counts.unchecked ?? 0).toLocaleString()}</p>
+      <p className="text-sm">No website found: {found.toLocaleString()} · Website upgrades: {(counts.website_upgrade ?? 0).toLocaleString()} · Needs review: {(counts.needs_review ?? 0).toLocaleString()} · Waiting for a website check: {waiting.toLocaleString()}</p>
       {failures.slice(0, 1).map((dataset) => <p key={dataset.id} className="notice text-sm">
         The latest {dataset.region_name} update failed; the previous data is still used.
       </p>)}

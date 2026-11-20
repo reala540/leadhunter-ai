@@ -47,16 +47,19 @@ def finish_run(conn, run_id, status: str, processed: int, summary: dict, error: 
 
 
 async def run_webcheck(conn, limit: int, max_age_days: int, concurrency: int, region: str | None = None) -> dict:
-    """Check the businesses most in need of a website check across every stored region: never checked first,
-    then those reachable by email, then phone; each is re-checked after max_age_days."""
+    """Check the businesses most in need of a website check across every stored region: never checked first, then
+    checks that did not finish (retried up to MAX_ATTEMPTS times, at least 6 hours apart), then the oldest; email
+    before phone. Each completed check is repeated after max_age_days."""
     rows = conn.execute("""
         select p.identity, p.name, p.country, coalesce(p.city_name, p.county_name, ''), p.address, p.phone, p.website,
-               p.overture_websites, p.overture_phones, p.overture_socials, p.email
+               p.overture_websites, p.overture_phones, p.overture_socials, p.email, p.category
         from public.places p join public.datasets d on d.id = p.dataset_id
         where d.status = 'active' and (%s::text is null or d.region = %s) and p.prospect_status <> 'closed'
-          and (p.web_checked_at is null or p.web_checked_at < now() - make_interval(days => %s))
-        order by p.web_checked_at asc nulls first, p.contact_rank, p.identity
-        limit %s""", (region, region, max_age_days, limit)).fetchall()
+          and (p.web_checked_at is null
+               or (p.web_status is distinct from 'incomplete' and p.web_checked_at < now() - make_interval(days => %s))
+               or (p.web_status = 'incomplete' and p.web_attempts < %s and p.web_checked_at < now() - interval '6 hours'))
+        order by (p.web_checked_at is null) desc, (p.web_status = 'incomplete') desc, p.contact_rank, p.web_checked_at, p.identity
+        limit %s""", (region, region, max_age_days, MAX_ATTEMPTS, limit)).fetchall()
     seen: set[str] = set()
     rows = [row for row in rows if not (row[0] in seen or seen.add(row[0]))]
     log(f"Website check: {len(rows)} businesses due (limit {limit})")
@@ -70,22 +73,29 @@ async def run_webcheck(conn, limit: int, max_age_days: int, concurrency: int, re
             for start in range(0, len(rows), 400):
                 batch = rows[start:start + 400]
                 businesses = [{"identity": r[0], "name": r[1], "country": r[2], "city": r[3], "address": r[4], "phone": r[5],
-                               "website": r[6], "overture_websites": r[7] or [], "phones": r[8] or [], "overture_socials": r[9] or [], "email": r[10]} for r in batch]
+                               "website": r[6], "overture_websites": r[7] or [], "phones": r[8] or [], "overture_socials": r[9] or [], "email": r[10],
+                               "category": r[11]} for r in batch]
                 results = await asyncio.gather(*(checker.check(b) for b in businesses))
                 now = dt.datetime.now(dt.timezone.utc)
                 # Detailed signals are kept only where a person may need to look (unclear or broken sites).
                 records = [(b["identity"], o["status"], o["url"], o["reason"],
-                            Jsonb(o["signals"]) if o["status"] in ("ambiguous", "broken") else None, now)
+                            Jsonb(o["signals"]) if o["status"] in ("ambiguous", "broken") else None, now, o.get("improvements") or None)
                            for b, o in zip(businesses, results)]
                 stats.update(o["status"] for o in results)
                 with conn.transaction(), conn.cursor() as cursor:
-                    cursor.executemany("""insert into public.place_checks (identity, web_status, web_url, web_reason, web_signals, web_checked_at)
-                        values (%s, %s, %s, %s, %s, %s)
+                    # An incomplete check counts an attempt and keeps any earlier finding's details out of the way;
+                    # a finished check resets the count.
+                    cursor.executemany("""insert into public.place_checks (identity, web_status, web_url, web_reason, web_signals, web_checked_at,
+                          web_improvements, web_attempts)
+                        values (%s, %s, %s, %s, %s, %s, %s, case when %s = 'incomplete' then 1 else 0 end)
                         on conflict (identity) do update set web_status = excluded.web_status, web_url = excluded.web_url,
-                          web_reason = excluded.web_reason, web_signals = excluded.web_signals, web_checked_at = excluded.web_checked_at""",
-                                       records)
-                    cursor.executemany("""update public.places set web_status = %s, web_url = %s, web_reason = %s, web_checked_at = %s
-                        where identity = %s""", [(r[1], r[2], r[3], r[5], r[0]) for r in records])
+                          web_reason = excluded.web_reason, web_signals = excluded.web_signals, web_checked_at = excluded.web_checked_at,
+                          web_improvements = excluded.web_improvements,
+                          web_attempts = case when excluded.web_status = 'incomplete' then place_checks.web_attempts + 1 else 0 end""",
+                                       [(*r, r[1]) for r in records])
+                    cursor.executemany("""update public.places set web_status = %s, web_url = %s, web_reason = %s, web_checked_at = %s,
+                          web_improvements = %s, web_attempts = case when %s = 'incomplete' then web_attempts + 1 else 0 end
+                        where identity = %s""", [(r[1], r[2], r[3], r[5], r[6], r[1], r[0]) for r in records])
                 done += len(batch)
                 conn.execute("update public.enrichment_runs set processed = %s, summary = %s where id = %s", (done, Jsonb(dict(stats)), run_id))
                 log(f"Checked {done}/{len(rows)}: {dict(stats)}")
@@ -97,6 +107,7 @@ async def run_webcheck(conn, limit: int, max_age_days: int, concurrency: int, re
         raise
 
 
+MAX_ATTEMPTS = 3
 LEAD_VERDICTS = {"owned": "owned", "exists": "owned", "broken": "unreachable", "ambiguous": "ambiguous"}
 
 
@@ -105,7 +116,7 @@ async def run_lead_checks(conn, limit: int, concurrency: int) -> dict:
     Leads with a finding you recorded, or marked poor fit / do not contact, are left alone."""
     rows = conn.execute("""
         select b.id, b.owner_id, b.name, b.country, b.city, b.address, b.phone, b.website, b.website_status,
-               b.email, catalogue.web_url, catalogue.overture_websites, catalogue.overture_socials
+               b.email, catalogue.web_url, catalogue.overture_websites, catalogue.overture_socials, b.category
         from public.businesses b
         left join lateral (
             select p.web_url, p.overture_websites, p.overture_socials
@@ -128,18 +139,26 @@ async def run_lead_checks(conn, limit: int, concurrency: int) -> dict:
                 results = await asyncio.gather(*(checker.check({"identity": str(r[0]), "name": r[2], "country": r[3], "city": r[4], "address": r[5],
                                                                 "phone": r[6], "website": r[7], "email": r[9],
                                                                 "overture_websites": [r[10], *(r[11] or [])],
-                                                                "overture_socials": r[12] or []}) for r in batch))
+                                                                "overture_socials": r[12] or [], "category": r[13]}) for r in batch))
                 now = dt.datetime.now(dt.timezone.utc)
                 with conn.transaction(), conn.cursor() as cursor:
                     for row, outcome in zip(batch, results):
-                        verdict = LEAD_VERDICTS.get(outcome["status"]) or ("third_party_only" if row[8] == "third_party_only" else "no_website_found")
+                        if outcome["status"] == "incomplete":
+                            stats["incomplete"] += 1  # left unchecked: tried again tomorrow night
+                            continue
+                        improvements = outcome.get("improvements") or []
+                        verdict = "upgrade" if outcome["status"] == "owned" and improvements else \
+                            LEAD_VERDICTS.get(outcome["status"]) or ("third_party_only" if row[8] == "third_party_only" else "no_website_found")
                         stats[verdict] += 1
+                        reasoning = "Overnight check: " + (outcome["reason"] or verdict)
+                        if improvements:
+                            reasoning += " Basic free-builder website. Improvements: " + " ".join(improvements)
                         cursor.execute("""insert into public.verification_checks (owner_id, business_id, kind, method, url, verdict, reasoning, signals, checked_at)
                                           values (%s, %s, 'website', 'bulk_check', %s, %s, %s, %s, %s)""",
-                                       (row[1], row[0], outcome["url"], verdict, ("Overnight check: " + (outcome["reason"] or verdict))[:2000], Jsonb({}), now))
+                                       (row[1], row[0], outcome["url"], verdict, reasoning[:2000], Jsonb({"improvements": improvements} if improvements else {}), now))
                         cursor.execute("""update public.businesses set website_verdict = %s, verified_website = %s, verified_at = %s
                                           where id = %s and website_verdict = 'unchecked'""",
-                                       (verdict, outcome["url"] if verdict in ("owned", "ambiguous") else None, now, row[0]))
+                                       (verdict, outcome["url"] if verdict in ("owned", "ambiguous", "upgrade") else None, now, row[0]))
                 log(f"Checked {min(start + 200, len(rows))}/{len(rows)} saved leads: {dict(stats)}")
         finish_run(conn, run_id, "completed", len(rows), dict(stats))
         return dict(stats)

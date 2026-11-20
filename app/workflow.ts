@@ -91,7 +91,7 @@ export async function addContact(form: FormData) {
 // ---------- Verification ----------
 
 async function leadFacts(db: Db, id: string): Promise<LeadFacts | null> {
-  const { data } = await db.from("businesses").select("name,country,city,address,website,website_status,email,phone,identity,verified_website").eq("id", id).maybeSingle();
+  const { data } = await db.from("businesses").select("name,country,city,address,website,website_status,email,phone,identity,verified_website,category").eq("id", id).maybeSingle();
   if (!data) return null;
   const { data: catalogue } = await db.from("active_places")
     .select("web_url,overture_websites,overture_socials").eq("identity", data.identity).limit(1).maybeSingle();
@@ -280,10 +280,24 @@ async function draftForLead(db: Db, businessId: string, regenerate = false) {
     senderSettings(db),
   ]);
   if (!lead) return null;
+  // An upgrade email must point to a specific improvement found on the site; without one, there is nothing to pitch.
+  let improvements: string[] | undefined;
+  if (lead.website_verdict === "upgrade") {
+    improvements = await upgradeImprovements(db, businessId);
+    if (!improvements.length) return { blocked: "no specific improvement is recorded for this website-upgrade lead" } as const;
+  }
   return generateDraft({
     name: lead.name, city: lead.city, category: lead.category, verdict: lead.website_verdict, website: lead.verified_website,
     listedWebsite: lead.website, checkedAt: lead.verified_at, senderName: settings.sender_name, senderBusiness: settings.business_name, offer: settings.offer,
+    improvements,
   }, undefined, regenerate);
+}
+
+async function upgradeImprovements(db: Db, businessId: string): Promise<string[]> {
+  const { data } = await db.from("verification_checks").select("signals").eq("business_id", businessId).eq("verdict", "upgrade")
+    .order("checked_at", { ascending: false }).limit(1).maybeSingle();
+  const list = (data?.signals as { improvements?: unknown } | undefined)?.improvements;
+  return Array.isArray(list) ? list.filter((item): item is string => typeof item === "string").slice(0, 5) : [];
 }
 
 export async function createDraft(form: FormData) {
@@ -296,6 +310,7 @@ export async function createDraft(form: FormData) {
   if (confirmed) return go("/leads/" + id.data, `Not drafted: you confirmed this business has an official website (${confirmed}), so the new-website offer does not apply.`, "error");
   const draft = await draftForLead(db, id.data);
   if (!draft) return go("/leads", "Lead not found.", "error");
+  if ("blocked" in draft) return go("/leads/" + id.data, "Not drafted: " + draft.blocked + ".", "error");
   const { data, error } = await db.from("messages").insert({ owner_id: owner(), business_id: id.data, to_email: email.data,
     subject: draft.subject, body: draft.body, generated_by: draft.generatedBy }).select("id").single();
   if (error || !data) return go("/leads/" + id.data, "Could not save the draft.", "error");
@@ -314,6 +329,7 @@ export async function regenerateDraft(form: FormData) {
 
   const draft = await draftForLead(db, message.business_id, true);
   if (!draft) return go(back, "Could not load the lead for this draft.", "error");
+  if ("blocked" in draft) return go(back, "Not regenerated: " + draft.blocked + ".", "error");
   const { data: saved, error } = await db.from("messages")
     .update({ subject: draft.subject, body: draft.body, generated_by: draft.generatedBy })
     .eq("id", id.data).eq("status", "draft").select("id").maybeSingle();
@@ -590,6 +606,7 @@ export async function saveStoredPlaces(form: FormData) {
 // is not checked twice and phone numbers, emails and social profiles are ready on the lead page.
 const prospectToVerdict: Record<string, string> = {
   has_website: "owned", likely_prospect: "no_website_found", social_only: "third_party_only", broken_website: "unreachable", needs_review: "ambiguous",
+  website_upgrade: "upgrade",
 };
 async function carryOverEvidence(db: Db, places: Place[]) {
   const { data: leads } = await db.from("businesses").select("id,identity,website_verdict,review_status").in("identity", places.map((place) => place.identity));
@@ -607,7 +624,8 @@ async function carryOverEvidence(db: Db, places: Place[]) {
           place.overture_checked_at ? (place.overture_name ? `Overture Maps lists "${place.overture_name}"` +
             (place.overture_websites?.length ? ` with website ${place.overture_websites[0]}` : " without a website of its own") +
             (place.overture_socials?.length ? ` and ${place.overture_socials.length} social profile(s).` : ".") : "No matching Overture Maps record.") : ""]
-          .filter(Boolean).join(" ").slice(0, 2000), signals: {} });
+          .concat(place.web_improvements?.length ? ["Basic free-builder website. Improvements: " + place.web_improvements.join(" ")] : [])
+          .filter(Boolean).join(" ").slice(0, 2000), signals: place.web_improvements?.length ? { improvements: place.web_improvements } : {} });
     }
     if (place.prospect_status === "closed" && lead.review_status === "new") {
       await db.from("businesses").update({ review_status: "poor_fit", notes: "Overture Maps reports this business as permanently closed." }).eq("id", lead.id);
@@ -765,6 +783,7 @@ export async function draftBatch(ids: string[]): Promise<BatchResult> {
     if (lead.review_status !== "qualified") await db.from("businesses").update({ review_status: "qualified" }).eq("id", id);
     const draft = await draftForLead(db, id);
     if (!draft) { result.skipped.push({ name, reason: "could not write the draft" }); continue; }
+    if ("blocked" in draft) { result.skipped.push({ name, reason: draft.blocked }); continue; }
     const { error } = await db.from("messages").insert({ owner_id: owner(), business_id: id, to_email: email,
       subject: draft.subject, body: draft.body, generated_by: draft.generatedBy });
     if (error) result.skipped.push({ name, reason: "could not save the draft" });

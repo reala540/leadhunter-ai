@@ -233,6 +233,16 @@ def overture_step(region: dict, release: str, limit: int, stats: Counter, loader
     return run
 
 
+HOSTED_SITE_DOMAINS = tuple(json.loads((ROOT / "data" / "hosted_site_domains.json").read_text()))
+
+
+def is_builder_site(url: str) -> bool:
+    """A site on a free website builder (Square Online, Wix, WordPress.com...): kept, because the nightly check
+    decides whether it is a website-upgrade lead."""
+    host = (urlparse(url if "://" in url else "https://" + url).hostname or "").lower().rstrip(".")
+    return any(host.endswith("." + domain) for domain in HOSTED_SITE_DOMAINS)
+
+
 def possible_prospects(places: list[dict], stats: Counter, chain_size: int = 5) -> list[dict]:
     """Keep only businesses that could need a website: drop listed websites of their own, closures and chains."""
     from overture_match import normalize_name
@@ -243,7 +253,9 @@ def possible_prospects(places: list[dict], stats: Counter, chain_size: int = 5) 
     names = Counter(chain_key(place["name"]) for place in places)
     kept = []
     for place in places:
-        if place["website_status"] == "website_candidate" or place.get("overture_websites"):
+        own_sites = ([place["website"]] if place["website_status"] == "website_candidate" and place.get("website") else []) + \
+            list(place.get("overture_websites") or [])
+        if own_sites and not all(is_builder_site(url) for url in own_sites):
             stats["dropped_has_website"] += 1
         elif place.get("overture_status") == "permanently_closed":
             stats["dropped_closed"] += 1

@@ -3,11 +3,27 @@ import { z } from "zod";
 export interface DraftFacts {
   name: string; city: string; category: string; verdict: string; website: string | null; listedWebsite: string | null;
   checkedAt: string | null; senderName: string; senderBusiness: string; offer: string;
+  // Website-upgrade leads: the specific improvements found on their free-builder site.
+  improvements?: string[];
 }
 
 const host = (url: string | null) => { try { return url ? new URL(url).hostname.replace(/^www\./, "") : ""; } catch { return ""; } };
 
+// Upgrade leads have a website: the email names what could be better and never says it couldn't be found.
+function upgradeDraft(facts: DraftFacts) {
+  const site = host(facts.website) || "your website";
+  const points = (facts.improvements ?? []).slice(0, 2).map((item) => "- " + item.replace(/\.$/, "")).join("\n");
+  return {
+    subject: `A few ideas for ${facts.name}'s website`.slice(0, 200),
+    body: [`Hi ${facts.name} team,`, `I came across your site (${site}) and had a couple of ideas that could help customers in ${facts.city}:`, points,
+      "I build simple, affordable websites for local businesses and could put together a free preview of an upgraded version for you to look at.",
+      "Would that be useful?",
+      `Thanks,\n${facts.senderName || "[Your name]"}${facts.senderBusiness ? "\n" + facts.senderBusiness : ""}`].join("\n\n"),
+  };
+}
+
 export function templateDraft(facts: DraftFacts) {
+  if (facts.verdict === "upgrade") return upgradeDraft(facts);
   const day = facts.checkedAt ? new Date(facts.checkedAt).toISOString().slice(0, 10) : "recently";
   const listed = host(facts.listedWebsite);
   const observation = {
@@ -31,6 +47,8 @@ const systemPrompt = "You write short, honest, one-to-one cold emails offering w
   "Use only the facts provided. Never invent reviews, statistics, prices, deadlines, mutual connections or claims about the business. " +
   "Plain text, under 120 words, friendly and specific, one clear question at the end, no links, no emojis. " +
   "Do not add an unsubscribe line or postal address; those are appended automatically. Sign off with the sender name and business. " +
+  "If verdict is \"upgrade\", the business already has a basic website: never say you couldn't find a website; mention one or two of " +
+  "the listed improvements (and nothing else about their site) and offer a free preview of an upgraded version. " +
   'Reply with only a JSON object: {"subject": "...", "body": "..."}';
 
 function parseDraft(text: string) {
@@ -88,11 +106,17 @@ export const aiProviders: Provider[] = [
 
 // Optional AI drafting. Models only see verified facts and must not invent claims;
 // if every configured provider fails, the template is used.
+const missingWebsiteClaim = /couldn'?t find|could not find|can'?t find|no website|don'?t have a website|do not have a website|without a website|lack(s|ing)? a website/i;
+
 export async function generateDraft(facts: DraftFacts, request: typeof fetch = fetch, regenerate = false): Promise<{ subject: string; body: string; generatedBy: "template" | "ai" }> {
   const prompt = "Facts (JSON):\n" + JSON.stringify(facts) + (regenerate ? "\nWrite a fresh take with a different opening and closing question." : "");
   for (const provider of aiProviders.filter((candidate) => candidate.configured())) {
     try {
       const draft = parseDraft(await provider.run(prompt, request));
+      if (draft && facts.verdict === "upgrade" && missingWebsiteClaim.test(draft.subject + " " + draft.body)) {
+        console.error(JSON.stringify({ event: "ai_draft_rejected", provider: provider.name, reason: "upgrade lead described as having no website" }));
+        continue;
+      }
       if (draft) return { ...draft, generatedBy: "ai" };
       console.error(JSON.stringify({ event: "ai_draft_invalid", provider: provider.name }));
     } catch (error) {

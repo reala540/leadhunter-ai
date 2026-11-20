@@ -124,6 +124,46 @@ class Page:
     text: str = ""
     phones: set[str] = field(default_factory=set)
     parked: bool = False
+    features: dict = field(default_factory=dict)
+
+
+# Categories where customers expect to book online.
+BOOKING_CATEGORIES = {"hairdresser", "barber", "beauty_salon", "dentist", "car_repair", "gym", "veterinary", "car_wash",
+                      "photographer", "tailor", "restaurant"}
+
+
+def page_features(body: str) -> dict:
+    """What a page offers, read from the whole HTML (including data used by JavaScript-built pages), so a feature
+    is only reported missing when it appears nowhere in the page."""
+    lower = body.lower()
+    return {
+        "mobile_layout": bool(re.search(r"<meta[^>]+name=[\"']viewport[\"']", body, re.I)),
+        "tap_to_call": "tel:" in lower,
+        "online_booking": bool(re.search(r"\b(book(ing)?|appointment|schedule|reserv(e|ation)|squareup\.com/appointments|calendly|vagaro|booksy|"
+                                         r"opentable|resy|fresha|styleseat|setmore|acuity)\b", lower)),
+        "services_listed": bool(re.search(r"\b(services?|menu|prices?|pricing|treatments?|packages?)\b|\$\s?\d", lower)),
+        "hours_shown": bool(re.search(r"\b(hours|open(ing)? times|mon(day)?|tue(sday)?|wed(nesday)?|thu(rsday)?|fri(day)?|sat(urday)?|sun(day)?)\b", lower)),
+        "readable": len(body) > 2_000,
+    }
+
+
+def site_improvements(page: Page, category: str | None) -> list[str]:
+    """Specific, checkable improvements for a confirmed site built on a free website builder."""
+    features = page.features
+    if not features.get("readable"):
+        return []  # too little to judge: never pitch on a guess
+    found = []
+    if not features["mobile_layout"]:
+        found.append("The site isn't set up for phones (no mobile layout).")
+    if not features["tap_to_call"]:
+        found.append("There's no tap-to-call button for visitors on a phone.")
+    if (category or "") in BOOKING_CATEGORIES and not features["online_booking"]:
+        found.append("Customers can't book an appointment online.")
+    if not features["services_listed"]:
+        found.append("Services and prices aren't listed.")
+    if not features["hours_shown"]:
+        found.append("Opening hours aren't shown.")
+    return found
 
 
 def extract(final_url: str, status: int, body: str, country: str) -> Page:
@@ -161,7 +201,8 @@ def extract(final_url: str, status: int, body: str, country: str) -> Page:
             break
         phones.add(phonenumbers.format_number(match.number, phonenumbers.PhoneNumberFormat.E164))
     parked = bool(PARKED.search(title + " " + text[:5000])) or (len(text) < 400 and bool(re.search(r"for sale|coming soon|under construction", text, re.I)))
-    return Page(url=final_url, final_url=final_url, status=status, title=title, text=text, phones=phones, parked=parked)
+    return Page(url=final_url, final_url=final_url, status=status, title=title, text=text, phones=phones, parked=parked,
+                features=page_features(body))
 
 
 def e164(phone: str | None, country: str) -> str | None:
@@ -251,7 +292,10 @@ class PublicResolver(AbstractResolver):
 
 class Checker:
     def __init__(self, concurrency: int = 40, timeout: float = 8.0, allow_private: bool = False):
-        self.semaphore = asyncio.Semaphore(concurrency)
+        # Requests in flight, and businesses being checked at once. A business's time limit starts only when its
+        # check starts, so waiting in the queue never turns into a timeout.
+        self.semaphore = asyncio.Semaphore(concurrency * 3)
+        self.business_slots = asyncio.Semaphore(concurrency)
         self.host_locks: dict[str, asyncio.Lock] = {}
         self.robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
         self.timeout = aiohttp.ClientTimeout(total=timeout, connect=5)
@@ -320,7 +364,7 @@ class Checker:
             raise ValueError("Unsafe or invalid URL")
         host = urlparse(safe).hostname or ""
         lock = self.host_locks.setdefault(host, asyncio.Lock())
-        async with self.semaphore, lock:
+        async with lock, self.semaphore:  # wait for the host before taking a request slot
             if not await self.allowed(safe):
                 raise PermissionError("Blocked by robots.txt")
             final, status, _, body = await self._raw(safe, 512_000)
@@ -329,10 +373,13 @@ class Checker:
         return page
 
     async def check(self, business: dict, deadline: float = 45.0) -> dict:
-        try:
-            return await asyncio.wait_for(self._check(business), deadline)
-        except asyncio.TimeoutError:
-            return {"status": "ambiguous", "url": None, "reason": "The check timed out before finishing.", "signals": {"timeout": True}}
+        async with self.business_slots:
+            try:
+                return await asyncio.wait_for(self._check(business), deadline)
+            except asyncio.TimeoutError:
+                # Not a finding: the business is checked again automatically.
+                return {"status": "incomplete", "url": None, "reason": "The check did not finish in time; it will be retried automatically.",
+                        "signals": {"timeout": True}, "improvements": []}
 
     async def _check(self, business: dict) -> dict:
         country = business.get("country", "US")
@@ -383,7 +430,10 @@ class Checker:
                     and assess_name_only(business, page)):
                 verdict = "owned"
                 reasons.append("The source lists this website and the page names the business.")
-            notes.append({"url": page.final_url, "method": method, "verdict": verdict, "score": score, "reason": " ".join(reasons)})
+            note = {"url": page.final_url, "method": method, "verdict": verdict, "score": score, "reason": " ".join(reasons)}
+            if verdict == "owned" and is_hosted_site(urlparse(page.final_url).hostname or ""):
+                note["improvements"] = site_improvements(page, business.get("category"))
+            notes.append(note)
             return verdict
 
         for url in listed_ok:
@@ -420,5 +470,7 @@ def result(status: str, notes: list[dict]) -> dict:
         "no_site_found": f"No website found after checking {len(notes)} candidate address{'es' if len(notes) != 1 else ''}." if notes
                          else "No listed website and no likely domain resolved.",
     }[status]
+    improvements = (owned or {}).get("improvements", []) if status == "owned" else []
     return {"status": status, "url": focus["url"] if focus and status in ("owned", "exists", "ambiguous", "broken") else None,
-            "reason": (summary + " " + (focus.get("reason", "") if focus else "")).strip()[:1000], "signals": {"checks": notes[:8]}}
+            "reason": (summary + " " + (focus.get("reason", "") if focus else "")).strip()[:1000], "signals": {"checks": notes[:8]},
+            "improvements": improvements}

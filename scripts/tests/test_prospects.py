@@ -164,6 +164,44 @@ class CheckerTest(unittest.IsolatedAsyncioTestCase):
             wc.safe_url = original
 
 
+class IncompleteAndUpgradeTest(unittest.TestCase):
+    def test_queue_time_never_causes_a_timeout_and_timeouts_are_incomplete(self):
+        import webcheck as wc
+
+        async def run():
+            checker = wc.Checker(concurrency=2)
+
+            async def slow(business):
+                await asyncio.sleep(0.2)
+                return {"status": "no_site_found", "url": None, "reason": "", "signals": {}}
+            checker._check = slow
+            # 8 businesses, 2 at a time, 0.3 s limit each: all finish because waiting does not count.
+            results = await asyncio.gather(*(checker.check({"name": str(i)}, deadline=0.3) for i in range(8)))
+            self.assertEqual({r["status"] for r in results}, {"no_site_found"})
+
+            async def stuck(business):
+                await asyncio.sleep(1)
+            checker._check = stuck
+            timed_out = await checker.check({"name": "x"}, deadline=0.05)
+            self.assertEqual(timed_out["status"], "incomplete")
+            self.assertIn("retried automatically", timed_out["reason"])
+        asyncio.run(run())
+
+    def test_upgrade_improvements_are_specific_and_only_when_the_page_lacks_them(self):
+        import webcheck as wc
+        filler = "<p>" + "Welcome to our salon in Phoenix. " * 80 + "</p>"
+        bare = wc.extract("https://shop.square.site/", 200, "<html><head><title>Shop</title></head><body>" + filler + "</body></html>", "US")
+        found = wc.site_improvements(bare, "hairdresser")
+        self.assertEqual(len(found), 5)
+        self.assertTrue(any("book an appointment" in item for item in found))
+        complete = wc.extract("https://shop.square.site/", 200, '<html><head><meta name="viewport" content="width=device-width"></head><body>'
+                              + filler + '<a href="tel:+16025550100">Call</a> Book now. Services and prices. Hours: Mon-Fri 9-5</body></html>', "US")
+        self.assertEqual(wc.site_improvements(complete, "hairdresser"), [])
+        self.assertNotIn("Customers can't book an appointment online.", wc.site_improvements(bare, "electrician"), "booking only where customers book")
+        tiny = wc.extract("https://shop.square.site/", 200, "<html><body>Hi</body></html>", "US")
+        self.assertEqual(wc.site_improvements(tiny, "hairdresser"), [], "never pitch on a page too thin to judge")
+
+
 @unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "TEST_DATABASE_URL not set")
 class EnrichmentDatabaseTest(unittest.TestCase):
     def test_import_keeps_prospects_checks_update_them_and_remembered_websites_stay_out(self):
@@ -220,6 +258,76 @@ class EnrichmentDatabaseTest(unittest.TestCase):
             self.assertEqual(rows, {"Building Cafe": "likely_prospect", "Glow Nails": "social_only"}, "earlier check results are kept")
             memory = conn.execute("select web_status, web_signals from public.place_checks where web_status = 'owned'").fetchall()
             self.assertEqual(memory, [("owned", None)], "only a slim memory of the dropped business remains")
+
+
+@unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "TEST_DATABASE_URL not set")
+class RetryAndUpgradeDatabaseTest(unittest.TestCase):
+    def test_incomplete_checks_retry_and_upgrade_leads_are_kept(self):
+        import psycopg
+        import enrich_places
+        import import_osm_extract as importer
+        from test_import_osm_extract import build_osm, fake_overture
+        import tempfile
+
+        url = os.environ["TEST_DATABASE_URL"]
+        region = importer.REGIONS["us-texas"]
+
+        def import_once():
+            with tempfile.TemporaryDirectory() as tmp:
+                pbf = Path(tmp) / "f.osm.pbf"
+                build_osm(pbf)
+                features = importer.filter_and_export(pbf, Path(tmp))
+                stats = importer.Counter()
+                step = importer.overture_step(region, "2026-11-18.0", 100, stats, loader=lambda *args: iter(fake_overture()))
+                places, stats2 = importer.build_places(features, region, "2026-11-18T00:00:00Z", step)
+                return importer.load(url, "us-texas", region, importer.possible_prospects(places, stats), None, 0.5,
+                                     stats2["places"] - stats2["overture_added"], True)
+
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute("delete from public.place_checks")
+            conn.execute("delete from public.enrichment_runs")
+            conn.execute("delete from public.datasets")
+        import_once()
+        outcomes = {
+            "Building Cafe": {"status": "incomplete", "url": None, "reason": "did not finish", "signals": {}, "improvements": []},
+            "Glow Nails": {"status": "owned", "url": "https://glow.square.site/", "reason": "Found", "signals": {},
+                           "improvements": ["There's no tap-to-call button for visitors on a phone."]},
+            "Rural Diner": {"status": "no_site_found", "url": None, "reason": "none", "signals": {}, "improvements": []},
+        }
+        calls = []
+
+        class FakeChecker:
+            def __init__(self, **_): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_): return None
+            async def check(self, business):
+                calls.append(business["name"])
+                return outcomes[business["name"]]
+
+        original = enrich_places.webcheck.Checker
+        enrich_places.webcheck.Checker = FakeChecker
+        try:
+            with psycopg.connect(url, autocommit=True) as conn:
+                asyncio.run(enrich_places.run_webcheck(conn, 100, 75, 4))
+                rows = dict(conn.execute("select name, prospect_status from public.places").fetchall())
+                self.assertEqual(rows, {"Building Cafe": "check_incomplete", "Glow Nails": "website_upgrade", "Rural Diner": "likely_prospect"})
+                calls.clear()
+                self.assertEqual(asyncio.run(enrich_places.run_webcheck(conn, 100, 75, 4)), {"checked": 0}, "not retried within 6 hours")
+                for attempt in (2, 3):
+                    conn.execute("update public.places set web_checked_at = now() - interval '7 hours' where name = 'Building Cafe'")
+                    asyncio.run(enrich_places.run_webcheck(conn, 100, 75, 4))
+                self.assertEqual(calls, ["Building Cafe", "Building Cafe"], "only the incomplete check is retried")
+                self.assertEqual(conn.execute("select web_attempts from public.places where name = 'Building Cafe'").fetchone()[0], 3)
+                conn.execute("update public.places set web_checked_at = now() - interval '7 hours' where name = 'Building Cafe'")
+                self.assertEqual(asyncio.run(enrich_places.run_webcheck(conn, 100, 75, 4)), {"checked": 0}, "stops after three attempts")
+                counts = dict(conn.execute("select prospect_status, places from public.place_status_counts").fetchall())
+                self.assertEqual(counts.get("needs_review"), None, "timeouts never land in Needs review")
+        finally:
+            enrich_places.webcheck.Checker = original
+        import_once()
+        with psycopg.connect(url, autocommit=True) as conn:
+            self.assertEqual(conn.execute("select prospect_status from public.places where name = 'Glow Nails'").fetchone()[0], "website_upgrade",
+                             "an upgrade lead survives the next import")
 
 
 @unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "TEST_DATABASE_URL not set")

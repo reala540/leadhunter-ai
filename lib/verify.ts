@@ -11,6 +11,7 @@ export const verdictLabels = {
   third_party_only: "Only a third-party profile",
   unreachable: "Listed website is unreachable",
   parked: "Domain is parked or for sale",
+  upgrade: "Basic free website (upgrade lead)",
   owned: "Verified business website",
   unrelated: "Listed website belongs to someone else",
   ambiguous: "Possible website — needs manual review",
@@ -23,11 +24,40 @@ export const prospectVerdicts: Verdict[] = ["no_website_found", "third_party_onl
 export interface LeadFacts {
   name: string; country: string; city: string; address: string;
   website: string | null; websiteCandidates?: string[]; website_status: string; email: string | null; phone: string | null;
+  category?: string;
 }
 
 export interface PageEvidence {
   finalUrl: string; title: string; siteName: string; text: string;
   emails: string[]; phones: string[]; contactLinks: string[]; parked: boolean; noMarketing: boolean;
+  features?: SiteFeatures;
+}
+
+// What a page offers, read from its whole HTML (including data JavaScript-built pages use), so a feature is only
+// reported missing when it appears nowhere. Mirrors scripts/webcheck.py.
+export interface SiteFeatures { mobileLayout: boolean; tapToCall: boolean; onlineBooking: boolean; servicesListed: boolean; hoursShown: boolean; readable: boolean }
+export function siteFeatures(html: string): SiteFeatures {
+  const lower = html.toLowerCase();
+  return {
+    mobileLayout: /<meta[^>]+name=["']viewport["']/i.test(html),
+    tapToCall: lower.includes("tel:"),
+    onlineBooking: /\b(book(ing)?|appointment|schedule|reserv(e|ation)|squareup\.com\/appointments|calendly|vagaro|booksy|opentable|resy|fresha|styleseat|setmore|acuity)\b/.test(lower),
+    servicesListed: /\b(services?|menu|prices?|pricing|treatments?|packages?)\b|\$\s?\d/.test(lower),
+    hoursShown: /\b(hours|open(ing)? times|mon(day)?|tue(sday)?|wed(nesday)?|thu(rsday)?|fri(day)?|sat(urday)?|sun(day)?)\b/.test(lower),
+    readable: html.length > 2_000,
+  };
+}
+const bookingCategories = new Set(["hairdresser", "barber", "beauty_salon", "dentist", "car_repair", "gym", "veterinary", "car_wash", "photographer", "tailor", "restaurant"]);
+export function siteImprovements(features: SiteFeatures | undefined, category = ""): string[] {
+  if (!features?.readable) return [];
+  const category_ = category.toLowerCase().replaceAll(" ", "_");
+  return [
+    !features.mobileLayout && "The site isn't set up for phones (no mobile layout).",
+    !features.tapToCall && "There's no tap-to-call button for visitors on a phone.",
+    bookingCategories.has(category_) && !features.onlineBooking && "Customers can't book an appointment online.",
+    !features.servicesListed && "Services and prices aren't listed.",
+    !features.hoursShown && "Opening hours aren't shown.",
+  ].filter((item): item is string => Boolean(item));
 }
 
 // Social, directory, review, booking and delivery platforms: a listing there is not the business's own website.
@@ -106,6 +136,7 @@ export function extractPage(page: FetchedPage, country: string): PageEvidence {
     finalUrl: page.finalUrl, title, siteName, text, emails: validEmails, phones: [...phones].slice(0, 10), contactLinks,
     parked: parkedPattern.test(title + " " + text.slice(0, 5000)) || (text.length < 400 && /for sale|coming soon|under construction/i.test(text)),
     noMarketing: noMarketingPattern.test(text),
+    features: siteFeatures(html),
   };
 }
 
@@ -345,7 +376,13 @@ export async function verifyBusiness(lead: LeadFacts, deps: VerifyDeps): Promise
   for (const [phone, url] of sitePhones) if (phone !== lead.phone) contacts.push({ kind: "phone", value: phone, source: "website", source_url: url, status: "corroborated", no_marketing_notice: noMarketing });
 
   const ownedUrl = found?.url ?? null;
-  const verdict: Verdict = ownedUrl ? "owned" : ambiguous ? "ambiguous" :
+  // A confirmed site on a free website builder with specific, checkable gaps is a website-upgrade lead.
+  const improvements = found && isHostedSite(new URL(found.url).hostname) ? siteImprovements(found.page.features, lead.category) : [];
+  if (improvements.length) {
+    checks.push({ kind: "website", method: "site_page", url: found!.url, verdict: "upgrade",
+      reasoning: "Basic free-builder website. Improvements: " + improvements.join(" "), signals: { improvements } });
+  }
+  const verdict: Verdict = improvements.length ? "upgrade" : ownedUrl ? "owned" : ambiguous ? "ambiguous" :
     sourceOutcome === "unrelated" ? "unrelated" : sourceOutcome === "unreachable" ? "unreachable" :
     sourceOutcome === "parked" ? "parked" : sourceOutcome === "third_party_only" ? "third_party_only" : "no_website_found";
   return { verdict, website: ownedUrl ?? ambiguous, checks, contacts: contacts.slice(0, 20) };

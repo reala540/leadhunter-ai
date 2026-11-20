@@ -6,7 +6,8 @@ type Db = Awaited<ReturnType<typeof requireAdmin>>;
 export const storedPageSize = 50;
 export const placeColumns = "id,dataset_id,source,source_id,source_url,identity,name,category,country,subdivision_code,subdivision_name," +
   "county_name,city_id,city_name,address,phone,email,website,website_status,observed_at,overture_name,overture_websites,overture_socials," +
-  "overture_status,overture_checked_at,web_status,web_url,web_reason,web_checked_at,prospect_status,overture_phones,overture_emails,has_email,contact_rank";
+  "overture_status,overture_checked_at,web_status,web_url,web_reason,web_checked_at,prospect_status,overture_phones,overture_emails,has_email,contact_rank," +
+  "web_improvements";
 
 export interface Place {
   id: string; dataset_id: string; source: string; source_id: string; source_url: string; identity: string; name: string;
@@ -16,7 +17,7 @@ export interface Place {
   overture_name: string | null; overture_websites: string[] | null; overture_socials: string[] | null; overture_status: string | null;
   overture_checked_at: string | null; web_status: string | null; web_url: string | null; web_reason: string | null;
   web_checked_at: string | null; prospect_status: string; overture_phones: string[] | null; overture_emails: string[] | null;
-  has_email: boolean; contact_rank: number;
+  has_email: boolean; contact_rank: number; web_improvements: string[] | null;
 }
 export interface Dataset {
   id: string; source: string; region: string; region_name: string; status: string; record_count: number;

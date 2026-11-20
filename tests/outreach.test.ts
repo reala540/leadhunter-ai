@@ -154,3 +154,19 @@ test("opt-outs by email are recognised in replies and in the inbox", async () =>
   assert.deepEqual(calls, ["https://gmail.googleapis.com/gmail/v1/users/me/messages", "https://gmail.googleapis.com/batch/gmail/v1"],
     "stops paging once messages are older than the window; one batch request per page");
 });
+
+test("upgrade leads get an upgrade email that names specific improvements, never 'no website'", async () => {
+  const facts = { name: "20K Cutz", city: "Phoenix", category: "barber", verdict: "upgrade", website: "https://20kcutz.square.site/", listedWebsite: null,
+    checkedAt: null, senderName: "Chris", senderBusiness: "", offer: "", improvements: ["Customers can't book an appointment online.", "Opening hours aren't shown."] };
+  const draft = templateDraft(facts);
+  assert.match(draft.body, /20kcutz\.square\.site/);
+  assert.match(draft.body, /- Customers can't book an appointment online\n- Opening hours aren't shown/);
+  assert.doesNotMatch(draft.subject + draft.body, /couldn't find|no website/i);
+  process.env.GEMINI_API_KEY = "test";
+  const lying = (async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text:
+    '{"subject":"A website for 20K Cutz","body":"Hi, I couldn\'t find a website for 20K Cutz in Phoenix, so I would love to build one for you soon."}' }] } }] }))) as unknown as typeof fetch;
+  const result = await generateDraft(facts, lying);
+  delete process.env.GEMINI_API_KEY;
+  assert.equal(result.generatedBy, "template", "an AI draft claiming there is no website is thrown away");
+  assert.doesNotMatch(result.body, /couldn't find/i);
+});

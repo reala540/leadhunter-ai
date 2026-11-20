@@ -50,6 +50,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       {lastSave.data && <Link className={filters.batch ? "button" : "button secondary"} href={"/leads?batch=" + lastSave.data.id}>Just saved</Link>}
       <Link className={filters.saved === "today" ? "button" : "button secondary"} href="/leads?saved=today">Saved today</Link>
       <Link className={!filters.batch && !filters.saved && filters.verdict === "prospects" && filters.email ? "button" : "button secondary"} href="/leads?verdict=prospects&email=1">Ready to email</Link>
+      <Link className={filters.verdict === "upgrade" ? "button" : "button secondary"} href="/leads?verdict=upgrade">Website upgrades</Link>
       <Link className={!Object.values(filters).some((value) => value && value !== "contact") ? "button" : "button secondary"} href="/leads">All my leads</Link>
       <Link className="button secondary" href="/discover">Find more businesses</Link>
     </div>

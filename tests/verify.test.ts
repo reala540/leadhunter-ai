@@ -182,3 +182,22 @@ test("rechecks a website found in the catalogue even when its URL does not match
   assert.equal(result.verdict, "owned");
   assert.equal(result.website, wix);
 });
+
+test("a confirmed free-builder site with specific gaps becomes a website-upgrade lead", async () => {
+  const { siteFeatures, siteImprovements } = await import("../lib/verify");
+  const filler = "<p>" + "Fresh fades and classic cuts in Bristol. ".repeat(80) + "</p>";
+  assert.deepEqual(siteImprovements(siteFeatures("<html>" + filler + "</html>"), "barber").length, 5);
+  assert.deepEqual(siteImprovements(siteFeatures("<html><body>tiny</body></html>"), "barber"), [], "never pitch on a page too thin to judge");
+  const html = `<html><head><title>Rosie's Bakery</title><meta name="viewport" content="width=device-width"></head><body>${filler}
+    <p>12 Park Street, Bristol</p><a href="tel:+441179000000">Call</a><p>Menu and prices</p></body></html>`;
+  const result = await verifyBusiness({ ...lead, category: "bakery" }, {
+    resolves: async () => false,
+    search: async () => ({ urls: ["https://rosies.square.site/"], claimed: null, summary: "", provider: "test" }),
+    fetchPage: async (url) => page(html, url),
+  });
+  assert.equal(result.verdict, "upgrade");
+  assert.deepEqual(result.checks.find((check) => check.verdict === "upgrade")?.signals.improvements, ["Opening hours aren't shown."]);
+  const ownSite = await verifyBusiness(lead, { resolves: async () => false,
+    search: async () => ({ urls: ["https://rosies-bristol.example/"], claimed: null, summary: "", provider: "test" }), fetchPage: async (url) => page(ownedHtml, url) });
+  assert.equal(ownSite.verdict, "owned", "a business's own domain is never an upgrade lead");
+});
