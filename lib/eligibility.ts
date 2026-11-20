@@ -10,6 +10,7 @@ export interface EligibilityInput {
   suppressed: boolean;
   sender: { senderName: string; businessName: string; postalAddress: string };
   confirmedPublication: boolean;
+  confirmedWebsite?: string | null;
 }
 
 export interface Eligibility { eligible: boolean; basis: string; blockers: string[]; warnings: string[]; needsPublicationConfirmation: boolean }
@@ -34,7 +35,8 @@ export function checkEligibility(input: EligibilityInput): Eligibility {
   if (!input.sender.senderName || !input.sender.businessName || !input.sender.postalAddress) {
     blockers.push("Complete your sender name, business name and postal address in Settings.");
   }
-  if (input.websiteVerdict === "owned") warnings.push("This business already has a verified website.");
+  if (input.confirmedWebsite) blockers.push(`You confirmed this business has an official website (${input.confirmedWebsite}); the new-website offer does not apply.`);
+  else if (input.websiteVerdict === "owned") warnings.push("This business already has a verified website.");
   if (input.websiteVerdict === "unchecked") warnings.push("The website has not been verified yet.");
   if (input.contact?.status === "source_listed") warnings.push("The email comes from a listing and has not been corroborated on the business's own site.");
 

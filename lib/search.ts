@@ -9,12 +9,18 @@ import type { LeadFacts } from "./verify";
 export interface SearchResult { urls: string[]; claimed: string | null; summary: string; provider: string }
 export type SecondOpinion = "own" | "not_own" | "unsure";
 
+// Automatic verification uses Brave only (if configured). Google Search grounding through Gemini is an
+// on-demand check for saved leads and stays OFF unless GOOGLE_GROUNDING_ENABLED=true is set after confirming
+// that the model and project get it at no cost (billing off).
 export function searchConfigured() {
-  return Boolean(process.env.GEMINI_API_KEY || process.env.BRAVE_SEARCH_API_KEY);
+  return Boolean(process.env.BRAVE_SEARCH_API_KEY);
+}
+
+export function groundingEnabled() {
+  return Boolean(process.env.GEMINI_API_KEY) && (process.env.GOOGLE_GROUNDING_ENABLED ?? "").trim() === "true";
 }
 
 export async function webSearch(lead: LeadFacts, request: typeof fetch = fetch): Promise<SearchResult> {
-  if (process.env.GEMINI_API_KEY) return googleSearch(lead, request);
   const urls = await braveSearch(`"${lead.name}" ${lead.city}`, lead.country, request);
   return { urls, claimed: null, summary: "", provider: "Brave Search" };
 }

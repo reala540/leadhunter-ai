@@ -189,7 +189,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                         ? <a href={publicLink(place.web_url) ?? "#"} rel="noreferrer">{place.web_url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40)}</a> : (place.web_reason ?? "").slice(0, 60)}</span>}
                       <a className="block text-xs" href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [place.name, place.address, place.city_name, place.subdivision_name].filter(Boolean).join(", ") })}
                         target="_blank" rel="noreferrer">Check on Google Maps ↗</a>
-                      <a className="block text-xs" href={"https://www.google.com/search?" + new URLSearchParams({ q: [place.name, place.city_name ?? place.county_name, place.subdivision_name].filter(Boolean).join(" ") })}
+                      <a className="block text-xs" href={"https://www.google.com/search?" + new URLSearchParams({ q: [place.name, place.city_name ?? place.county_name].filter(Boolean).join(" ") })}
                         target="_blank" rel="noreferrer">Search on Google ↗</a>
                     </td>
                     <td>{lead ? <span className="badge">{verdictLabels[lead.verdict as keyof typeof verdictLabels] ?? lead.verdict}</span> : "Not saved"}</td>

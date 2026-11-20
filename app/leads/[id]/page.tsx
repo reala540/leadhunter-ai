@@ -7,10 +7,11 @@ import { countryRules } from "../../../lib/eligibility";
 import { prospectVerdicts, verdictLabels } from "../../../lib/verify";
 import { Submit } from "../../discover/submit";
 import { Flash } from "../../flash";
-import { contactStatusLabels, day, money, reviewLabels, stageLabels } from "../../labels";
+import { contactStatusLabels, day, findingLabels, money, reviewLabels, stageLabels } from "../../labels";
 import { Shell } from "../../shell";
 import { ContactPanel } from "./contact-panel";
-import { addContact, createDeal, createDraft, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
+import { addContact, createDeal, createDraft, googleCheckNow, recordFinding, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
+import { groundingEnabled } from "../../../lib/search";
 
 export const maxDuration = 60;
 
@@ -41,6 +42,13 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
   const status = lead.website_status as keyof typeof websiteLabels;
   const verdict = lead.website_verdict as keyof typeof verdictLabels;
   const emails = (contacts.data ?? []).filter((contact) => contact.kind === "email" && contact.status !== "rejected");
+  const findingKeys = Object.keys(findingLabels);
+  const findings = (checks.data ?? []).filter((check) => check.kind === "manual" && findingKeys.includes(check.verdict));
+  const latestFinding = findings[0];
+  const googleResult = (checks.data ?? []).find((check) => check.method === "web_search" && ["possible_website", "no_official_found"].includes(check.verdict));
+  const pending = googleResult?.verdict === "possible_website" && googleResult.url && (!latestFinding || latestFinding.checked_at < googleResult.checked_at) ? googleResult : null;
+  const googleQuery = [lead.name, lead.city].filter(Boolean).join(" ");
+  const googleLink = "https://www.google.com/search?" + new URLSearchParams({ q: googleQuery });
   return <Shell>
     <p><Link href={back}>← {back === "/leads" ? "All leads" : "Back to results"}</Link></p>
     <h1>{lead.name}</h1>
@@ -56,8 +64,46 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       facts={{ name: lead.name, city: lead.city, category: lead.category, verdict: lead.website_verdict, senderName: settings.data?.sender_name ?? "",
         senderBusiness: settings.data?.business_name ?? "", offer: settings.data?.offer ?? "" }} />
     <nav className="flex flex-wrap gap-4 text-sm" aria-label="Lead sections">
-      <a href="#contact">Contact</a><a href="#review">Review lead</a><a href="#contacts">Public contacts</a><a href="#history">Verification history</a><a href="#sources">Source evidence</a>
+      <a href="#contact">Contact</a><a href="#findings">Website research</a><a href="#review">Review lead</a><a href="#contacts">Public contacts</a><a href="#history">Verification history</a><a href="#sources">Source evidence</a>
     </nav>
+    <section className="panel space-y-3" aria-labelledby="findings">
+      <h2 id="findings">Website research</h2>
+      {latestFinding ? <p><span className={"badge " + (latestFinding.verdict === "official_website" ? "" : latestFinding.verdict === "no_official_found" ? "good" : "warn")}>
+          {findingLabels[latestFinding.verdict as keyof typeof findingLabels]}</span>
+        {latestFinding.url && <> · <a href={publicLink(latestFinding.url) ?? "#"} target="_blank" rel="noreferrer">{latestFinding.url}</a></>} · recorded {day(latestFinding.checked_at)}</p>
+        : <p>No findings recorded yet.</p>}
+      {latestFinding?.verdict === "official_website" && <p className="notice text-sm">Email outreach for the new-website offer is blocked for this lead. Record a new finding if this was a mistake.</p>}
+      {pending && <div className="notice space-y-2 text-sm">
+        <p><strong>Google found a possible website:</strong> <a href={publicLink(pending.url!) ?? "#"} target="_blank" rel="noreferrer">{pending.url}</a></p>
+        <p>Open it and check the name, phone and address. Does it belong to {lead.name}?</p>
+        <div className="flex flex-wrap gap-3">
+          <form action={recordFinding}><input type="hidden" name="id" value={lead.id} /><input type="hidden" name="source" value="google_check" />
+            <input type="hidden" name="url" value={pending.url!} /><button name="finding" value="official_website">Yes — mark Has an official website</button></form>
+          <form action={recordFinding}><input type="hidden" name="id" value={lead.id} /><input type="hidden" name="source" value="google_check" />
+            <input type="hidden" name="url" value={pending.url!} /><button name="finding" value="not_official" className="secondary">No — not this business</button></form>
+        </div>
+      </div>}
+      <p><a href={googleLink} target="_blank" rel="noreferrer" className="font-semibold">Search on Google for “{googleQuery}” ↗</a></p>
+      {groundingEnabled() && <form action={googleCheckNow} className="flex flex-wrap items-center gap-3">
+        <input type="hidden" name="id" value={lead.id} />
+        <Submit label="Run a Google check" pendingLabel="Searching Google…" />
+        <span className="text-sm">Free Google search through Gemini. It shows a possible website for you to confirm; it never changes the lead by itself.</span>
+      </form>}
+      <form action={recordFinding} className="grid gap-3 sm:grid-cols-2">
+        <input type="hidden" name="id" value={lead.id} /><input type="hidden" name="query" value={googleQuery} />
+        <fieldset className="space-y-1 sm:col-span-2">
+          <legend className="font-semibold">What did your search find?</legend>
+          {(["official_website", "social_or_directory", "no_official_found"] as const).map((value) => <label key={value} className="flex-row items-center gap-2">
+            <input type="radio" name="finding" value={value} required /> {value === "official_website" ? "An official website of this business" : findingLabels[value]}</label>)}
+        </fieldset>
+        <label>Official website link (if found)<input name="url" type="text" inputMode="url" placeholder="https://..." maxLength={2048} /></label>
+        <label>Notes (optional)<input name="notes" maxLength={1000} placeholder="e.g. only a Facebook page and a Yelp listing" /></label>
+        <div className="sm:col-span-2"><Submit label="Save finding" /></div>
+      </form>
+      {findings.length > 1 && <details className="text-sm"><summary>Earlier findings ({findings.length - 1})</summary>
+        <ul className="mt-2 list-disc space-y-1 pl-5">{findings.slice(1).map((finding) => <li key={finding.id}>{day(finding.checked_at)} · {finding.reasoning}</li>)}</ul></details>}
+    </section>
+
     <div className="grid gap-6 lg:grid-cols-2">
       <section className="panel space-y-3">
         <h2>Business record</h2>
@@ -74,10 +120,9 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
         {verified && <p>Website found: <a href={verified} rel="noreferrer">{verified}</a></p>}
         {prospectVerdicts.includes(verdict) && <p>Review the evidence before qualifying this prospect.</p>}
         <p><a href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [lead.name, lead.address, lead.city, lead.region, lead.country].filter(Boolean).join(", ") })}
-          target="_blank" rel="noreferrer">Check on Google Maps ↗</a> · <a href={"https://www.google.com/search?" + new URLSearchParams({ q: [lead.name, lead.city, lead.region].filter(Boolean).join(" ") })}
-          target="_blank" rel="noreferrer">Search on Google ↗</a> — open these to confirm the website, hours and reviews yourself.</p>
+          target="_blank" rel="noreferrer">Check on Google Maps ↗</a> · <a href={googleLink} target="_blank" rel="noreferrer">Search on Google ↗</a> — open these to confirm the website, hours and reviews yourself, then record what you found under Website research.</p>
         <form action={verifyNow}><input type="hidden" name="id" value={lead.id} /><Submit label={lead.verified_at ? "Re-run verification" : "Verify website and contacts"} /></form>
-        <p className="text-sm">Checks the listed link, likely domains for the business name and a Google search (through Gemini, with OpenRouter double-checking). Each page is matched against the listed name, telephone, address and city. Robots.txt is respected and social platforms are not fetched.</p>
+        <p className="text-sm">Checks the listed link and likely domains for the business name. Each page is matched against the listed name, telephone, address and city. Robots.txt is respected and social platforms are not fetched.</p>
       </section>
     </div>
 

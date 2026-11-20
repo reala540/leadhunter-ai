@@ -1,5 +1,6 @@
 "use server";
 
+import { findingLabels } from "./labels";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
@@ -11,11 +12,11 @@ import { checkEligibility } from "../lib/eligibility";
 import { accessToken, sendEmail, threadState } from "../lib/gmail";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
 import { complianceFooter, generateDraft } from "../lib/outreach";
-import { searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
+import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
 import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
-import { verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
+import { isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
@@ -132,7 +133,7 @@ async function verifyOne(db: Db, id: string) {
   const result = await verifyBusiness(facts, {
     fetchPage: (url) => { spend(3); return safeFetchPage(url); },
     resolves: async (host) => { if (budget < 12) return false; spend(1); return resolvesPublicly(host); },
-    search: await searchAllowed(db) ? (lead) => { spend(1); return webSearch(lead); } : undefined,
+    search: await searchAllowed(db) ? (lead) => { spend(1); return webSearch(lead); } : undefined,  // Brave only, if configured
     secondOpinion: secondOpinionConfigured() ? (lead, url, evidence) => { spend(1); return secondOpinion(lead, url, evidence); } : undefined,
     deadline: Date.now() + 40_000,
   });
@@ -256,7 +257,8 @@ async function eligibilityFor(db: Db, businessId: string, email: string, confirm
     senderSettings(db),
   ]);
   if (!business.data) throw new Error("Lead not found");
-  return checkEligibility({
+  const official = await confirmedWebsite(db, businessId);
+  return checkEligibility({ confirmedWebsite: official,
     country: business.data.country, reviewStatus: business.data.review_status, websiteVerdict: business.data.website_verdict,
     entityType: business.data.entity_type,
     contact: contact.data ? { status: contact.data.status, source: contact.data.source, noMarketingNotice: contact.data.no_marketing_notice } : null,
@@ -283,29 +285,14 @@ export async function createDraft(form: FormData) {
   const email = z.email().safeParse(field(form, "email").toLowerCase());
   if (!id.success) return go("/leads", "Invalid lead.", "error");
   if (!email.success) return go("/leads/" + id.data, "Choose a recorded email address first.", "error");
-  // Search Google for the business's own website before the first email (once every 30 days).
-  let warning = "";
-  if (searchConfigured()) {
-    const { count } = await db.from("verification_checks").select("id", { count: "exact", head: true }).eq("business_id", id.data)
-      .eq("method", "web_search").neq("verdict", "error").gte("checked_at", new Date(Date.now() - 30 * 86_400_000).toISOString());
-    if (!count) {
-      try {
-        const result = await verifyOne(db, id.data);
-        if (result.verdict === "owned") {
-          return go("/leads/" + id.data, `Not drafted: a website of its own was found (${result.website}). See Verification history.`, "error");
-        }
-        if (result.verdict === "ambiguous") warning = ` Check first: a possible website was found (${result.website}); see the lead's Verification history.`;
-      } catch (error) {
-        console.error(JSON.stringify({ event: "draft_google_check_failed", message: error instanceof Error ? error.message.slice(0, 120) : "unknown" }));
-      }
-    }
-  }
+  const confirmed = await confirmedWebsite(db, id.data);
+  if (confirmed) return go("/leads/" + id.data, `Not drafted: you confirmed this business has an official website (${confirmed}), so the new-website offer does not apply.`, "error");
   const draft = await draftForLead(db, id.data);
   if (!draft) return go("/leads", "Lead not found.", "error");
   const { data, error } = await db.from("messages").insert({ owner_id: owner(), business_id: id.data, to_email: email.data,
     subject: draft.subject, body: draft.body, generated_by: draft.generatedBy }).select("id").single();
   if (error || !data) return go("/leads/" + id.data, "Could not save the draft.", "error");
-  return go("/outreach?message=" + data.id, (draft.generatedBy === "ai" ? "AI draft created. Review it before approving." : "Draft created from the template. Review it before approving.") + warning);
+  return go("/outreach?message=" + data.id, (draft.generatedBy === "ai" ? "AI draft created. Review it before approving." : "Draft created from the template. Review it before approving."));
 }
 
 export async function regenerateDraft(form: FormData) {
@@ -654,4 +641,62 @@ export async function saveAccuracyReview(form: FormData) {
     { onConflict: "owner_id,identity" });
   if (error) return go(back, "Could not save the review.", "error");
   return go(back, "Saved: " + parsed.data.place_name + ".");
+}
+
+// The latest website finding you recorded (or confirmed) for a lead decides whether it has an official website.
+const findingVerdicts = ["official_website", "not_official", "social_or_directory", "no_official_found"] as const;
+export async function confirmedWebsite(db: Db, businessId: string): Promise<string | null> {
+  const { data } = await db.from("verification_checks").select("verdict,url").eq("business_id", businessId).eq("kind", "manual")
+    .in("verdict", [...findingVerdicts]).order("checked_at", { ascending: false }).limit(1).maybeSingle();
+  return data?.verdict === "official_website" ? data.url ?? "confirmed" : null;
+}
+
+const findingSchema = z.object({ id: uuid, finding: z.enum(findingVerdicts), url: z.string().max(2048).optional(), notes: z.string().max(1000).optional(),
+  query: z.string().max(300).optional(), source: z.enum(["your_search", "google_check"]).optional() });
+export async function recordFinding(form: FormData) {
+  const db = await requireAdmin(true);
+  const parsed = findingSchema.safeParse(Object.fromEntries([...form.entries()].map(([key, value]) => [key, String(value).trim() || undefined])));
+  if (!parsed.success) return go("/leads", "Choose what you found.", "error");
+  const { id, finding, notes, query, source } = parsed.data;
+  const back = "/leads/" + id + "#findings";
+  const url = parsed.data.url ? cleanUrl(parsed.data.url) : null;
+  if (["official_website", "not_official"].includes(finding) && !url) return go(back, "Enter the website link (for example https://example.com).", "error");
+  const by = source === "google_check" ? "You reviewed a Google check result" : "Your Google search" + (query ? ` for "${query}"` : "");
+  const { error } = await db.from("verification_checks").insert({ owner_id: owner(), business_id: id, kind: "manual", method: "manual", url,
+    verdict: finding, reasoning: (by + ": " + findingLabels[finding] + (url ? " — " + url : "") + "." + (notes ? " Notes: " + notes : "")).slice(0, 2000),
+    signals: { source: source ?? "your_search", query: query ?? null } });
+  if (error) return go(back, "Could not save your finding.", "error");
+  if (finding === "official_website") {
+    await db.from("businesses").update({ website_verdict: "owned", verified_website: url, verified_at: new Date().toISOString() }).eq("id", id);
+    await cancelOpenDrafts(db, id);
+    return go(back, "Saved: Has an official website. Email outreach for the new-website offer is now blocked for this lead.");
+  }
+  return go(back, "Saved: " + findingLabels[finding] + ".");
+}
+
+async function cancelOpenDrafts(db: Db, businessId: string) {
+  await db.from("messages").update({ status: "cancelled" }).eq("business_id", businessId).in("status", ["draft", "approved"]);
+}
+
+// On-demand Google check for a saved lead (Gemini with Google Search grounding). It never changes the lead by
+// itself: a possible website is shown for you to confirm or reject.
+export async function googleCheckNow(form: FormData) {
+  const db = await requireAdmin(true);
+  const id = uuid.safeParse(field(form, "id"));
+  if (!id.success) return go("/leads", "Invalid lead.", "error");
+  const back = "/leads/" + id.data + "#findings";
+  if (!groundingEnabled()) return go(back, "The automatic Google check is off. Use Search on Google and record what you find.", "error");
+  const facts = await leadFacts(db, id.data);
+  if (!facts) return go("/leads", "Lead not found.", "error");
+  try {
+    const result = await googleSearch(facts);
+    const possible = result.claimed && !isThirdPartyHost(new URL(result.claimed).hostname) ? result.claimed : null;
+    await db.from("verification_checks").insert({ owner_id: owner(), business_id: id.data, kind: "website", method: "web_search", url: possible,
+      verdict: possible ? "possible_website" : "no_official_found",
+      reasoning: (possible ? `Google (via Gemini) found a possible website: ${possible}.` : "Google (via Gemini): no official website found in this search.") +
+        (result.summary.trim() ? " " + result.summary.trim() : ""), signals: { provider: result.provider, candidates: result.urls } });
+    return go(back, possible ? "Google found a possible website. Confirm whether it belongs to this business." : "No official website found in this search.");
+  } catch (error) {
+    return go(back, "Google check failed: " + (error instanceof Error ? error.message : "unknown error").slice(0, 150), "error");
+  }
 }

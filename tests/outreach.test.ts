@@ -16,6 +16,10 @@ test("applies country-specific outreach rules", () => {
   assert.equal(checkEligibility({ ...base, reviewStatus: "new" }).eligible, false);
   assert.equal(checkEligibility({ ...base, suppressed: true }).eligible, false);
   assert.equal(checkEligibility({ ...base, contact: { ...base.contact!, noMarketingNotice: true } }).eligible, false);
+  const confirmed = checkEligibility({ ...base, confirmedWebsite: "https://ggsfloral.com/" });
+  assert.equal(confirmed.eligible, false, "a website you confirmed blocks the new-website offer");
+  assert.match(confirmed.blockers.join(" "), /official website \(https:\/\/ggsfloral.com\/\)/);
+  assert.equal(checkEligibility({ ...base, websiteVerdict: "owned" }).eligible, checkEligibility(base).eligible, "an automatic match alone is only a warning");
   assert.equal(checkEligibility({ ...base, sender: { ...base.sender, postalAddress: "" } }).eligible, false);
   assert.equal(checkEligibility({ ...base, country: "GB" }).eligible, false);
   assert.equal(checkEligibility({ ...base, country: "GB", entityType: "corporate" }).eligible, true);
