@@ -82,3 +82,12 @@ button:hover { background: #075047; }
 }
 .primary-link { display: inline-flex; align-items: center; min-height: 40px; padding: .5rem .875rem; border-radius: .5rem; background: var(--accent); color: white; font-weight: 650; text-decoration: none; }
 .primary-link:hover { background: #075047; }
+/* Links that perform an action look like buttons. */
+.button { display: inline-flex; align-items: center; gap: .35rem; width: fit-content; min-height: 40px; padding: .5rem .875rem; border-radius: .375rem;
+  background: var(--accent); color: white; font-weight: 600; text-decoration: none; line-height: 1.2; }
+.button:hover { background: #075047; }
+.button.secondary { background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
+.button.secondary:hover { border-color: var(--accent); background: var(--surface); }
+.button.small, button.small { min-height: 32px; padding: .3rem .65rem; font-size: .8125rem; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+label.flex-row { flex-direction: row; }

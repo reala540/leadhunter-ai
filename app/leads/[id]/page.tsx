@@ -10,7 +10,7 @@ import { Flash } from "../../flash";
 import { contactStatusLabels, day, findingLabels, money, reviewLabels, stageLabels } from "../../labels";
 import { Shell } from "../../shell";
 import { ContactPanel } from "./contact-panel";
-import { addContact, createDeal, createDraft, googleCheckNow, recordFinding, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
+import { addContact, createDeal, createDraft, googleCheckNow, quickReview, recordFinding, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
 import { groundingEnabled } from "../../../lib/search";
 
 export const maxDuration = 60;
@@ -53,6 +53,18 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     <p><Link href={back}>← {back === "/leads" ? "All leads" : "Back to results"}</Link></p>
     <h1>{lead.name}</h1>
     <Flash error={flash.error} notice={flash.notice} />
+    <div className="panel actions" aria-label="Lead actions">
+      <a className="button secondary" href={googleLink} target="_blank" rel="noreferrer">Search on Google ↗</a>
+      {groundingEnabled() && <form action={googleCheckNow}><input type="hidden" name="id" value={lead.id} /><Submit label="Run a Google check" pendingLabel="Searching Google…" /></form>}
+      <a className="button secondary" href="#findings">Record what I found</a>
+      {lead.review_status !== "qualified" && lead.review_status !== "do_not_contact" && <form action={quickReview}><input type="hidden" name="id" value={lead.id} />
+        <button name="review_status" value="qualified">Mark qualified</button></form>}
+      {emails.length > 0 && <a className="button" href="#outreach">Draft an email</a>}
+      {lead.review_status !== "poor_fit" && <form action={quickReview}><input type="hidden" name="id" value={lead.id} />
+        <button name="review_status" value="poor_fit" className="secondary">Not a fit</button></form>}
+      {lead.review_status !== "do_not_contact" && <form action={quickReview}><input type="hidden" name="id" value={lead.id} />
+        <button name="review_status" value="do_not_contact" className="danger">Do not contact</button></form>}
+    </div>
     <dl className="panel evidence-summary">
       <div><dt>Original listing</dt><dd>{websiteLabels[status]}</dd></div>
       <div><dt>Verification result</dt><dd>{verdictLabels[verdict]}</dd></div>
@@ -83,7 +95,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
             <input type="hidden" name="url" value={pending.url!} /><button name="finding" value="not_official" className="secondary">No — not this business</button></form>
         </div>
       </div>}
-      <p><a href={googleLink} target="_blank" rel="noreferrer" className="font-semibold">Search on Google for “{googleQuery}” ↗</a></p>
+      <p><a href={googleLink} target="_blank" rel="noreferrer" className="button secondary">Search on Google for “{googleQuery}” ↗</a></p>
       {groundingEnabled() && <form action={googleCheckNow} className="flex flex-wrap items-center gap-3">
         <input type="hidden" name="id" value={lead.id} />
         <Submit label="Run a Google check" pendingLabel="Searching Google…" />
@@ -119,8 +131,9 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
           {lead.verified_at && <> · checked {day(lead.verified_at)}</>}</p>
         {verified && <p>Website found: <a href={verified} rel="noreferrer">{verified}</a></p>}
         {prospectVerdicts.includes(verdict) && <p>Review the evidence before qualifying this prospect.</p>}
-        <p><a href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [lead.name, lead.address, lead.city, lead.region, lead.country].filter(Boolean).join(", ") })}
-          target="_blank" rel="noreferrer">Check on Google Maps ↗</a> · <a href={googleLink} target="_blank" rel="noreferrer">Search on Google ↗</a> — open these to confirm the website, hours and reviews yourself, then record what you found under Website research.</p>
+        <p className="actions"><a className="button small secondary" href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [lead.name, lead.address, lead.city, lead.region, lead.country].filter(Boolean).join(", ") })}
+          target="_blank" rel="noreferrer">Google Maps ↗</a><a className="button small secondary" href={googleLink} target="_blank" rel="noreferrer">Search on Google ↗</a></p>
+        <p className="text-sm">Open these to confirm the website, hours and reviews yourself, then record what you found under Website research.</p>
         <form action={verifyNow}><input type="hidden" name="id" value={lead.id} /><Submit label={lead.verified_at ? "Re-run verification" : "Verify website and contacts"} /></form>
         <p className="text-sm">Checks the listed link and likely domains for the business name. Each page is matched against the listed name, telephone, address and city. Robots.txt is respected and social platforms are not fetched.</p>
       </section>
@@ -165,8 +178,10 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       </form>
     </section>
 
-    <section className="panel space-y-3">
+    <section className="panel space-y-3" id="outreach">
       <h2>Outreach</h2>
+      {lead.review_status !== "qualified" && <div className="notice actions text-sm"><span>Emails can only be approved for qualified leads.</span>
+        <form action={quickReview}><input type="hidden" name="id" value={lead.id} /><button name="review_status" value="qualified" className="small">Mark qualified</button></form></div>}
       <p className="text-sm">{countryRules[lead.country as keyof typeof countryRules]} Eligibility is checked again when you approve a draft.</p>
       {emails.length ? <form action={createDraft} className="flex flex-wrap items-end gap-4">
         <input type="hidden" name="business" value={lead.id} />

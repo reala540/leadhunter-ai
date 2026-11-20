@@ -94,13 +94,13 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       <div className="panel overflow-x-auto"><p className="mb-3 text-sm">Showing {(page - 1) * pageSize + 1}–{(page - 1) * pageSize + messages.data.length} of {messages.count ?? "an unknown number of"} messages.</p><table className="w-full text-sm">
         <thead><tr><th>Subject</th><th>Business</th><th>Recipient</th><th>Status</th><th>Sent</th><th>Reply</th></tr></thead>
         <tbody>{messages.data.map((row) => <tr key={row.id}>
-          <th scope="row"><Link href={"/outreach?message=" + row.id}>{row.subject}</Link></th>
+          <th scope="row"><Link href={"/outreach?message=" + row.id}>{row.subject}</Link> <Link className="button small secondary ml-2" href={"/outreach?message=" + row.id}>Open</Link></th>
           <td>{(row.businesses as unknown as { name: string } | null)?.name}</td><td>{row.to_email}</td><td>{row.status}</td>
           <td>{row.sent_at ? day(row.sent_at) : "—"}</td><td>{row.replied_at ? day(row.replied_at) : "—"}</td>
         </tr>)}</tbody></table></div> : <p className="panel">{status || page > 1 ? "No messages on this page." : <>No messages yet. Open a qualified lead and choose <strong>Draft an email</strong>.</>}</p>}
     {!messages.error && <nav aria-label="Message pages" className="flex gap-4">
-      {page > 1 && <Link href={"/outreach?" + new URLSearchParams({ status, page: String(page - 1) })}>Previous page</Link>}
-      {page < 10000 && (messages.count ?? 0) > page * pageSize && <Link href={"/outreach?" + new URLSearchParams({ status, page: String(page + 1) })}>Next page</Link>}
+      {page > 1 && <Link className="button secondary" href={"/outreach?" + new URLSearchParams({ status, page: String(page - 1) })}>Previous page</Link>}
+      {page < 10000 && (messages.count ?? 0) > page * pageSize && <Link className="button secondary" href={"/outreach?" + new URLSearchParams({ status, page: String(page + 1) })}>Next page</Link>}
     </nav>}
   </Shell>;
 }

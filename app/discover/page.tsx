@@ -135,8 +135,8 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       <label className="flex-row items-center gap-2 self-end"><input type="checkbox" name="email" value="1" defaultChecked={filters.email === "1"} /> Only businesses with an email address</label>
       <div className="flex flex-wrap items-end gap-3 sm:col-span-2 lg:col-span-3">
         <button>Search</button>
-        <Link href={"/discover?" + new URLSearchParams({ ...Object.fromEntries(filterQuery({ ...filters, prospect: "prospects" }, 1)), search: "1" })}>Show only prospects</Link>
-        <Link href="/discover">Clear filters</Link>
+        <Link className="button secondary" href={"/discover?" + new URLSearchParams({ ...Object.fromEntries(filterQuery({ ...filters, prospect: "prospects" }, 1)), search: "1" })}>Show only prospects</Link>
+        <Link className="button secondary" href="/discover">Clear filters</Link>
       </div>
     </form>
 
@@ -149,7 +149,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
         searchError ? <p role="alert" className="notice">The search could not be completed. Please retry.</p> :
         !places.length ? <p className="panel">No matching businesses in the indexed data for these filters. The location is covered; try another category or status.</p> : <>
           <p>{total.toLocaleString()} matching business{total === 1 ? "" : "es"} · page {filters.page} of {lastPage}{total > 100 * storedPageSize ? " (refine filters to see beyond 5,000)" : ""} ·{" "}
-            <a href={"/discover/export?" + query} download>Export these results as CSV</a></p>
+            <a className="button small secondary" href={"/discover/export?" + query} download>Export as CSV</a></p>
           <form action={saveStoredPlaces} className="space-y-3">
             <input type="hidden" name="return" value={returnPath} />
             {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, prospect: filters.prospect, q: filters.q, email: filters.email, sort: filters.sort })
@@ -187,9 +187,9 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                         : "no match"}</span>}
                       {place.web_checked_at && <span className="block text-xs" title={place.web_reason ?? ""}>Check {place.web_checked_at.slice(0, 10)}: {place.web_url
                         ? <a href={publicLink(place.web_url) ?? "#"} rel="noreferrer">{place.web_url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40)}</a> : (place.web_reason ?? "").slice(0, 60)}</span>}
-                      <a className="block text-xs" href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [place.name, place.address, place.city_name, place.subdivision_name].filter(Boolean).join(", ") })}
-                        target="_blank" rel="noreferrer">Check on Google Maps ↗</a>
-                      <a className="block text-xs" href={"https://www.google.com/search?" + new URLSearchParams({ q: [place.name, place.city_name ?? place.county_name].filter(Boolean).join(" ") })}
+                      <a className="button small secondary mt-1" href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [place.name, place.address, place.city_name, place.subdivision_name].filter(Boolean).join(", ") })}
+                        target="_blank" rel="noreferrer">Google Maps ↗</a>
+                      <a className="button small secondary mt-1" href={"https://www.google.com/search?" + new URLSearchParams({ q: [place.name, place.city_name ?? place.county_name].filter(Boolean).join(" ") })}
                         target="_blank" rel="noreferrer">Search on Google ↗</a>
                     </td>
                     <td>{lead ? <span className="badge">{verdictLabels[lead.verdict as keyof typeof verdictLabels] ?? lead.verdict}</span> : "Not saved"}</td>
@@ -200,8 +200,8 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             </div>
           </form>
           <nav aria-label="Result pages" className="flex gap-4">
-            {filters.page > 1 && <Link href={pageLink(filters.page - 1)}>Previous page</Link>}
-            {filters.page < lastPage && <Link href={pageLink(filters.page + 1)}>Next page</Link>}
+            {filters.page > 1 && <Link className="button secondary" href={pageLink(filters.page - 1)}>← Previous page</Link>}
+            {filters.page < lastPage && <Link className="button secondary" href={pageLink(filters.page + 1)}>Next page →</Link>}
           </nav>
         </>}
     </section>}

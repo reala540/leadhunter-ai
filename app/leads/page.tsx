@@ -5,6 +5,7 @@ import { websiteEvidenceLabels } from "../../lib/locations";
 import { verdictLabels } from "../../lib/verify";
 import { Flash } from "../flash";
 import { reviewLabels, stageLabels } from "../labels";
+import { SelectAll } from "../components/select-all";
 import { Shell } from "../shell";
 import { bulkUpdate } from "../workflow";
 
@@ -38,8 +39,11 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
     <h1>Business leads</h1>
     <Flash error={params.error} notice={params.notice} />
     <p className="flex flex-wrap gap-4">
-      <Link href="/leads?verdict=prospects">Show likely website prospects</Link>
-      {Boolean(count) && <Link href={"/leads/export?" + new URLSearchParams(filters)} download prefetch={false}>Export these {count} lead{count === 1 ? "" : "s"} as CSV (up to 10,000)</Link>}
+      <div className="actions">
+        <Link className="button" href="/leads?verdict=prospects">Show likely website prospects</Link>
+        <Link className="button secondary" href="/discover">Find more businesses</Link>
+        {Boolean(count) && <Link className="button secondary" href={"/leads/export?" + new URLSearchParams(filters)} download prefetch={false}>Export {count} as CSV</Link>}
+      </div>
     </p>
     <form className="panel flex flex-wrap items-end gap-4" action="/leads">
       <label>Business name<input name="q" defaultValue={search} maxLength={100} /></label>
@@ -57,23 +61,26 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       <label className="flex-row"><input name="email" type="checkbox" value="1" defaultChecked={Boolean(email)} /> Only leads with an email address</label>
       <label>Sort by<select name="sort" defaultValue={sort}><option value="contact">Email first, then phone, then social</option><option value="discovered_at">Newest first</option><option value="name">Business name</option></select></label>
       <button>Apply filters</button>
-      <Link href="/leads">Clear filters</Link>
+      <Link className="button secondary" href="/leads">Clear filters</Link>
     </form>
     {error ? <p role="alert" className="notice">Leads could not be loaded. Refresh to retry.</p> : data?.length ? <>
-      <form id="bulk" action={bulkUpdate} className="panel flex flex-wrap items-end gap-4">
+      <form id="bulk" action={bulkUpdate} className="panel space-y-3">
         <input type="hidden" name="return" value={returnPath} />
-        <label>With selected leads<select name="action" defaultValue="verify">
-          <option value="verify">Verify websites and contacts</option>
-          {Object.entries(reviewLabels).map(([value, label]) => <option key={value} value={value}>Mark as {label.toLowerCase()}</option>)}
-        </select></label>
-        <button>Apply to selected</button>
-        <p className="text-sm">{count} matching lead{count === 1 ? "" : "s"}.</p>
+        <div className="actions"><SelectAll name="ids" /><span className="text-sm">{count} matching lead{count === 1 ? "" : "s"}</span></div>
+        <div className="actions">
+          <span className="text-sm font-semibold">With selected:</span>
+          <button name="action" value="verify">Check websites</button>
+          <button name="action" value="qualified" className="secondary">Mark qualified</button>
+          <button name="action" value="reviewing" className="secondary">Mark reviewing</button>
+          <button name="action" value="poor_fit" className="secondary">Mark poor fit</button>
+          <button name="action" value="do_not_contact" className="danger">Do not contact</button>
+        </div>
       </form>
       <div className="panel overflow-x-auto">
         <table className="lead-table w-full text-sm"><caption className="sr-only">Business leads</caption>
-          <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Category</th><th>Website verdict</th><th>Review</th><th>Stage</th><th>How to reach</th></tr></thead>
+          <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Category</th><th>Website verdict</th><th>Review</th><th>Stage</th><th>How to reach</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{data.map((row) => <tr key={row.id}>
-            <td><input type="checkbox" name="ids" value={row.id} form="bulk" aria-label={"Select " + row.name} /></td>
+            <td><input type="checkbox" name="ids" value={row.id} form="bulk" className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} /></td>
             <th scope="row"><Link href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>{row.name}</Link></th>
             <td data-label="Location">{[row.city, row.region, row.country].filter(Boolean).join(", ")}</td>
             <td data-label="Category">{row.category}</td>
@@ -82,12 +89,17 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
             <td data-label="Review">{reviewLabels[row.review_status as keyof typeof reviewLabels]}</td>
             <td data-label="Stage">{stageLabels[row.stage as keyof typeof stageLabels]}</td>
             <td data-label="How to reach">{reachLabel(row)}</td>
+            <td><div className="actions">
+              <Link className="button small" href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>Open</Link>
+              <a className="button small secondary" href={"https://www.google.com/search?" + new URLSearchParams({ q: [row.name, row.city].filter(Boolean).join(" ") })}
+                target="_blank" rel="noreferrer">Google ↗</a>
+            </div></td>
           </tr>)}</tbody>
         </table>
-      </div></> : <p className="panel">No leads match this view. <Link href="/discover">Import business records</Link></p>}
-    <nav aria-label="Lead pages" className="flex gap-4">
-      {page > 1 && <Link href={pageLink(page - 1)}>Previous page</Link>}
-      {(count ?? 0) > page * pageSize && page < 10000 && <Link href={pageLink(page + 1)}>Next page</Link>}
+      </div></> : <div className="panel space-y-3"><p>No leads match this view.</p><Link className="button" href="/discover">Find businesses on Discover</Link></div>}
+    <nav aria-label="Lead pages" className="actions">
+      {page > 1 && <Link className="button secondary" href={pageLink(page - 1)}>← Previous page</Link>}
+      {(count ?? 0) > page * pageSize && page < 10000 && <Link className="button secondary" href={pageLink(page + 1)}>Next page →</Link>}
     </nav>
   </Shell>;
 }

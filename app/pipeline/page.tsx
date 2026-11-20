@@ -25,7 +25,7 @@ export default async function Pipeline({ searchParams }: { searchParams: Promise
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
       {active.map((stage) => <section key={stage} className="panel space-y-2">
         <h2>{stageLabels[stage]}</h2>
-        <Link className="text-sm" href={"/leads?stage=" + stage}>View all {stageLabels[stage].toLowerCase()} leads</Link>
+        <Link className="button small secondary" href={"/leads?stage=" + stage}>View all {stageLabels[stage].toLowerCase()} leads</Link>
         {(leads.data ?? []).filter((lead) => lead.stage === stage).slice(0, 30).map((lead) =>
           <p key={lead.id} className="text-sm"><Link href={"/leads/" + lead.id}>{lead.name}</Link><br />{lead.city}, {lead.country}</p>)}
       </section>)}

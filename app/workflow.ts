@@ -700,3 +700,14 @@ export async function googleCheckNow(form: FormData) {
     return go(back, "Google check failed: " + (error instanceof Error ? error.message : "unknown error").slice(0, 150), "error");
   }
 }
+
+// One-click review status from the lead page's action bar.
+export async function quickReview(form: FormData) {
+  const db = await requireAdmin(true);
+  const id = uuid.safeParse(field(form, "id"));
+  const status = z.enum(reviewStatuses).safeParse(field(form, "review_status"));
+  if (!id.success || !status.success) return go("/leads", "Invalid review update.", "error");
+  const { error } = await db.from("businesses").update({ review_status: status.data }).eq("id", id.data);
+  if (error) return go("/leads/" + id.data, "Could not update the lead.", "error");
+  return go("/leads/" + id.data, "Marked as " + status.data.replaceAll("_", " ") + ".");
+}

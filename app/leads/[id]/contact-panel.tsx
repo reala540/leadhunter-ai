@@ -39,7 +39,7 @@ export function ContactPanel({ business, name, facts, contacts, attempts, doNotC
 
     {phones.length > 0 && <details open className="space-y-2">
       <summary className="cursor-pointer font-semibold">📞 Call {phones.map((phone) => phone.value).join(" or ")}</summary>
-      <p className="flex flex-wrap gap-3">{phones.map((phone) => <a key={phone.id} href={"tel:" + phone.value}>Call {phone.value}</a>)}</p>
+      <p className="flex flex-wrap gap-3">{phones.map((phone) => <a key={phone.id} className="button" href={"tel:" + phone.value}>☎ Call {phone.value}</a>)}</p>
       <pre className="whitespace-pre-wrap rounded-md bg-slate-100 p-3 font-sans text-sm dark:bg-slate-800">{script}</pre>
       <CopyButton text={script} label="Copy call script" />
       <p className="text-sm">After the call, record what happened:</p>
@@ -50,7 +50,7 @@ export function ContactPanel({ business, name, facts, contacts, attempts, doNotC
       <summary className="cursor-pointer font-semibold">💬 Message on {socials.map((social) => socialLabel(social.value)).join(", ")}</summary>
       <p className="flex flex-wrap gap-3">{socials.map((social) => {
         const link = publicLink(social.value);
-        return link ? <a key={social.id} href={link} target="_blank" rel="noreferrer">Open {socialLabel(social.value)} page ↗</a> : null;
+        return link ? <a key={social.id} className="button secondary" href={link} target="_blank" rel="noreferrer">Open {socialLabel(social.value)} page ↗</a> : null;
       })}</p>
       {socials.some((social) => isFacebook(social.value)) && <p className="text-sm">On Facebook, open the page and press <strong>Message</strong>. Paste the text below and send it yourself.</p>}
       <pre className="whitespace-pre-wrap rounded-md bg-slate-100 p-3 font-sans text-sm dark:bg-slate-800">{message}</pre>
