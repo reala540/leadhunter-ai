@@ -3,7 +3,9 @@ import { requireAdmin } from "../../lib/auth";
 import { Flash } from "../flash";
 import { day, money, stageLabels } from "../labels";
 import { Shell } from "../shell";
-import { updateDeal } from "../workflow";
+import { clearDeals, updateDeal } from "../workflow";
+import { ConfirmButton } from "../components/confirm-button";
+import { SelectAll } from "../components/select-all";
 
 export default async function Pipeline({ searchParams }: { searchParams: Promise<{ error?: string; notice?: string }> }) {
   const db = await requireAdmin();
@@ -15,7 +17,7 @@ export default async function Pipeline({ searchParams }: { searchParams: Promise
     Promise.all(Object.keys(stageLabels).map((stage) => db.from("businesses").select("id", { count: "exact", head: true }).eq("stage", stage))),
   ]);
   return <Shell>
-    <h1>Sales pipeline</h1>
+    <h1>Deals</h1>
     <Flash error={flash.error} notice={flash.notice} />
     <dl className="grid gap-3 sm:grid-cols-4 lg:grid-cols-7">
       {Object.entries(stageLabels).map(([stage, label], index) => <div key={stage} className="panel"><dt className="text-sm">{label}</dt>
@@ -32,9 +34,17 @@ export default async function Pipeline({ searchParams }: { searchParams: Promise
     </div>
     <section className="space-y-3">
       <h2>Deals</h2>
-      {deals.error ? <p role="alert" className="notice">Deals could not be loaded. Refresh to retry.</p> : deals.data?.length ? <div className="panel overflow-x-auto"><table className="w-full text-sm">
-        <thead><tr><th>Deal</th><th>Business</th><th>Amount</th><th>Status</th><th>Created</th><th>Closed</th><th>Update</th></tr></thead>
+      {deals.error ? <p role="alert" className="notice">Deals could not be loaded. Refresh to retry.</p> : deals.data?.length ? <div className="panel overflow-x-auto">
+        <form id="deals-form" className="actions mb-3">
+          <SelectAll name="deals" />
+          <span className="text-sm font-semibold">Clear:</span>
+          <ConfirmButton formAction={clearDeals} name="mode" value="selected" question="Delete the ticked deals? This cannot be undone.">Delete selected</ConfirmButton>
+          <ConfirmButton formAction={clearDeals} name="mode" value="lost" className="secondary" question="Delete all lost deals?">Clear lost deals</ConfirmButton>
+        </form>
+        <table className="w-full text-sm">
+        <thead><tr><th><span className="sr-only">Select</span></th><th>Deal</th><th>Business</th><th>Amount</th><th>Status</th><th>Created</th><th>Closed</th><th>Update</th></tr></thead>
         <tbody>{deals.data.map((deal) => <tr key={deal.id}>
+          <td><input type="checkbox" name="deals" value={deal.id} form="deals-form" className="h-5 w-5 cursor-pointer" aria-label={"Select " + deal.title} /></td>
           <th scope="row">{deal.title}</th>
           <td><Link href={"/leads/" + deal.business_id}>{(deal.businesses as unknown as { name: string } | null)?.name}</Link></td>
           <td>{money(deal.amount_cents, deal.currency)}</td><td>{deal.status}</td><td>{day(deal.created_at)}</td><td>{day(deal.closed_at)}</td>

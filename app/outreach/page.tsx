@@ -6,7 +6,8 @@ import { Submit } from "../discover/submit";
 import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
-import { approveBatch, approveMessage, cancelMessage, checkReplies, regenerateDraft, sendApproved, sendBatch, updateDraft } from "../workflow";
+import { ConfirmButton } from "../components/confirm-button";
+import { approveBatch, approveMessage, cancelMessage, checkReplies, clearMessages, regenerateDraft, sendApproved, sendBatch, updateDraft } from "../workflow";
 import { BatchRunner } from "../components/batch-runner";
 import { SelectAll } from "../components/select-all";
 
@@ -95,16 +96,22 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     </nav>
     {messages.error ? <p role="alert" className="notice">Messages could not be loaded.</p> : messages.data.length ?
       <form className="panel overflow-x-auto">
-      {messages.data.some((row) => row.status === "draft") && <div className="mb-3 space-y-2 border-b border-slate-200 pb-3 dark:border-slate-800">
-        <div className="actions"><SelectAll name="drafts" />
-          <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="drafts" run={approveBatch}
-            confirm="Approve {n} draft(s)? Read them first — approved emails can be sent right away." /></div>
-        <p className="text-sm">Tip: open a draft to read or edit it before approving. Each approval re-checks the email rules.</p>
+      {messages.data.some((row) => !["sent", "sending"].includes(row.status)) && <div className="mb-3 space-y-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+        <div className="actions"><SelectAll name="msgs" />
+          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" run={approveBatch}
+            confirm="Approve {n} draft(s)? Read them first — approved emails can be sent right away." />}</div>
+        <div className="actions">
+          <span className="text-sm font-semibold">Clear:</span>
+          <ConfirmButton formAction={clearMessages} name="mode" value="selected" question="Delete the ticked emails? Sent emails are always kept.">Delete selected</ConfirmButton>
+          <ConfirmButton formAction={clearMessages} name="mode" value="drafts" className="secondary" question="Delete ALL drafts? This cannot be undone.">Clear all drafts</ConfirmButton>
+          <ConfirmButton formAction={clearMessages} name="mode" value="closed" className="secondary" question="Delete all cancelled and failed emails?">Clear cancelled &amp; failed</ConfirmButton>
+        </div>
+        <p className="text-sm">Tip: open a draft to read or edit it before approving. Sent emails are never deleted — they keep each unsubscribe link working.</p>
       </div>}
       <p className="mb-3 text-sm">Showing {(page - 1) * pageSize + 1}–{(page - 1) * pageSize + messages.data.length} of {messages.count ?? "an unknown number of"} messages.</p><table className="w-full text-sm">
         <thead><tr><th><span className="sr-only">Select</span></th><th>Subject</th><th>Business</th><th>Recipient</th><th>Status</th><th>Sent</th><th>Reply</th></tr></thead>
         <tbody>{messages.data.map((row) => <tr key={row.id}>
-          <td>{row.status === "draft" && <input type="checkbox" name="drafts" value={row.id} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.subject} />}</td>
+          <td>{!["sent", "sending"].includes(row.status) && <input type="checkbox" name="msgs" value={row.id} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.subject} />}</td>
           <th scope="row"><Link href={"/outreach?message=" + row.id}>{row.subject}</Link> <Link className="button small secondary ml-2" href={"/outreach?message=" + row.id}>Open</Link></th>
           <td>{(row.businesses as unknown as { name: string } | null)?.name}</td><td>{row.to_email}</td><td>{row.status}</td>
           <td>{row.sent_at ? day(row.sent_at) : "—"}</td><td>{row.replied_at ? day(row.replied_at) : "—"}</td>

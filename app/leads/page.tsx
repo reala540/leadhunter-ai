@@ -7,7 +7,8 @@ import { Flash } from "../flash";
 import { reviewLabels, stageLabels } from "../labels";
 import { SelectAll } from "../components/select-all";
 import { Shell } from "../shell";
-import { bulkUpdate, draftBatch } from "../workflow";
+import { bulkUpdate, clearLeads, draftBatch } from "../workflow";
+import { ConfirmButton } from "../components/confirm-button";
 import { BatchRunner } from "../components/batch-runner";
 
 const pageSize = 25;
@@ -85,7 +86,13 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
             confirm="Write email drafts for {n} lead(s)? They are marked qualified; leads without an email or with an official website are skipped." />
           <button name="action" value="qualified" className="secondary">Mark qualified</button>
           <button name="action" value="poor_fit" className="secondary">Not a fit</button>
-          <button name="action" value="do_not_contact" className="danger">Do not contact</button>
+          <button name="action" value="do_not_contact" className="secondary">Do not contact</button>
+        </div>
+        <div className="actions border-t border-slate-200 pt-3 dark:border-slate-800">
+          <span className="text-sm font-semibold">Clear:</span>
+          <ConfirmButton formAction={clearLeads} name="mode" value="selected" question="Remove the ticked leads from My leads? Leads you already emailed are kept.">Remove selected</ConfirmButton>
+          <ConfirmButton formAction={clearLeads} name="mode" value="all" className="secondary"
+            question={`Remove ALL ${count ?? 0} leads in this view? This cannot be undone. Leads you already emailed are kept.`}>Clear all {count ?? 0} in this view</ConfirmButton>
         </div>
       </form>
       <div className="panel overflow-x-auto">

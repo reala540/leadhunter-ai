@@ -10,7 +10,8 @@ import { Flash } from "../../flash";
 import { contactStatusLabels, day, findingLabels, money, reviewLabels, stageLabels } from "../../labels";
 import { Shell } from "../../shell";
 import { ContactPanel } from "./contact-panel";
-import { addContact, createDeal, createDraft, googleCheckNow, quickReview, recordFinding, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
+import { ConfirmButton } from "../../components/confirm-button";
+import { addContact, clearLeads, createDeal, createDraft, googleCheckNow, quickReview, recordFinding, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
 import { groundingEnabled } from "../../../lib/search";
 
 export const maxDuration = 60;
@@ -143,6 +144,11 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     <details className="panel space-y-4">
       <summary className="font-semibold">More details (checks, contacts, notes and sources)</summary>
       <div className="mt-4 space-y-6">
+        <form action={clearLeads} className="panel actions">
+          <input type="hidden" name="ids" value={lead.id} /><input type="hidden" name="return" value="/leads" />
+          <ConfirmButton question={`Remove ${lead.name} from My leads? Its notes, checks and drafts are deleted too. If you already emailed it, it is kept.`}>Remove this lead</ConfirmButton>
+          <span className="text-sm">Deletes the lead and its drafts. Leads you already emailed are kept.</span>
+        </form>
     <dl className="panel evidence-summary">
       <div><dt>Original listing</dt><dd>{websiteLabels[status]}</dd></div>
       <div><dt>Verification result</dt><dd>{verdictLabels[verdict]}</dd></div>

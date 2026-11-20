@@ -107,3 +107,51 @@ test("email-first ordering ranks leads by how they can be reached, then by prosp
     await db.close();
   }
 });
+
+test("clearing removes unwanted leads, drafts and deals but keeps anything that was emailed", async () => {
+  const db = new PGlite();
+  try {
+    const owner = "aaaa1111-1111-4111-8111-111111111111";
+    await db.exec(`
+      create role authenticated; create role anon; create schema auth;
+      create table auth.users (id uuid primary key);
+      create function auth.uid() returns uuid language sql stable as $$
+        select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+      $$;
+      grant usage on schema auth to authenticated, anon;
+      insert into auth.users values ('${owner}');
+    `);
+    for (const file of (await readdir("supabase/migrations")).sort()) await db.exec(await readFile("supabase/migrations/" + file, "utf8"));
+    await db.query("insert into public.profiles (id) values ($1)", [owner]);
+    await db.exec("set role authenticated");
+    await db.query("select set_config('request.jwt.claim.sub', $1, false)", [owner]);
+    const csv = ["name,country,city,category,source_url,email", "Keep Emailed,US,Austin,cafe,https://e.org/1,a@example.org",
+      "Drop Draft,US,Austin,cafe,https://e.org/2,b@example.org", "Drop Plain,US,Austin,cafe,https://e.org/3,"].join("\n");
+    const { records } = parseBusinessCsv(csv, { limit: 10 });
+    await db.query("select public.import_businesses($1::jsonb, 3, 0, 0, 'x')", [JSON.stringify(records)]);
+    const ids = Object.fromEntries((await db.query<{ id: string; name: string }>("select id, name from public.businesses")).rows.map((row) => [row.name, row.id]));
+    const draft = async (business: string, to: string) => (await db.query<{ id: string }>(
+      "insert into public.messages (owner_id, business_id, to_email, subject, body, generated_by) values ($1, $2, $3, 's', 'b', 'template') returning id", [owner, business, to])).rows[0].id;
+    const sent = await draft(ids["Keep Emailed"], "a@example.org");
+    const dropped = await draft(ids["Drop Draft"], "b@example.org");
+    await db.exec("reset role");
+    await db.exec("set leadhunter.send = 'on'");
+    await db.query("update public.messages set status = 'sent', sent_at = now() where id = $1", [sent]);
+    await db.exec("reset leadhunter.send");
+    await db.exec("set role authenticated");
+    const deal = (await db.query<{ id: string }>("insert into public.deals (owner_id, business_id, title, amount_cents, currency) values ($1, $2, 'Site', 20000, 'USD') returning id",
+      [owner, ids["Keep Emailed"]])).rows[0].id;
+
+    const messages = (await db.query<{ r: { removed: number; kept: number } }>("select public.clear_messages($1::uuid[]) as r", [[sent, dropped]])).rows[0].r;
+    assert.deepEqual(messages, { removed: 1, kept: 1 }, "a sent email is never deleted");
+    const leads = (await db.query<{ r: { removed: number; kept: number } }>("select public.clear_leads($1::uuid[]) as r", [Object.values(ids)])).rows[0].r;
+    assert.deepEqual(leads, { removed: 2, kept: 1 }, "an emailed lead is kept so its unsubscribe link keeps working");
+    assert.deepEqual((await db.query<{ name: string }>("select name from public.businesses")).rows, [{ name: "Keep Emailed" }]);
+    assert.deepEqual((await db.query<{ r: { removed: number } }>("select public.clear_deals($1::uuid[]) as r", [[deal]])).rows[0].r, { removed: 1, kept: 0 });
+
+    await db.query("select set_config('request.jwt.claim.sub', $1, false)", ["bbbb1111-1111-4111-8111-111111111111"]);
+    await assert.rejects(db.query("select public.clear_leads($1::uuid[])", [[ids["Keep Emailed"]]]), /Not allowed/, "only the owner can clear");
+  } finally {
+    await db.close();
+  }
+});

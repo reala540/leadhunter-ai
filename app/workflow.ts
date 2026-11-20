@@ -15,6 +15,7 @@ import { complianceFooter, generateDraft } from "../lib/outreach";
 import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
+import { applyLeadFilters, batchIds as batchLeadIds, parseLeadFilters } from "../lib/lead-filters";
 import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
 import { isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
@@ -25,7 +26,7 @@ const uuid = z.uuid();
 const field = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
 const go = (path: string, message: string, kind: "error" | "notice" = "notice"): never =>
   redirect(path + (path.includes("?") ? "&" : "?") + kind + "=" + encodeURIComponent(message.slice(0, 300)));
-const safeReturn = (value: string, fallback: string) => /^\/(leads|outreach|pipeline|jobs|settings|dashboard)(\/[\w-]*)*(\?[\w=&%.-]*)?$/.test(value) ? value : fallback;
+const safeReturn = (value: string, fallback: string) => /^\/(leads|outreach|pipeline|jobs|settings|dashboard)(\/[\w-]*)*(\?[\w=&%.+-]*)?$/.test(value) ? value : fallback;
 
 const reviewStatuses = ["new", "reviewing", "qualified", "poor_fit", "do_not_contact"] as const;
 const stages = ["prospect", "contacted", "replied", "interested", "proposal", "won", "lost"] as const;
@@ -783,4 +784,67 @@ export async function sendBatch(): Promise<BatchResult> {
   const { count } = await db.from("messages").select("id", { count: "exact", head: true }).eq("status", "approved");
   result.remaining = count ?? 0;
   return result;
+}
+
+// ---- Clearing what you no longer need. Leads and emails tied to a sent email are always kept.
+const clearedMessage = (what: string, result: { removed?: number; kept?: number } | null, keptReason: string) =>
+  `Cleared ${result?.removed ?? 0} ${what}.` + (result?.kept ? ` Kept ${result.kept} ${keptReason}.` : "");
+
+export async function clearLeads(form: FormData) {
+  const db = await requireAdmin(true);
+  const back = safeReturn(field(form, "return"), "/leads");
+  let ids = form.getAll("ids").map(String).filter((value) => uuid.safeParse(value).success);
+  if (field(form, "mode") === "all") {
+    // Clear exactly the leads in the view the button was pressed on.
+    if (!field(form, "return").startsWith("/leads")) return go("/leads", "Could not tell which leads to clear.", "error");
+    const filters = parseLeadFilters(Object.fromEntries(new URL(field(form, "return"), "https://app.invalid").searchParams));
+    const onlyIds = await batchLeadIds(db, filters.batch);
+    ids = [];
+    for (let offset = 0; offset < 10_000; offset += 1000) {
+      const base = applyLeadFilters(db.from("lead_list").select("id"), filters);
+      const { data, error } = await (onlyIds ? base.in("id", onlyIds) : base).order("id").range(offset, offset + 999);
+      if (error) return go(back, "Could not load the leads to clear.", "error");
+      ids.push(...data.map((row) => row.id));
+      if (data.length < 1000) break;
+    }
+  }
+  if (!ids.length) return go(back, "Tick at least one lead first.", "error");
+  let removed = 0;
+  let kept = 0;
+  for (let index = 0; index < ids.length; index += 1000) {
+    const { data, error } = await db.rpc("clear_leads", { ids: ids.slice(index, index + 1000) });
+    if (error) return go(back, "Could not clear the leads.", "error");
+    removed += (data as { removed: number }).removed;
+    kept += (data as { kept: number }).kept;
+  }
+  const target = /[?&]batch=/.test(back) ? "/leads" : back;
+  return go(target, clearedMessage(removed === 1 ? "lead" : "leads", { removed, kept }, "that were already emailed (their unsubscribe links must keep working — mark them Not a fit instead)"));
+}
+
+export async function clearMessages(form: FormData) {
+  const db = await requireAdmin(true);
+  const mode = field(form, "mode");
+  let ids = form.getAll("msgs").map(String).filter((value) => uuid.safeParse(value).success);
+  if (mode === "drafts" || mode === "closed") {
+    const { data, error } = await db.from("messages").select("id").in("status", mode === "drafts" ? ["draft"] : ["cancelled", "failed"]).limit(5000);
+    if (error) return go("/outreach", "Could not load the emails to clear.", "error");
+    ids = data.map((row) => row.id);
+  }
+  if (!ids.length) return go("/outreach", mode === "selected" ? "Tick at least one email first." : "Nothing to clear.", mode === "selected" ? "error" : "notice");
+  const { data, error } = await db.rpc("clear_messages", { ids });
+  if (error) return go("/outreach", "Could not clear the emails.", "error");
+  return go("/outreach", clearedMessage("emails", data as { removed: number; kept: number }, "that were already sent"));
+}
+
+export async function clearDeals(form: FormData) {
+  const db = await requireAdmin(true);
+  let ids = form.getAll("deals").map(String).filter((value) => uuid.safeParse(value).success);
+  if (field(form, "mode") === "lost") {
+    const { data } = await db.from("deals").select("id").eq("status", "lost").limit(5000);
+    ids = (data ?? []).map((row) => row.id);
+  }
+  if (!ids.length) return go("/pipeline", field(form, "mode") === "lost" ? "There are no lost deals to clear." : "Tick at least one deal first.", "error");
+  const { data, error } = await db.rpc("clear_deals", { ids });
+  if (error) return go("/pipeline", "Could not clear the deals.", "error");
+  return go("/pipeline", clearedMessage("deals", data as { removed: number; kept: number }, ""));
 }
