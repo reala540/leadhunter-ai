@@ -527,6 +527,7 @@ export async function saveStoredPlaces(form: FormData) {
   let duplicates = 0;
   let skipped = 0;
   const identities: string[] = [];
+  const jobIds: string[] = [];
   const groups = new Map<string, Place[]>();
   for (const place of places as unknown as Place[]) groups.set(place.dataset_id, [...(groups.get(place.dataset_id) ?? []), place]);
   for (const [datasetId, group] of groups) {
@@ -544,6 +545,7 @@ export async function saveStoredPlaces(form: FormData) {
       console.error(JSON.stringify({ event: "stored_save_failed", code: saveError.code }));
       return go(back, "Could not save the selected businesses. Please retry.", "error");
     }
+    jobIds.push(String(jobId));
     const { data: job } = await db.from("discovery_jobs").select("imported,deduplicated").eq("id", jobId).single();
     imported += job?.imported ?? 0;
     duplicates += job?.deduplicated ?? 0;
@@ -554,8 +556,11 @@ export async function saveStoredPlaces(form: FormData) {
     const { data: saved } = await db.from("businesses").select("id").in("identity", identities).eq("website_verdict", "unchecked");
     if (saved?.length) return createVerifyJob(db, saved.map((row) => row.id));
   }
-  return go(back, `Saved ${imported} new lead${imported === 1 ? "" : "s"}` + (duplicates ? `; ${duplicates} were already saved` : "") +
-    (skipped ? `; ${skipped} skipped (missing location or name)` : "") + ".");
+  const message = `Saved ${imported} new lead${imported === 1 ? "" : "s"}` + (duplicates ? `; ${duplicates} were already saved` : "") +
+    (skipped ? `; ${skipped} skipped (missing location or name)` : "") + ". Here they are.";
+  // Take the user straight to the businesses they just saved, with a way back to the search.
+  if (jobIds.length) return go("/leads?" + new URLSearchParams({ batch: jobIds.join(","), back }), message);
+  return go(back, message);
 }
 
 // Saved leads keep the overnight check result and every contact the sources listed, so the website

@@ -81,3 +81,17 @@ test("lead list and lead export share one filter definition", () => {
   applyLeadFilters(recorder, filters);
   assert.deepEqual(calls, ["ilike region Texas", "eq website_status unknown", "in website_verdict 4", "eq review_status qualified"]);
 });
+
+test("lead views for just-saved and saved-today businesses", async () => {
+  const { parseLeadFilters, applyLeadFilters } = await import("../lib/lead-filters");
+  const id = "cccc1111-1111-4111-8111-111111111111";
+  const batch = parseLeadFilters({ batch: id + ",not-an-id," + id.replace("c", "d") });
+  assert.equal(batch.batch, id + "," + id.replace("c", "d"), "only valid save ids are kept");
+  assert.equal(batch.sort, "discovered_at", "newest first when looking at a save");
+  assert.equal(parseLeadFilters({}).sort, "contact");
+  assert.equal(parseLeadFilters({ saved: "yesterday" }).saved, "");
+  const calls: string[] = [];
+  const fake = { gte: (column: string, value: string) => { calls.push(column + ">=" + value.slice(11)); return fake; } };
+  applyLeadFilters(fake as never, parseLeadFilters({ saved: "today" }));
+  assert.deepEqual(calls, ["discovered_at>=00:00:00.000Z"]);
+});

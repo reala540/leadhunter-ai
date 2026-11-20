@@ -1,7 +1,7 @@
 import Papa from "papaparse";
 import type { NextRequest } from "next/server";
 import { requireAdmin } from "../../../lib/auth";
-import { applyLeadFilters, orderLeads, parseLeadFilters } from "../../../lib/lead-filters";
+import { applyLeadFilters, batchIds, orderLeads, parseLeadFilters } from "../../../lib/lead-filters";
 
 export async function GET(request: NextRequest) {
   const db = await requireAdmin();
@@ -9,10 +9,11 @@ export async function GET(request: NextRequest) {
   const fields = ["name", "country", "region", "city", "category", "address", "email", "phone", "has_email", "website", "website_status",
     "website_verdict", "stage", "discovered_at"];
   const records: unknown[][] = [];
+  const onlyIds = await batchIds(db, filters.batch);
   // Same filters and order as the Leads list; the first source of each lead is looked up per page.
   for (let offset = 0; offset < 10000; offset += 200) {
-    const { data, error } = await orderLeads(applyLeadFilters(db.from("lead_list").select(["id", ...fields].join(",")), filters), filters)
-      .range(offset, offset + 199);
+    const base = applyLeadFilters(db.from("lead_list").select(["id", ...fields].join(",")), filters);
+    const { data, error } = await orderLeads(onlyIds ? base.in("id", onlyIds) : base, filters).range(offset, offset + 199);
     if (error) return new Response("Could not export leads. Please retry.", { status: 503 });
     const rows = data as unknown as Record<string, unknown>[];
     const { data: sources } = rows.length ? await db.from("business_sources").select("business_id,source_url,collected_at,discovery_jobs(source_license)")

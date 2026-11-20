@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireAdmin } from "../../lib/auth";
-import { applyLeadFilters, orderLeads, parseLeadFilters } from "../../lib/lead-filters";
+import { applyLeadFilters, batchIds, orderLeads, parseLeadFilters } from "../../lib/lead-filters";
 import { websiteEvidenceLabels } from "../../lib/locations";
 import { verdictLabels } from "../../lib/verify";
 import { Flash } from "../flash";
@@ -10,7 +10,7 @@ import { Shell } from "../shell";
 import { bulkUpdate } from "../workflow";
 
 const pageSize = 25;
-type Params = { region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
+type Params = { batch?: string; saved?: string; back?: string; region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
 
 export default async function Leads({ searchParams }: { searchParams: Promise<Params> }) {
   const db = await requireAdmin();
@@ -19,7 +19,11 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   const { q: search, country, region, city, email, source, verdict, review, stage, sort } = filters;
   const requested = Number(params.page);
   const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= 10000 ? requested : 1;
-  const query = applyLeadFilters(db.from("lead_list").select("id,name,city,region,country,category,website_status,website_verdict,review_status,stage,email,phone,discovered_at", { count: "exact" }), filters);
+  const [onlyIds, lastSave] = await Promise.all([batchIds(db, filters.batch),
+    db.from("discovery_jobs").select("id").gt("imported", 0).order("created_at", { ascending: false }).limit(1).maybeSingle()]);
+  const filtered = applyLeadFilters(db.from("lead_list").select("id,name,city,region,country,category,website_status,website_verdict,review_status,stage,email,phone,discovered_at", { count: "exact" }), filters);
+  const query = onlyIds ? filtered.in("id", onlyIds) : filtered;
+  const backToSearch = typeof params.back === "string" && /^\/discover(\?[\w=&%.:+-]*)?$/.test(params.back) ? params.back : null;
   const { data, error, count } = await orderLeads(query, filters)
     .range((page - 1) * pageSize, page * pageSize - 1);
   const reach = new Map<string, Set<string>>();
@@ -36,14 +40,18 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   const pageLink = (number: number) => "/leads?" + new URLSearchParams({ ...filters, page: String(number) });
   const returnPath = "/leads?" + new URLSearchParams({ ...filters, page: String(page) });
   return <Shell>
-    <h1>My leads</h1>
-    <p className="text-sm">Businesses you saved. Websites are checked automatically every night — open a lead to research it and send an email.</p>
+    <h1>{filters.batch ? "The businesses you just saved" : filters.saved === "today" ? "Saved today" : filters.saved === "week" ? "Saved this week" : "My leads"}</h1>
+    <p className="text-sm">Only businesses you saved on Find businesses appear here. Their websites are checked automatically overnight — open one to research it and send an email.</p>
     <Flash error={params.error} notice={params.notice} />
     <div className="actions">
-      <Link className="button" href="/leads?verdict=prospects&email=1">Ready to email</Link>
-      <Link className="button secondary" href="/leads?verdict=prospects">All that need a website</Link>
+      {backToSearch && <Link className="button secondary" href={backToSearch}>← Back to your search</Link>}
+      {lastSave.data && <Link className={filters.batch ? "button" : "button secondary"} href={"/leads?batch=" + lastSave.data.id}>Just saved</Link>}
+      <Link className={filters.saved === "today" ? "button" : "button secondary"} href="/leads?saved=today">Saved today</Link>
+      <Link className={!filters.batch && !filters.saved && filters.verdict === "prospects" && filters.email ? "button" : "button secondary"} href="/leads?verdict=prospects&email=1">Ready to email</Link>
+      <Link className={!Object.values(filters).some((value) => value && value !== "contact") ? "button" : "button secondary"} href="/leads">All my leads</Link>
       <Link className="button secondary" href="/discover">Find more businesses</Link>
     </div>
+    {filters.verdict === "prospects" && !filters.batch && <p className="text-sm">“Ready to email” shows leads whose website check is done. Leads saved today appear here after tonight’s check — or open them from <Link href="/leads?saved=today">Saved today</Link>.</p>}
     <details className="panel" open={Boolean(search || review || stage || country || region || city || source)}>
     <summary className="cursor-pointer font-semibold">Search and filters</summary>
     <form className="mt-3 flex flex-wrap items-end gap-4" action="/leads">

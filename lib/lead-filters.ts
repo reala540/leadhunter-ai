@@ -1,3 +1,4 @@
+import type { requireAdmin } from "./auth";
 import { websiteEvidenceLabels } from "./locations";
 import { prospectVerdicts, verdictLabels } from "./verify";
 
@@ -7,9 +8,15 @@ const stages = ["prospect", "contacted", "replied", "interested", "proposal", "w
 const text = (value: unknown) => typeof value === "string" ? value.trim().slice(0, 100) : "";
 const like = (value: string) => value.replace(/[\\%_]/g, "\\$&");
 
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function parseLeadFilters(params: Record<string, unknown>) {
   const verdict = text(params.verdict);
+  const batch = (typeof params.batch === "string" ? params.batch : "").split(",").filter((id) => uuidPattern.test(id)).slice(0, 5).join(",");
+  const saved = params.saved === "today" || params.saved === "week" ? params.saved : "";
   return {
+    // Leads from one save on Find businesses (its import ids), or saved today / this week.
+    batch,
+    saved,
     q: text(params.q),
     country: ["US", "GB", "CA", "AU"].includes(text(params.country)) ? text(params.country) : "",
     region: text(params.region),
@@ -20,7 +27,7 @@ export function parseLeadFilters(params: Record<string, unknown>) {
     review: reviewStatuses.includes(text(params.review)) ? text(params.review) : "",
     stage: stages.includes(text(params.stage)) ? text(params.stage) : "",
     // Default: leads you can email first, then phone, then social profile; strongest prospects first within each.
-    sort: params.sort === "name" ? "name" : params.sort === "discovered_at" ? "discovered_at" : "contact",
+    sort: params.sort === "name" ? "name" : params.sort === "discovered_at" || (!params.sort && (batch || saved)) ? "discovered_at" : "contact",
   };
 }
 export type LeadFilters = ReturnType<typeof parseLeadFilters>;
@@ -28,6 +35,7 @@ export type LeadFilters = ReturnType<typeof parseLeadFilters>;
 interface Filterable {
   eq(column: string, value: string | boolean): Filterable; ilike(column: string, value: string): Filterable;
   in(column: string, values: string[]): Filterable; not(column: string, operator: string, value: null): Filterable;
+  gte(column: string, value: string): Filterable;
 }
 export function applyLeadFilters<T>(query: T, filters: LeadFilters): T {
   let result = query as unknown as Filterable;
@@ -41,6 +49,12 @@ export function applyLeadFilters<T>(query: T, filters: LeadFilters): T {
   else if (filters.verdict) result = result.eq("website_verdict", filters.verdict);
   if (filters.review) result = result.eq("review_status", filters.review);
   if (filters.stage) result = result.eq("stage", filters.stage);
+  if (filters.saved) {
+    const since = new Date();
+    since.setUTCHours(0, 0, 0, 0);
+    if (filters.saved === "week") since.setUTCDate(since.getUTCDate() - 6);
+    result = result.gte("discovered_at", since.toISOString());
+  }
   return result as unknown as T;
 }
 
@@ -51,4 +65,12 @@ export function orderLeads<T>(query: T, filters: LeadFilters): T {
     : filters.sort === "discovered_at" ? ordered.order("discovered_at", { ascending: false }).order("id")
     : ordered.order("contact_rank").order("prospect_rank").order("discovered_at", { ascending: false }).order("id");
   return result as unknown as T;
+}
+
+// Businesses saved by the given save(s) on Find businesses.
+export async function batchIds(db: Awaited<ReturnType<typeof requireAdmin>>, batch: string) {
+  if (!batch) return null;
+  const { data } = await db.from("business_sources").select("business_id").in("job_id", batch.split(","));
+  const ids = [...new Set((data ?? []).map((row) => row.business_id))];
+  return ids.length ? ids : ["00000000-0000-0000-0000-000000000000"];
 }
