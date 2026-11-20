@@ -21,6 +21,7 @@ test("applies country-specific outreach rules", () => {
   assert.match(confirmed.blockers.join(" "), /official website \(https:\/\/ggsfloral.com\/\)/);
   assert.equal(checkEligibility({ ...base, websiteVerdict: "owned" }).eligible, checkEligibility(base).eligible, "an automatic match alone is only a warning");
   assert.equal(checkEligibility({ ...base, sender: { ...base.sender, postalAddress: "" } }).eligible, false);
+  assert.equal(checkEligibility({ ...base, sender: { ...base.sender, businessName: "" } }).eligible, true, "you can email as an individual");
   assert.equal(checkEligibility({ ...base, country: "GB" }).eligible, false);
   assert.equal(checkEligibility({ ...base, country: "GB", entityType: "corporate" }).eligible, true);
   for (const country of ["CA", "AU"]) {
@@ -56,6 +57,8 @@ test("drafts are grounded in verified facts and fall back to templates without A
   assert.match(draft.body, /facebook\.com/);
   assert.match(templateDraft({ ...facts, verdict: "no_website_found" }).body, /couldn't find a website/);
   assert.match(complianceFooter({ senderName: "Sam", businessName: "Sam Sites", postalAddress: "1 Main St" }, "https://u"), /1 Main St[\s\S]*https:\/\/u/);
+  const personal = complianceFooter({ senderName: "Sam", businessName: "", postalAddress: "PO Box 12, Austin TX" }, "https://u");
+  assert.equal(personal, "\n\n--\nSam\nPO Box 12, Austin TX\nIf you'd rather not hear from me again: https://u");
 });
 
 test("AI drafts try free providers in order and fall back to the template", async () => {

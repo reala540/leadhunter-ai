@@ -102,8 +102,9 @@ export async function generateDraft(facts: DraftFacts, request: typeof fetch = f
   return { ...templateDraft(facts), generatedBy: "template" };
 }
 
+// The two things US law (CAN-SPAM) requires in any email that offers a paid service, even from an individual:
+// a valid postal address and a working way to opt out. Kept short and personal.
 export function complianceFooter(sender: { senderName: string; businessName: string; postalAddress: string }, unsubscribeUrl: string) {
-  return `\n\n--\n${sender.senderName}, ${sender.businessName}\n${sender.postalAddress}\n` +
-    `You received this one-off email because your business contact details are publicly listed. ` +
-    `To stop hearing from me, reply "unsubscribe" or visit: ${unsubscribeUrl}`;
+  return `\n\n--\n${sender.senderName}${sender.businessName ? ", " + sender.businessName : ""}\n${sender.postalAddress}\n` +
+    `If you'd rather not hear from me again: ${unsubscribeUrl}`;
 }

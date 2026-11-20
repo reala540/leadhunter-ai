@@ -32,8 +32,8 @@ export function checkEligibility(input: EligibilityInput): Eligibility {
   if (input.contact?.status === "conflict") blockers.push("The email conflicts with the business website. Resolve it first.");
   if (input.contact?.status === "rejected") blockers.push("The email was rejected during review.");
   if (input.contact?.noMarketingNotice) blockers.push("The business website states it does not accept unsolicited or marketing messages.");
-  if (!input.sender.senderName || !input.sender.businessName || !input.sender.postalAddress) {
-    blockers.push("Complete your sender name, business name and postal address in Settings.");
+  if (!input.sender.senderName || !input.sender.postalAddress) {
+    blockers.push("Add your name and a postal address (a P.O. box is fine) in Settings.");
   }
   if (input.confirmedWebsite) blockers.push(`You confirmed this business has an official website (${input.confirmedWebsite}); the new-website offer does not apply.`);
   else if (input.websiteVerdict === "owned") warnings.push("This business already has a verified website.");
