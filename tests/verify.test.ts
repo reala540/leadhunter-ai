@@ -158,3 +158,27 @@ test("Google search through Gemini rotates models, skips ones that cannot search
   assert.equal(cleanUrl("null"), null);
   assert.equal(cleanUrl("javascript:alert(1)"), null);
 });
+
+test("finds a Square-hosted business site using its public page content", async () => {
+  const url = "https://20kcutz.square.site/";
+  const fixture = { ...lead, name: "20K Cutz", country: "US", city: "Phoenix", address: "4405 E Ray Rd",
+    email: null, phone: "+17158216133", website: null };
+  const html = '<meta name="generator" content="Square Online"><script>' +
+    '{"subdomain":"20kcutz.square.site","ops":[{"insert":"Phoenix, AZ 85044\\n(715)-821-6133"}]}</script>';
+  const check = (body: string) => verifyBusiness(fixture, {
+    resolves: async (host) => host === "20kcutz.square.site",
+    fetchPage: async () => page(body, url),
+  });
+  assert.equal((await check(html)).verdict, "owned");
+  assert.notEqual((await check(html.replace("821-6133", "555-0100"))).verdict, "owned");
+});
+
+test("rechecks a website found in the catalogue even when its URL does not match the lead name", async () => {
+  const wix = "https://bakeshop.wixsite.com/bristol/visit";
+  const result = await verifyBusiness({ ...lead, website: "https://booksy.com/rosies", websiteCandidates: [wix] }, {
+    resolves: async () => false,
+    fetchPage: async (url) => page(ownedHtml, url),
+  });
+  assert.equal(result.verdict, "owned");
+  assert.equal(result.website, wix);
+});

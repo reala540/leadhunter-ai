@@ -30,6 +30,7 @@ import aiohttp
 import phonenumbers
 from aiohttp.abc import AbstractResolver
 
+HOSTED_SITE_DOMAINS = json.loads((Path(__file__).resolve().parent.parent / "data" / "hosted_site_domains.json").read_text())
 THIRD_PARTY = tuple(json.loads((Path(__file__).resolve().parent.parent / "data" / "third_party_hosts.json").read_text()))
 USER_AGENT = "LeadHunterBot/1.0 (business website verification; respects robots.txt)"
 STOPWORDS = {"the", "and", "of", "ltd", "limited", "llc", "inc", "co", "company", "corp", "plc", "llp", "pty", "a", "an", "at", "on", "in", "by", "&"}
@@ -42,9 +43,13 @@ BLOCKING_STATUSES = {401, 403, 405, 406, 409, 423, 429, 451, 503, 520, 521, 522,
 TLDS = {"US": ["com", "net", "us"], "GB": ["co.uk", "com", "uk"], "CA": ["ca", "com"], "AU": ["com.au", "au", "com"]}
 
 
+def is_hosted_site(host: str) -> bool:
+    return any(host.lower().rstrip(".").endswith("." + domain) for domain in HOSTED_SITE_DOMAINS)
+
+
 def is_third_party(host: str) -> bool:
     host = host.lower().removeprefix("www.").rstrip(".")
-    return any(host == domain or host.endswith("." + domain) for domain in THIRD_PARTY)
+    return not is_hosted_site(host) and any(host == domain or host.endswith("." + domain) for domain in THIRD_PARTY)
 
 
 def is_public(ip: str) -> bool:
@@ -89,7 +94,12 @@ def domain_candidates(name: str, country: str) -> list[str]:
             slugs.append(slug)
     tlds = TLDS.get(country, ["com"])
     # Most likely first: every slug on the main TLD, then the other TLDs.
-    return ([f"{slug}.{tlds[0]}" for slug in slugs] + [f"{slug}.{tld}" for slug in slugs for tld in tlds[1:]])[:9]
+    domains = ([f"{slug}.{tlds[0]}" for slug in slugs] + [f"{slug}.{tld}" for slug in slugs for tld in tlds[1:]])[:9]
+    primary = "".join(tokens)
+    if not 4 <= len(primary) <= 50:
+        return domains
+    hosted = [f"{primary}.{domain}" for domain, guess in HOSTED_SITE_DOMAINS.items() if guess]
+    return domains[:1] + hosted + domains[1:]
 
 
 def safe_url(value: str) -> str | None:
@@ -124,6 +134,19 @@ def extract(final_url: str, status: int, body: str, country: str) -> Page:
         title += " " + html.unescape(site.group(1))
     text = re.sub(r"<(script|style|noscript|svg|template)[\s\S]*?</\1>", " ", body, flags=re.I)
     text = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))).strip()[:60_000]
+    host = urlparse(final_url).hostname or ""
+    if (host.endswith(".square.site")
+            and re.search(r"""<meta[^>]*name=["']generator["'][^>]*content=["']Square Online["']""", body, re.I)
+            and '"subdomain":' + json.dumps(host) in body):
+        copy = []
+        for match in re.finditer(r'"insert"\s*:\s*("(?:[^"\\]|\\.)*")', body):
+            try:
+                copy.append(json.loads(match[1]))
+            except ValueError:
+                continue
+            if len(copy) == 200:
+                break
+        text = (text + " " + " ".join(copy))[:60_000]
     phones: set[str] = set()
     region = country if country in TLDS else "US"
     for href in re.findall(r"href\s*=\s*[\"']tel:([^\"']+)", body, re.I):
@@ -162,7 +185,9 @@ def assess(business: dict, page: Page) -> tuple[str, int, list[str]]:
     share = lambda haystack: (sum(1 for t in tokens if re.search(rf"\b{re.escape(t)}\b", haystack)) / len(tokens)) if tokens else 0
     slug = "".join(tokens)
     phones = {p for p in (e164(x, business.get("country", "US")) for x in [business.get("phone"), *(business.get("phones") or [])]) if p}
+    email = (business.get("email") or "").strip().lower()
     signals = {
+        "email": bool(email) and bool(re.search(r"(?<![a-z0-9._%+-])" + re.escape(email) + r"(?![a-z0-9.-])", page.text.lower())),
         "phone": bool(phones & page.phones),
         "address": False,
         "name_in_title": share(heading) >= 0.67,
@@ -178,7 +203,8 @@ def assess(business: dict, page: Page) -> tuple[str, int, list[str]]:
             signals["address"] = bool(re.search(rf"\b{re.escape(match.group(1).lower())}\b[^.]{{0,40}}\b{re.escape(street)}", body))
     reasons, score = [], 0
     for key, points, reason in (("phone", 3, "The listed telephone number appears on the site."),
-                                ("address", 3, "The listed street address appears on the site.")):
+                                ("address", 3, "The listed street address appears on the site."),
+                                ("email", 2, "The listed email address appears on the site.")):
         if signals[key]:
             score += points
             reasons.append(reason)
@@ -197,8 +223,9 @@ def assess(business: dict, page: Page) -> tuple[str, int, list[str]]:
     # A matching phone or address alone can come from a shopping-centre or directory page that lists
     # neighbouring businesses, so ownership also needs the business's name in the title, text or domain.
     named = signals["name_in_title"] or signals["name_in_text"] or signals["domain_matches_name"]
-    hard = (signals["phone"] or signals["address"]) and named
-    verdict = "owned" if (hard and score >= 4) or (signals["name_in_title"] and signals["city"] and signals["domain_matches_name"]) else \
+    hard = (signals["phone"] or signals["address"] or signals["email"]) and named
+    strong_name = not is_hosted_site(host) and signals["name_in_title"] and signals["city"] and signals["domain_matches_name"]
+    verdict = "owned" if (hard and score >= 4) or strong_name else \
         "ambiguous" if score >= 2 else "unrelated"
     return verdict, score, reasons or ["No matching name, telephone, address or city was found."]
 
@@ -311,14 +338,19 @@ class Checker:
         country = business.get("country", "US")
         tried: set[str] = set()
         notes: list[dict] = []
-        listed = [u for u in [business.get("website"), *(business.get("overture_websites") or [])] if u]
+        hosted_profiles = [u for u in business.get("overture_socials") or []
+                           if is_hosted_site(urlparse(safe_url(u) or "").hostname or "")]
+        listed = list(dict.fromkeys(u for u in [business.get("website"), *(business.get("overture_websites") or []),
+                                                *hosted_profiles] if u))
         listed_ok = [u for u in listed if safe_url(u) and not is_third_party(urlparse(safe_url(u)).hostname or "")]
 
         async def inspect(url: str, method: str):
-            host = (urlparse(safe_url(url) or "").hostname or "").removeprefix("www.")
-            if not host or host in tried:
+            candidate = urlparse(safe_url(url) or "")
+            host = (candidate.hostname or "").removeprefix("www.")
+            key = host + (candidate.path or "/") if is_hosted_site(host) else host
+            if not host or key in tried:
                 return None
-            tried.add(host)
+            tried.add(key)
             try:
                 page = await self.fetch(url, country)
                 if page.status in (404, 410) and urlparse(page.url).path not in ("", "/"):
@@ -340,9 +372,15 @@ class Checker:
             if page.status >= 400:
                 notes.append({"url": page.final_url, "method": method, "verdict": "unreachable", "reason": f"HTTP {page.status}"})
                 return "unreachable"
+            if is_third_party(urlparse(page.final_url).hostname or ""):
+                notes.append({"url": page.final_url, "method": method, "verdict": "third_party",
+                              "reason": "The address redirects to a third-party profile or directory."})
+                return "third_party"
             verdict, score, reasons = assess(business, page)
             # A site the sources list for this business, that loads and names it, is accepted as its website.
-            if method == "listed" and verdict == "ambiguous" and assess_name_only(business, page):
+            if (method == "listed" and verdict == "ambiguous"
+                    and not is_hosted_site(urlparse(page.final_url).hostname or "")
+                    and assess_name_only(business, page)):
                 verdict = "owned"
                 reasons.append("The source lists this website and the page names the business.")
             notes.append({"url": page.final_url, "method": method, "verdict": verdict, "score": score, "reason": " ".join(reasons)})

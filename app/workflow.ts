@@ -16,7 +16,7 @@ import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
 import { applyLeadFilters, batchIds as batchLeadIds, parseLeadFilters } from "../lib/lead-filters";
 import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
-import { isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
+import { isHostedSite, isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
@@ -91,8 +91,15 @@ export async function addContact(form: FormData) {
 // ---------- Verification ----------
 
 async function leadFacts(db: Db, id: string): Promise<LeadFacts | null> {
-  const { data } = await db.from("businesses").select("name,country,city,address,website,website_status,email,phone").eq("id", id).maybeSingle();
-  return data as LeadFacts | null;
+  const { data } = await db.from("businesses").select("name,country,city,address,website,website_status,email,phone,identity,verified_website").eq("id", id).maybeSingle();
+  if (!data) return null;
+  const { data: catalogue } = await db.from("active_places")
+    .select("web_url,overture_websites,overture_socials").eq("identity", data.identity).limit(1).maybeSingle();
+  const hostedProfiles = ((catalogue?.overture_socials ?? []) as string[]).filter((url) => {
+    try { return isHostedSite(new URL(url).hostname); } catch { return false; }
+  });
+  return { ...data, websiteCandidates: [catalogue?.web_url, data.verified_website,
+    ...(catalogue?.overture_websites ?? []), ...hostedProfiles].filter((url): url is string => typeof url === "string") };
 }
 
 async function storeVerification(db: Db, id: string, result: VerificationResult) {

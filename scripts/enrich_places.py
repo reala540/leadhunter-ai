@@ -51,7 +51,7 @@ async def run_webcheck(conn, limit: int, max_age_days: int, concurrency: int, re
     then those reachable by email, then phone; each is re-checked after max_age_days."""
     rows = conn.execute("""
         select p.identity, p.name, p.country, coalesce(p.city_name, p.county_name, ''), p.address, p.phone, p.website,
-               p.overture_websites, p.overture_phones
+               p.overture_websites, p.overture_phones, p.overture_socials, p.email
         from public.places p join public.datasets d on d.id = p.dataset_id
         where d.status = 'active' and (%s::text is null or d.region = %s) and p.prospect_status <> 'closed'
           and (p.web_checked_at is null or p.web_checked_at < now() - make_interval(days => %s))
@@ -70,7 +70,7 @@ async def run_webcheck(conn, limit: int, max_age_days: int, concurrency: int, re
             for start in range(0, len(rows), 400):
                 batch = rows[start:start + 400]
                 businesses = [{"identity": r[0], "name": r[1], "country": r[2], "city": r[3], "address": r[4], "phone": r[5],
-                               "website": r[6], "overture_websites": r[7] or [], "phones": r[8] or []} for r in batch]
+                               "website": r[6], "overture_websites": r[7] or [], "phones": r[8] or [], "overture_socials": r[9] or [], "email": r[10]} for r in batch]
                 results = await asyncio.gather(*(checker.check(b) for b in businesses))
                 now = dt.datetime.now(dt.timezone.utc)
                 # Detailed signals are kept only where a person may need to look (unclear or broken sites).
@@ -104,8 +104,15 @@ async def run_lead_checks(conn, limit: int, concurrency: int) -> dict:
     """Check saved leads that have not been verified yet, so nobody has to keep a page open for it.
     Leads with a finding you recorded, or marked poor fit / do not contact, are left alone."""
     rows = conn.execute("""
-        select b.id, b.owner_id, b.name, b.country, b.city, b.address, b.phone, b.website, b.website_status
+        select b.id, b.owner_id, b.name, b.country, b.city, b.address, b.phone, b.website, b.website_status,
+               b.email, catalogue.web_url, catalogue.overture_websites, catalogue.overture_socials
         from public.businesses b
+        left join lateral (
+            select p.web_url, p.overture_websites, p.overture_socials
+            from public.places p join public.datasets d on d.id = p.dataset_id
+            where p.identity = b.identity and d.status = 'active'
+            order by p.web_checked_at desc nulls last, p.id limit 1
+        ) catalogue on true
         where b.website_verdict = 'unchecked' and b.review_status not in ('poor_fit', 'do_not_contact')
           and not exists (select 1 from public.verification_checks v where v.business_id = b.id and v.kind = 'manual')
         order by b.discovered_at desc limit %s""", (limit,)).fetchall()
@@ -119,7 +126,9 @@ async def run_lead_checks(conn, limit: int, concurrency: int) -> dict:
             for start in range(0, len(rows), 200):
                 batch = rows[start:start + 200]
                 results = await asyncio.gather(*(checker.check({"identity": str(r[0]), "name": r[2], "country": r[3], "city": r[4], "address": r[5],
-                                                                "phone": r[6], "website": r[7], "overture_websites": [], "phones": []}) for r in batch))
+                                                                "phone": r[6], "website": r[7], "email": r[9],
+                                                                "overture_websites": [r[10], *(r[11] or [])],
+                                                                "overture_socials": r[12] or []}) for r in batch))
                 now = dt.datetime.now(dt.timezone.utc)
                 with conn.transaction(), conn.cursor() as cursor:
                     for row, outcome in zip(batch, results):
