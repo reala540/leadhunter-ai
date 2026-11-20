@@ -93,6 +93,35 @@ def download(url: str, target: Path) -> None:
         raise RuntimeError("Checksum mismatch for downloaded extract")
 
 
+GEOFABRIK_INDEX = "https://download.geofabrik.de/index-v1-nogeom.json"
+
+
+def indexed_url(region_key: str, region: dict, fetch=urllib.request.urlopen) -> str | None:
+    """The region's current .osm.pbf address from Geofabrik's official index, so a change in their folder
+    layout does not break imports. Matched by the last part of the configured address (e.g. "colorado")."""
+    slug = region["url"].rstrip("/").split("/")[-1].removesuffix("-latest.osm.pbf")
+    try:
+        with fetch(urllib.request.Request(GEOFABRIK_INDEX, headers={"User-Agent": "LeadHunterAI-importer/1.0"}), timeout=60) as response:
+            index = json.loads(response.read())
+    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        log(f"Could not read the Geofabrik index: {error}")
+        return None
+    parent = "us" if region["country"] == "US" else None
+    best = None
+    for feature in index.get("features", []):
+        props = feature.get("properties", {})
+        ident = str(props.get("id", ""))
+        pbf = (props.get("urls") or {}).get("pbf")
+        if not pbf or (ident != slug and ident.split("/")[-1] != slug):
+            continue
+        if parent and props.get("parent") not in (parent, "us", "north-america") and not ident.startswith(parent + "/"):
+            continue
+        best = pbf
+        if props.get("parent") == parent or ident.startswith(parent or "~"):
+            break
+    return best
+
+
 def mirror_url(url: str) -> str:
     """The same extract on the OpenStreetMap France mirror (download.openstreetmap.fr/extracts/...)."""
     return url.replace("https://download.geofabrik.de/", "https://download.openstreetmap.fr/extracts/")
@@ -471,6 +500,10 @@ def main() -> int:
             log(f"Downloading {region['url']}")
             # Geofabrik briefly serves 404s while it publishes new extracts; wait, then try the OpenStreetMap France
             # mirror (same file layout) before giving up. A missed region is retried by the next scheduled run.
+            current = indexed_url(args.region, region)
+            if current and current != region["url"]:
+                log(f"Geofabrik index lists {current}")
+                region = {**region, "url": current}
             sources = [region["url"], region["url"], mirror_url(region["url"]), region["url"]]
             for attempt, url in enumerate(sources, start=1):
                 try:
