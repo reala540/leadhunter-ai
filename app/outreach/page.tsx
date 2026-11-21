@@ -102,7 +102,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       <form className="panel overflow-x-auto">
       {messages.data.some((row) => !["sent", "sending"].includes(row.status)) && <div className="mb-3 space-y-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div className="actions"><SelectAll name="msgs" />
-          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" run={approveBatch}
+          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" run={approveBatch} size={4}
             confirm="Approve {n} draft(s)? Read them first — approved emails can be sent right away." />}</div>
         <div className="actions">
           <span className="text-sm font-semibold">Clear:</span>

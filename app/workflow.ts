@@ -255,12 +255,21 @@ export async function retryJob(form: FormData) {
 
 // ---------- Outreach ----------
 
+// Has this person or company already been emailed (or is an email to them already drafted or queued)? See
+// outreach_conflict in the database: same address, same business, same company domain, or same name in the same city.
+async function outreachConflict(db: Db, businessId: string, email: string, stage: "draft" | "approve", ignoreMessage?: string) {
+  const { data, error } = await db.rpc("outreach_conflict", { target_business: businessId, target_email: email,
+    ignore_message: ignoreMessage ?? null, stage });
+  if (error) return "the duplicate check could not run; try again";
+  return (data as string | null) ?? null;
+}
+
 async function senderSettings(db: Db) {
   const { data } = await db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address,gmail_token").maybeSingle();
   return data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, gmail_address: null, gmail_token: null };
 }
 
-async function eligibilityFor(db: Db, businessId: string, email: string, confirmedPublication: boolean) {
+async function eligibilityFor(db: Db, businessId: string, email: string, confirmedPublication: boolean, messageId?: string) {
   const [business, contact, suppression, settings] = await Promise.all([
     db.from("businesses").select("country,review_status,website_verdict,entity_type").eq("id", businessId).single(),
     db.from("business_contacts").select("status,source,no_marketing_notice").eq("business_id", businessId).eq("kind", "email").eq("value", email).maybeSingle(),
@@ -268,14 +277,16 @@ async function eligibilityFor(db: Db, businessId: string, email: string, confirm
     senderSettings(db),
   ]);
   if (!business.data) throw new Error("Lead not found");
-  const official = await confirmedWebsite(db, businessId);
-  return checkEligibility({ confirmedWebsite: official,
+  const [official, duplicate] = await Promise.all([confirmedWebsite(db, businessId), outreachConflict(db, businessId, email, "approve", messageId)]);
+  const result = checkEligibility({ confirmedWebsite: official,
     country: business.data.country, reviewStatus: business.data.review_status, websiteVerdict: business.data.website_verdict,
     entityType: business.data.entity_type,
     contact: contact.data ? { status: contact.data.status, source: contact.data.source, noMarketingNotice: contact.data.no_marketing_notice } : null,
     suppressed: Boolean(suppression.data), confirmedPublication,
     sender: { senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address },
   });
+  if (duplicate) return { ...result, eligible: false, blockers: [...result.blockers, "Not approved: " + duplicate + "."] };
+  return result;
 }
 
 async function draftForLead(db: Db, businessId: string, regenerate = false) {
@@ -312,6 +323,8 @@ export async function createDraft(form: FormData) {
   if (!email.success) return go("/leads/" + id.data, "Choose a recorded email address first.", "error");
   const confirmed = await confirmedWebsite(db, id.data);
   if (confirmed) return go("/leads/" + id.data, `Not drafted: you confirmed this business has an official website (${confirmed}), so the new-website offer does not apply.`, "error");
+  const duplicate = await outreachConflict(db, id.data, email.data, "draft");
+  if (duplicate) return go("/leads/" + id.data, "Not drafted: " + duplicate + ".", "error");
   const draft = await draftForLead(db, id.data);
   if (!draft) return go("/leads", "Lead not found.", "error");
   if ("blocked" in draft) return go("/leads/" + id.data, "Not drafted: " + draft.blocked + ".", "error");
@@ -360,7 +373,7 @@ export async function approveMessage(form: FormData) {
   if (!id.success) return go("/outreach", "Invalid message.", "error");
   const { data: message } = await db.from("messages").select("business_id,to_email,status").eq("id", id.data).single();
   if (!message || message.status !== "draft") return go("/outreach", "Only drafts can be approved.", "error");
-  const eligibility = await eligibilityFor(db, message.business_id, message.to_email, form.get("confirm_publication") === "on");
+  const eligibility = await eligibilityFor(db, message.business_id, message.to_email, form.get("confirm_publication") === "on", id.data);
   if (!eligibility.eligible) return go("/outreach?message=" + id.data, "Not eligible: " + eligibility.blockers.join(" "), "error");
   const { error } = await db.from("messages").update({ status: "approved", eligibility: { ...eligibility, checked_at: new Date().toISOString() } })
     .eq("id", id.data).eq("status", "draft");
@@ -386,6 +399,10 @@ async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof s
   const { data: claimed, error } = await db.rpc("claim_message", { message_id: id });
   if (error || !claimed?.length) {
     const reason = error?.message ?? "Could not claim the message";
+    // Refused for good (already emailed, unsubscribed, excluded): take it out of the queue so it never blocks the rest.
+    if (/^Not sent:|Recipient is suppressed|excluded from outreach/.test(reason)) {
+      await db.from("messages").update({ status: "cancelled", error: reason.slice(0, 500) }).eq("id", id).eq("status", "approved");
+    }
     return { failure: reason, hold: /daily sending limit/i.test(reason) ? "daily" : undefined };
   }
   const message = claimed[0] as { to_email: string; subject: string; body: string; unsubscribe_token: string };
@@ -808,8 +825,9 @@ export interface BatchResult { done: number; skipped: { name: string; reason: st
 const sendGapSeconds = 15;
 // Cloudflare's free plan allows about 50 outbound requests per page load, so each step of a bulk action handles only
 // as many items as fit: drafting can take up to ~12 requests per lead (details, AI writer, save), so 3 per step;
-// approving and sending take ~8 and ~4, so 5 per step. The page's BatchRunner sends the same sizes.
+// approving ~10 (4 per step); sending one email per step. The page's BatchRunner sends the same sizes.
 const draftStepSize = 3;
+const approveStepSize = 4;  // ~10 requests each: the message, the eligibility checks, the duplicate check, the update
 const batchIds = (ids: unknown, size = 5) => (Array.isArray(ids) ? ids : []).map(String).filter((id) => uuid.safeParse(id).success).slice(0, size);
 
 export async function draftBatch(ids: string[]): Promise<BatchResult> {
@@ -835,10 +853,9 @@ export async function draftBatch(ids: string[]): Promise<BatchResult> {
       email = listed;
     }
     if (!email) { result.skipped.push({ name, reason: "no email address" }); continue; }
-    // Two businesses can share one address (one owner, two shops): never email the same person twice.
-    const { count: already } = await db.from("messages").select("id", { count: "exact", head: true })
-      .ilike("to_email", email.replace(/[\\%_]/g, "\\$&")).in("status", ["draft", "approved", "sending", "sent"]);
-    if (already) { result.skipped.push({ name, reason: `${email} already has an email from you` }); continue; }
+    // Never the same person or company twice (same address, business, company domain, or name in the same city).
+    const duplicate = await outreachConflict(db, id, email, "draft");
+    if (duplicate) { result.skipped.push({ name, reason: duplicate }); continue; }
     if (await confirmedWebsite(db, id)) { result.skipped.push({ name, reason: "has an official website" }); continue; }
     if (lead.review_status !== "qualified") await db.from("businesses").update({ review_status: "qualified" }).eq("id", id);
     const draft = await draftForLead(db, id);
@@ -855,13 +872,13 @@ export async function draftBatch(ids: string[]): Promise<BatchResult> {
 export async function approveBatch(ids: string[]): Promise<BatchResult> {
   const db = await requireAdmin(true);
   const result: BatchResult = { done: 0, skipped: [] };
-  for (const id of batchIds(ids)) {
+  for (const id of batchIds(ids, approveStepSize)) {
     const { data: message } = await db.from("messages").select("business_id,to_email,status,businesses(name,country)").eq("id", id).maybeSingle();
     const business = message?.businesses as unknown as { name: string; country: string } | null;
     const name = business?.name ?? message?.to_email ?? "Unknown message";
     if (!message || message.status !== "draft") { result.skipped.push({ name, reason: "not a draft" }); continue; }
     if (business && ["CA", "AU"].includes(business.country)) { result.skipped.push({ name, reason: "Canada/Australia: open it and confirm the address is published" }); continue; }
-    const eligibility = await eligibilityFor(db, message.business_id, message.to_email, false);
+    const eligibility = await eligibilityFor(db, message.business_id, message.to_email, false, id);
     if (!eligibility.eligible) { result.skipped.push({ name, reason: eligibility.blockers.join(" ") }); continue; }
     const { error } = await db.from("messages").update({ status: "approved", eligibility: { ...eligibility, checked_at: new Date().toISOString() } })
       .eq("id", id).eq("status", "draft");
