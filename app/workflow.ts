@@ -8,7 +8,7 @@ import { z } from "zod";
 import { requireAdmin } from "../lib/auth";
 import { decrypt } from "../lib/crypto";
 import { checkEligibility } from "../lib/eligibility";
-import { accessToken, inboxUnsubscribes, sendEmail, threadStates } from "../lib/gmail";
+import { accessToken, inboxUnsubscribes, isDailyLimit, isRateLimit, sendEmail, threadStates } from "../lib/gmail";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
 import { closingLine, complianceFooter, generateDraft, htmlEmail } from "../lib/outreach";
 import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
@@ -376,12 +376,18 @@ export async function cancelMessage(form: FormData) {
   return go("/outreach", "Message cancelled.");
 }
 
-async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof senderSettings>>, token: string) {
+// Sends one approved email. "wait" means Gmail asked to slow down (the email is back in the queue, not failed);
+// "daily" means a daily limit was reached.
+type Delivery = { failure: null } | { failure: string; hold?: "wait" | "daily" };
+async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof senderSettings>>, token: string): Promise<Delivery> {
   const { data: owner } = await db.from("messages").select("businesses(website_verdict)").eq("id", id).maybeSingle();
   const business = owner?.businesses as { website_verdict?: string } | { website_verdict?: string }[] | null | undefined;
   const line = closingLine((Array.isArray(business) ? business[0] : business)?.website_verdict ?? "", id);
   const { data: claimed, error } = await db.rpc("claim_message", { message_id: id });
-  if (error || !claimed?.length) return error?.message ?? "Could not claim the message";
+  if (error || !claimed?.length) {
+    const reason = error?.message ?? "Could not claim the message";
+    return { failure: reason, hold: /daily sending limit/i.test(reason) ? "daily" : undefined };
+  }
   const message = claimed[0] as { to_email: string; subject: string; body: string; unsubscribe_token: string };
   let sent: Awaited<ReturnType<typeof sendEmail>>;
   try {
@@ -393,13 +399,18 @@ async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof s
     });
   } catch (failure) {
     const reason = failure instanceof Error ? failure.message : "Delivery failed";
+    // Gmail asked to slow down, or its daily limit is reached: the email was not sent; put it back in the queue.
+    if (isRateLimit(failure) || isDailyLimit(failure)) {
+      await db.rpc("release_message", { message_id: id, failure: reason });
+      return { failure: reason, hold: isDailyLimit(failure) ? "daily" : "wait" };
+    }
     const { error: recordError } = await db.rpc("finish_message", { message_id: id, delivered: false, gmail_message: null, gmail_thread: null, failure: reason });
-    return recordError ? "Gmail reported a failure and its status could not be saved. Check the message before sending again." : reason;
+    return { failure: recordError ? "Gmail reported a failure and its status could not be saved. Check the message before sending again." : reason };
   }
   const { error: recordError } = await db.rpc("finish_message", {
     message_id: id, delivered: true, gmail_message: sent.id, gmail_thread: sent.threadId, failure: null,
   });
-  return recordError ? "Gmail accepted a message, but its sent status could not be saved. Check Gmail Sent before sending again." : null;
+  return { failure: recordError ? "Gmail accepted a message, but its sent status could not be saved. Check Gmail Sent before sending again." : null };
 }
 
 async function gmailSession(db: Db) {
@@ -417,18 +428,17 @@ export async function sendApproved(form: FormData) {
   const single = uuid.safeParse(field(form, "id"));
   const { settings, token } = await gmailSession(db);
   await processUnsubscribes(db, token, 2);  // never email someone who just unsubscribed
-  let query = db.from("messages").select("id").eq("status", "approved").order("approved_at").limit(10);
+  // One email at a time: sending several in a row is what makes Gmail ask to slow down. "Send all approved" paces itself.
+  let query = db.from("messages").select("id").eq("status", "approved").order("approved_at").limit(1);
   if (single.success) query = query.eq("id", single.data);
   const { data } = await query;
   if (!data?.length) return go("/outreach", "There are no approved messages to send.");
   let sent = 0;
   const failures: string[] = [];
   for (const { id } of data) {
-    const failure = await deliver(db, id, settings, token);
-    if (failure) {
-      failures.push(failure);
-      if (/limit/i.test(failure)) break;
-    } else sent++;
+    const delivery = await deliver(db, id, settings, token);
+    if (delivery.failure) failures.push(delivery.hold === "wait" ? "Gmail asked to slow down; the email is still queued. Try again in a minute." : delivery.failure);
+    else sent++;
   }
   if (sent) await notify(`📤 Sent ${sent} approved email${sent === 1 ? "" : "s"}.`);
   return go("/outreach", `Sent ${sent} message${sent === 1 ? "" : "s"}.` + (failures.length ? " Issues: " + [...new Set(failures)].join("; ") : ""), failures.length && !sent ? "error" : "notice");
@@ -792,7 +802,10 @@ export async function quickReview(form: FormData) {
 
 // ---- Bulk email: draft, approve and send in small batches. The page calls these repeatedly so each request
 // stays inside Cloudflare's per-request limits; the daily sending limit is enforced by the database.
-export interface BatchResult { done: number; skipped: { name: string; reason: string }[]; remaining?: number; stop?: string }
+// waitSeconds: the page pauses this long before the next step; note: shown while it waits.
+export interface BatchResult { done: number; skipped: { name: string; reason: string }[]; remaining?: number; stop?: string; waitSeconds?: number; note?: string }
+// Seconds between two emails when sending in bulk: slow enough that Gmail never asks to slow down.
+const sendGapSeconds = 15;
 // Cloudflare's free plan allows about 50 outbound requests per page load, so each step of a bulk action handles only
 // as many items as fit: drafting can take up to ~12 requests per lead (details, AI writer, save), so 3 per step;
 // approving and sending take ~8 and ~4, so 5 per step. The page's BatchRunner sends the same sizes.
@@ -822,6 +835,10 @@ export async function draftBatch(ids: string[]): Promise<BatchResult> {
       email = listed;
     }
     if (!email) { result.skipped.push({ name, reason: "no email address" }); continue; }
+    // Two businesses can share one address (one owner, two shops): never email the same person twice.
+    const { count: already } = await db.from("messages").select("id", { count: "exact", head: true })
+      .ilike("to_email", email.replace(/[\\%_]/g, "\\$&")).in("status", ["draft", "approved", "sending", "sent"]);
+    if (already) { result.skipped.push({ name, reason: `${email} already has an email from you` }); continue; }
     if (await confirmedWebsite(db, id)) { result.skipped.push({ name, reason: "has an official website" }); continue; }
     if (lead.review_status !== "qualified") await db.from("businesses").update({ review_status: "qualified" }).eq("id", id);
     const draft = await draftForLead(db, id);
@@ -860,12 +877,15 @@ export async function sendBatch(): Promise<BatchResult> {
   const result: BatchResult = { done: 0, skipped: [] };
   const stopped = await processUnsubscribes(db, token, 2);  // never email someone who just unsubscribed
   if (stopped) result.skipped.push({ name: `${stopped} address${stopped === 1 ? "" : "es"}`, reason: "unsubscribed by email; their emails were cancelled" });
-  const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").order("approved_at").limit(5);
+  // One email per step; the page waits between steps so Gmail never sees a burst (bursts get HTTP 403 "slow down").
+  const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").order("approved_at").limit(1);
   for (const { id, to_email } of data ?? []) {
-    const failure = await deliver(db, id, settings, token);
-    if (!failure) { result.done++; continue; }
-    result.skipped.push({ name: to_email, reason: failure });
-    if (/limit/i.test(failure)) { result.stop = "Today's sending limit is reached. The rest will be ready to send tomorrow."; break; }
+    const delivery = await deliver(db, id, settings, token);
+    if (!delivery.failure) { result.done++; result.waitSeconds = sendGapSeconds; continue; }
+    if (delivery.hold === "wait") { result.waitSeconds = 75; result.note = "Gmail asked to slow down; waiting a minute, then continuing."; continue; }
+    result.skipped.push({ name: to_email, reason: delivery.failure });
+    if (delivery.hold === "daily") { result.stop = "Today's sending limit is reached. The rest will be ready to send tomorrow."; break; }
+    result.waitSeconds = sendGapSeconds;
   }
   const { count } = await db.from("messages").select("id", { count: "exact", head: true }).eq("status", "approved");
   result.remaining = count ?? 0;
@@ -1006,4 +1026,16 @@ export async function researchLeads(form: FormData) {
   const back = uuid.safeParse(one).success ? "/leads/" + one + "#findings" : safeReturn(field(form, "return"), "/leads");
   const ids = (uuid.safeParse(one).success ? [one] : form.getAll("ids").map(String)).filter((value) => uuid.safeParse(value).success).slice(0, 200);
   return queueResearch(db, [], ids, back);
+}
+
+// Failed emails (never accepted by Gmail) go back to the queue. Addresses that already received an email, or
+// unsubscribed, are left out.
+export async function retryFailed() {
+  const db = await requireAdmin(true);
+  const { data, error } = await db.rpc("retry_failed_messages", { ids: null });
+  if (error) return go("/outreach", "Could not put the failed emails back in the queue.", "error");
+  const count = Number(data ?? 0);
+  return go("/outreach?status=approved", count
+    ? `${count} failed email${count === 1 ? " is" : "s are"} back in the queue. Press "Send all approved" (one every 15 seconds; keep the page open).`
+    : "No failed emails could be retried (their addresses already received an email or unsubscribed).");
 }

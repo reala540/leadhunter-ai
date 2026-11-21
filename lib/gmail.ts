@@ -43,8 +43,28 @@ async function gmailApi(path: string, token: string, request: typeof fetch, init
     signal: AbortSignal.timeout(15_000), redirect: "manual", cache: "no-store",
   });
   const json = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error("Gmail API returned HTTP " + response.status);
+  if (!response.ok) {
+    const error = (json as { error?: { message?: string; errors?: { reason?: string }[]; status?: string } }).error;
+    throw new GmailError(response.status, error?.errors?.[0]?.reason ?? error?.status ?? "", (error?.message ?? "").slice(0, 200));
+  }
   return json;
+}
+
+// Gmail's own reason travels with the error, so the app can tell "sending too fast" from a real problem.
+export class GmailError extends Error {
+  constructor(readonly status: number, readonly reason: string, detail: string) {
+    super(`Gmail API returned HTTP ${status}${reason ? " (" + reason + ")" : ""}${detail ? ": " + detail : ""}`);
+  }
+}
+// Gmail asking to slow down (per-minute limit): wait and try again; nothing is wrong with the email.
+export function isRateLimit(error: unknown) {
+  if (!(error instanceof GmailError)) return false;
+  return error.status === 429 || (error.status === 403 && /rateLimitExceeded|userRateLimitExceeded|RESOURCE_EXHAUSTED/i.test(error.reason)) ||
+    /rate limit|too many|try again later/i.test(error.message);
+}
+// Gmail's own daily sending limit for the account (500 a day for a free Gmail account).
+export function isDailyLimit(error: unknown) {
+  return error instanceof GmailError && /dailyLimitExceeded|quotaExceeded|sending limit/i.test(error.reason + " " + error.message);
 }
 
 const headerValue = (value: string) => value.replace(/[\r\n]+/g, " ").trim();

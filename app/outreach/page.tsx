@@ -8,7 +8,7 @@ import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
 import { ConfirmButton } from "../components/confirm-button";
-import { approveBatch, approveMessage, cancelMessage, checkReplies, clearMessages, regenerateDraft, sendApproved, sendBatch, updateDraft } from "../workflow";
+import { approveBatch, approveMessage, cancelMessage, checkReplies, clearMessages, regenerateDraft, retryFailed, sendApproved, sendBatch, updateDraft } from "../workflow";
 import { BatchRunner } from "../components/batch-runner";
 import { SelectAll } from "../components/select-all";
 
@@ -28,11 +28,12 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   let list = db.from("messages").select("id,subject,to_email,status,generated_by,created_at,sent_at,replied_at,businesses(name)", { count: "exact" }).order("created_at", { ascending: false }).order("id").range((page - 1) * pageSize, page * pageSize - 1);
   if (status) list = list.eq("status", status);
   const since = sinceYesterday();
-  const [messages, selected, settings, sentToday] = await Promise.all([
+  const [messages, selected, settings, sentToday, failed] = await Promise.all([
     list,
     selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
     db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address").maybeSingle(),
     db.from("messages").select("id", { count: "exact", head: true }).in("status", ["sending", "sent"]).gte("sent_at", since),
+    db.from("messages").select("id", { count: "exact", head: true }).eq("status", "failed"),
   ]);
   const message = selected?.data;
   const business = message?.businesses as unknown as { name: string; country: keyof typeof countryRules; website_verdict?: string } | null;
@@ -44,7 +45,8 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     <section className="panel flex flex-wrap items-center gap-4">
       <p>Gmail: {settings.data?.gmail_address ? <strong>{settings.data.gmail_address}</strong> : <Link href="/settings">not connected</Link>} · {sentToday.count ?? "Unavailable"}/{limit} sent in the last 24 hours</p>
       <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" run={sendBatch}
-        confirm="Send all approved emails now from your Gmail? Sending stops at today's limit." />
+        confirm="Send all approved emails now from your Gmail? They go out one every 15 seconds (so Gmail never blocks them); keep this page open. Sending stops at today's limit." />
+      {(failed.count ?? 0) > 0 && <form action={retryFailed}><button className="secondary">Retry {failed.count} failed email{failed.count === 1 ? "" : "s"}</button></form>}
       <form action={checkReplies}><Submit label="Check for replies" pendingLabel="Checking…" /></form>
     </section>
 

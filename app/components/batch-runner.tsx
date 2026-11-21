@@ -41,13 +41,23 @@ export function BatchRunner({ label, busyLabel, name, run, confirm: question, cl
           notes.push(...result.skipped);
         }
       } else {
-        for (let round = 0; round < 60; round++) {
+        let idle = 0;
+        for (let round = 0; round < 400; round++) {
           const result = await run([]);
           done += result.done;
           notes.push(...result.skipped);
-          setStatus(`${busyLabel} ${done} done${result.remaining ? `, ${result.remaining} left` : ""}…`);
+          const progress = `${busyLabel} ${done} done${result.remaining ? `, ${result.remaining} left` : ""}`;
+          setStatus(progress + "…");
           if (result.stop) { notes.push({ name: "Stopped", reason: result.stop }); break; }
-          if (!result.remaining || !result.done) break;
+          if (!result.remaining) break;
+          // Steps that send nothing (and are not told to wait) mean nothing else can go out now.
+          idle = result.done || result.waitSeconds ? 0 : idle + 1;
+          if (idle >= 2) break;
+          // Paced work: wait between steps, with a countdown (keep this page open).
+          for (let left = result.waitSeconds ?? 0; left > 0; left--) {
+            setStatus(`${progress}. ${result.note ? result.note + " " : ""}Next in ${left}s — keep this page open.`);
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+          }
         }
       }
       setStatus(`Finished: ${done} done${notes.length ? `, ${notes.length} skipped` : ""}.`);
