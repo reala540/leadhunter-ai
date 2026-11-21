@@ -67,6 +67,25 @@ test("drafts are grounded in verified facts and fall back to templates without A
   assert.doesNotMatch(html, /https?:\/\//);
 });
 
+test("new-website emails always close with the rotating 'website I missed' line; upgrade emails do not", async () => {
+  const { closingLine, missedWebsiteLines, plainOptOutLine, htmlEmail } = await import("../lib/outreach");
+  const seen = new Set<string>();
+  for (let index = 0; index < 40; index++) {
+    const line = closingLine("no_website_found", "message-" + index);
+    assert.ok((missedWebsiteLines as readonly string[]).includes(line));
+    assert.match(line, /missed/);
+    assert.match(line, /"Unsubscribe"/);
+    seen.add(line);
+  }
+  assert.ok(seen.size >= 3, "the wording rotates");
+  assert.equal(closingLine("third_party_only", "abc"), closingLine("third_party_only", "abc"), "the same message always gets the same line");
+  assert.equal(closingLine("upgrade", "abc"), plainOptOutLine);
+  const line = closingLine("no_website_found", "m1");
+  const sender = { senderName: "Sam", businessName: "", postalAddress: "Worldwide" };
+  assert.ok(complianceFooter(sender, line).endsWith(line), "the line is the last line of the plain-text email");
+  assert.ok(htmlEmail("Hi", { ...sender, email: "me@example.org" }, line).includes(line.replace(/"/g, "&quot;").replace(/'/g, "'")));
+});
+
 test("AI drafts try free providers in order and fall back to the template", async () => {
   const facts = { name: "Rosie's Bakery", city: "Bristol", category: "bakery", verdict: "no_website_found", website: null,
     listedWebsite: null, checkedAt: null, senderName: "Sam", senderBusiness: "Sam Sites", offer: "" };

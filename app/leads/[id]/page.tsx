@@ -11,7 +11,7 @@ import { contactStatusLabels, day, findingLabels, money, reviewLabels, stageLabe
 import { Shell } from "../../shell";
 import { ContactPanel } from "./contact-panel";
 import { ConfirmButton } from "../../components/confirm-button";
-import { addContact, clearLeads, createDeal, createDraft, googleCheckNow, quickReview, recordFinding, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
+import { addContact, clearLeads, createDeal, createDraft, googleCheckNow, quickReview, recordFinding, researchLeads, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
 import { groundingEnabled } from "../../../lib/search";
 
 export const maxDuration = 60;
@@ -46,7 +46,9 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
   const findingKeys = Object.keys(findingLabels);
   const findings = (checks.data ?? []).filter((check) => check.kind === "manual" && findingKeys.includes(check.verdict));
   const latestFinding = findings[0];
-  const googleResult = (checks.data ?? []).find((check) => check.method === "web_search" && ["possible_website", "no_official_found"].includes(check.verdict));
+  const research = (checks.data ?? []).find((check) => check.method === "deep_research");
+  const researchQueued = Boolean(lead.research_requested_at && (!lead.research_at || lead.research_at < lead.research_requested_at));
+  const googleResult = (checks.data ?? []).find((check) => ["web_search", "deep_research"].includes(check.method) && ["possible_website", "no_official_found"].includes(check.verdict));
   const pending = googleResult?.verdict === "possible_website" && googleResult.url && (!latestFinding || latestFinding.checked_at < googleResult.checked_at) ? googleResult : null;
   const googleQuery = [lead.name, lead.city].filter(Boolean).join(" ");
   const googleLink = "https://www.google.com/search?" + new URLSearchParams({ q: googleQuery });
@@ -56,7 +58,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     <Flash error={flash.error} notice={flash.notice} />
     <div className="panel actions" aria-label="Lead actions">
       <a className="button secondary" href={googleLink} target="_blank" rel="noreferrer">Search on Google ↗</a>
-      {groundingEnabled() && <form action={googleCheckNow}><input type="hidden" name="id" value={lead.id} /><Submit label="Run a Google check" pendingLabel="Searching Google…" /></form>}
+      {!researchQueued && <form action={researchLeads}><button name="research" value={lead.id}>🔎 Deep research</button></form>}
       <a className="button secondary" href="#findings">Record what I found</a>
       {lead.review_status !== "qualified" && lead.review_status !== "do_not_contact" && <form action={quickReview}><input type="hidden" name="id" value={lead.id} />
         <button name="review_status" value="qualified">Mark qualified</button></form>}
@@ -66,7 +68,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       {lead.review_status !== "do_not_contact" && <form action={quickReview}><input type="hidden" name="id" value={lead.id} />
         <button name="review_status" value="do_not_contact" className="danger">Do not contact</button></form>}
     </div>
-    <p className="panel text-sm"><strong>Website:</strong> {latestFinding ? findingLabels[latestFinding.verdict as keyof typeof findingLabels] : verdictLabels[verdict]}
+    <p className="panel text-sm"><strong>Website:</strong> {latestFinding ? findingLabels[latestFinding.verdict as keyof typeof findingLabels] : research?.verdict === "official_website" ? "Has a website (deep research)" : verdictLabels[verdict]}
       {" · "}<strong>Status:</strong> {reviewLabels[lead.review_status as keyof typeof reviewLabels]}{" · "}<strong>Stage:</strong> {stageLabels[lead.stage as keyof typeof stageLabels]}</p>
     <ContactPanel business={lead.id} name={lead.name} contacts={contacts.data ?? []} attempts={attempts.data ?? []}
       doNotContact={lead.review_status === "do_not_contact"}
@@ -78,6 +80,16 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
           {findingLabels[latestFinding.verdict as keyof typeof findingLabels]}</span>
         {latestFinding.url && <> · <a href={publicLink(latestFinding.url) ?? "#"} target="_blank" rel="noreferrer">{latestFinding.url}</a></>} · recorded {day(latestFinding.checked_at)}</p>
         : <p>No findings recorded yet.</p>}
+      <div className="space-y-2 rounded border border-slate-200 p-3 dark:border-slate-800">
+        <h3 className="font-semibold">🔎 Deep research</h3>
+        {researchQueued ? <p className="text-sm">Queued — AI models are searching Google for this business&apos;s own website. Refresh in a few minutes.</p>
+          : research ? <p className="text-sm"><span className={"badge " + (research.verdict === "official_website" ? "" : research.verdict === "no_official_found" ? "good" : "warn")}>
+              {research.verdict === "official_website" ? "Has a website" : research.verdict === "no_official_found" ? "No official website found in this search" : "Possible website — you decide"}</span>
+            {research.url && <> · <a href={publicLink(research.url) ?? "#"} target="_blank" rel="noreferrer">{research.url}</a></>} · {day(research.checked_at)}
+            <span className="block">{research.reasoning}</span></p>
+          : <p className="text-sm">Not researched yet. AI models search Google using the name, town, email and phone, open what they find and confirm it.</p>}
+        {!researchQueued && <form action={researchLeads}><button name="research" value={lead.id} className="secondary">{research ? "Research again" : "Run deep research"}</button></form>}
+      </div>
       {latestFinding?.verdict === "official_website" && <p className="notice text-sm">Email outreach for the new-website offer is blocked for this lead. Record a new finding if this was a mistake.</p>}
       {pending && <div className="notice space-y-2 text-sm">
         <p><strong>Google found a possible website:</strong> <a href={publicLink(pending.url!) ?? "#"} target="_blank" rel="noreferrer">{pending.url}</a></p>

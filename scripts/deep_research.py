@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+"""Deep research: AI models search Google for a business's own website (runs in GitHub Actions).
+
+For each business:
+  1. Gemini searches Google (Grounding with Google Search, free tier) with several search terms built from everything
+     known about the business: name + city + category, the address, the phone number, the email address and the
+     email's domain. A second Gemini model searches again from a different angle when the first finds nothing certain.
+  2. Every website the searches turn up (plus the email's own domain) is opened and checked for the business's
+     phone, email, street address, name and town (scripts/webcheck.py rules).
+  3. Other AI models (Cloudflare Workers AI, OpenRouter, Gemini without search) judge, at the same time, whether each
+     unconfirmed site really belongs to the business.
+  4. Verdict:
+       website  a site was found AND confirmed: the page shows the business's phone/email/address with its name, or at
+                least two judges agree it is theirs and none disagrees
+       unsure   some evidence but no agreement: a person decides
+       none     no website of its own found in this search
+
+Keys (GitHub Actions secrets; any that are missing are skipped):
+  GEMINI_API_KEY / GEMINI_API_KEYS (comma-separated), OPENROUTER_API_KEY / OPENROUTER_API_KEYS,
+  CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN.
+Only free allowances are used: Gemini projects must stay without billing, so going over a limit fails instead of
+charging. A run stops early when every Gemini model is out of free searches.
+
+Usage:
+  DATABASE_URL=... python scripts/deep_research.py --limit 300          # queued first, then the best candidates
+  DATABASE_URL=... python scripts/deep_research.py --queued-only        # only what you asked for in the app
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as dt
+import json
+import os
+import random
+import re
+import sys
+import time
+from collections import Counter
+from urllib.parse import urlparse
+
+import aiohttp
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import webcheck  # noqa: E402
+
+GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
+FREE_MAIL = {"gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "ymail.com", "hotmail.com", "hotmail.co.uk", "outlook.com",
+             "live.com", "live.co.uk", "msn.com", "icloud.com", "me.com", "mac.com", "aol.com", "protonmail.com", "proton.me",
+             "gmx.com", "gmx.net", "mail.com", "zoho.com", "btinternet.com", "sky.com", "talktalk.net", "virginmedia.com",
+             "ntlworld.com", "bigpond.com", "bigpond.net.au", "optusnet.com.au", "shaw.ca", "rogers.com", "sympatico.ca",
+             "comcast.net", "att.net", "sbcglobal.net", "verizon.net", "cox.net", "charter.net", "earthlink.net", "bellsouth.net",
+             "yandex.com", "qq.com"}
+NOT_FOR_SEARCH = re.compile(r"(embedding|image|imagen|veo|tts|audio|live|native|aqa|gemma|robotics|computer-use|learnlm|thinking-exp)", re.I)
+CLOUDFLARE_FALLBACK = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct-fast", "@cf/mistralai/mistral-small-3.1-24b-instruct"]
+
+
+def log(message: str) -> None:
+    print(f"[{dt.datetime.now(dt.timezone.utc):%H:%M:%S}] {message}", flush=True)
+
+
+def keys(*names: str) -> list[str]:
+    found: list[str] = []
+    for name in names:
+        for value in re.split(r"[\s,]+", os.environ.get(name, "")):
+            if value and value not in found:
+                found.append(value)
+    return found
+
+
+def first_json(text: str) -> dict:
+    match = re.search(r"\{[\s\S]*\}", text or "")
+    if not match:
+        return {}
+    try:
+        value = json.loads(match.group(0))
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        return {}
+
+
+def clean_url(value) -> str | None:
+    if not isinstance(value, str) or not value.strip() or value.strip().lower() in ("null", "none", "n/a"):
+        return None
+    return webcheck.safe_url(value.strip())
+
+
+def host_of(url: str) -> str:
+    return (urlparse(url).hostname or "").lower().removeprefix("www.")
+
+
+def email_domain(email: str | None) -> str | None:
+    if not email or "@" not in email:
+        return None
+    domain = email.rsplit("@", 1)[1].strip().lower().rstrip(".")
+    return None if domain in FREE_MAIL or "." not in domain or webcheck.is_third_party(domain) else domain
+
+
+def search_terms(business: dict) -> tuple[list[str], list[str]]:
+    """Two sets of Google searches: (name, place and category), then (contact details)."""
+    name, city, category = business["name"], business.get("city") or "", (business.get("category") or "").replace("_", " ")
+    region = business.get("region") or ""
+    first = [f'"{name}" {city} {category} website', f"{name} {city} {region}".strip()]
+    if business.get("address"):
+        first.append(f'"{name}" "{business["address"]}"')
+    second: list[str] = []
+    if business.get("email"):
+        second.append(f'"{business["email"]}"')
+    domain = email_domain(business.get("email"))
+    if domain:
+        second.append(domain)
+    if business.get("phone"):
+        second.append(f'"{business["phone"]}" {name}')
+    second.append(f"{name} {city} official site")
+    return [" ".join(term.split()) for term in first], [" ".join(term.split()) for term in second]
+
+
+def facts(business: dict) -> str:
+    return json.dumps({key: business.get(key) or None for key in ("name", "category", "address", "city", "region", "country", "phone", "email")})
+
+
+class OutOfSearches(Exception):
+    pass
+
+
+class Models:
+    """Free AI models, rotated: Gemini (searches Google, and judges) on every key, Cloudflare Workers AI and OpenRouter (judges)."""
+
+    def __init__(self, session: aiohttp.ClientSession):
+        self.session = session
+        self.gemini_keys = keys("GEMINI_API_KEYS", "GEMINI_API_KEY")
+        self.openrouter_keys = keys("OPENROUTER_API_KEYS", "OPENROUTER_API_KEY")
+        self.openrouter_model = os.environ.get("OPENROUTER_MODEL", "").strip() or "openrouter/free"
+        self.cloudflare_account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        self.cloudflare_token = os.environ.get("CLOUDFLARE_AI_TOKEN", "").strip() or os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+        self.searchers: list[tuple[str, str]] = []  # (key, model)
+        self.cloudflare_models: list[str] = []
+        self.cooldown: dict[tuple[str, str], float] = {}
+        self.strikes: Counter = Counter()
+        self.blocked: set[tuple[str, str]] = set()
+        self.turn = 0
+        self.used: Counter = Counter()
+
+    async def setup(self) -> None:
+        for key in self.gemini_keys:
+            try:
+                for model in await self._gemini_models(key):
+                    self.searchers.append((key, model))
+            except Exception as error:  # noqa: BLE001
+                log(f"A Gemini key could not list its models: {str(error)[:120]}")
+        weight = lambda model: 0 if "flash-lite" in model else 1 if "flash" in model else 2
+        self.searchers.sort(key=lambda pair: weight(pair[1]))
+        if self.cloudflare_account and self.cloudflare_token:
+            self.cloudflare_models = await self._cloudflare_models()
+        log(f"Models: {len(self.searchers)} Gemini (key, model) pairs that can search Google; "
+            f"{len(self.cloudflare_models)} Cloudflare; OpenRouter {'on' if self.openrouter_keys else 'off'}")
+
+    async def _gemini_models(self, key: str) -> list[str]:
+        models, token = [], ""
+        for _ in range(3):
+            params = {"pageSize": "200", **({"pageToken": token} if token else {})}
+            async with self.session.get(f"{GEMINI_API}/models", params=params, headers={"x-goog-api-key": key},
+                                        timeout=aiohttp.ClientTimeout(total=20)) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"HTTP {response.status}")
+                data = await response.json()
+            for model in data.get("models", []):
+                name = (model.get("name") or "").removeprefix("models/")
+                if name.startswith("gemini") and not NOT_FOR_SEARCH.search(name) and "generateContent" in (model.get("supportedGenerationMethods") or []):
+                    models.append(name)
+            token = data.get("nextPageToken") or ""
+            if not token:
+                break
+        return list(dict.fromkeys(models))
+
+    async def _cloudflare_models(self) -> list[str]:
+        try:
+            async with self.session.get(f"https://api.cloudflare.com/client/v4/accounts/{self.cloudflare_account}/ai/models/search",
+                                        params={"task": "Text Generation", "per_page": "100"},
+                                        headers={"Authorization": "Bearer " + self.cloudflare_token}, timeout=aiohttp.ClientTimeout(total=20)) as response:
+                data = await response.json(content_type=None)
+            names = [model.get("name", "") for model in data.get("result") or []]
+            usable = [name for name in names if "instruct" in name and not re.search(r"coder|guard|vision|math|awq", name)]
+            return usable or CLOUDFLARE_FALLBACK
+        except Exception as error:  # noqa: BLE001
+            log(f"Cloudflare models could not be listed ({str(error)[:80]}); using defaults")
+            return CLOUDFLARE_FALLBACK
+
+    def _next_searcher(self, avoid: set[str]) -> tuple[str, str] | None:
+        now = time.time()
+        available = [pair for pair in self.searchers if pair not in self.blocked]
+        if not available:
+            raise OutOfSearches("Every Gemini model is out of free Google searches for today")
+        for _ in range(len(available)):
+            pair = available[self.turn % len(available)]
+            self.turn += 1
+            if self.cooldown.get(pair, 0) <= now and pair[1] not in avoid:
+                return pair
+        return None
+
+    async def google(self, business: dict, terms: list[str], avoid: set[str]) -> dict | None:
+        """One Gemini model searches Google with the given terms. Returns None if no model could search."""
+        prompt = ("Research whether this local business has its OWN website. Use Google Search. Run these searches, and any others that help:\n"
+                  + "\n".join(f"- {term}" for term in terms) +
+                  "\n\nBusiness: " + facts(business) +
+                  "\n\nIts own website means a site the business controls: its own domain, or its own page on a website builder "
+                  "(Wix, Square, WordPress.com, Weebly, GoDaddy...). NOT Facebook, Instagram, Yelp, Google Maps, directories, booking "
+                  "platforms, review sites, a parent chain's site, or a different business with a similar name.\n"
+                  'Reply with JSON only: {"own_website": "https://... or null", "possible_websites": ["other sites that might be '
+                  'theirs"], "evidence": "what links the site to this business (phone, address, name, town)", "confidence": "high|medium|low"}')
+        for _ in range(6):
+            pair = self._next_searcher(avoid)
+            if pair is None:
+                await asyncio.sleep(15)
+                continue
+            key, model = pair
+            try:
+                async with self.session.post(f"{GEMINI_API}/models/{model}:generateContent", headers={"x-goog-api-key": key},
+                                             json={"contents": [{"role": "user", "parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
+                                                   "generationConfig": {"temperature": 0, "maxOutputTokens": 2048}},
+                                             timeout=aiohttp.ClientTimeout(total=90)) as response:
+                    status = response.status
+                    data = await response.json(content_type=None) if status == 200 else await response.text()
+            except Exception:  # noqa: BLE001 - slow or unreachable model: try the next one
+                self.cooldown[pair] = time.time() + 30
+                continue
+            if status == 429:
+                self.strikes[pair] += 1
+                if self.strikes[pair] >= 3 or "per day" in str(data).lower() or "PerDay" in str(data):
+                    self.blocked.add(pair)
+                else:
+                    self.cooldown[pair] = time.time() + 65
+                continue
+            if status != 200:
+                if status in (400, 403, 404):
+                    self.blocked.add(pair)  # the model or key cannot do this at all
+                else:
+                    self.cooldown[pair] = time.time() + 60
+                continue
+            self.strikes[pair] = 0
+            candidate = (data.get("candidates") or [{}])[0]
+            grounding = candidate.get("groundingMetadata") or {}
+            if not grounding.get("webSearchQueries"):
+                self.blocked.add(pair)  # this model answers without searching: no use for research
+                continue
+            self.used[model] += 1
+            text = "".join(part.get("text", "") for part in (candidate.get("content") or {}).get("parts") or [])
+            parsed = first_json(text)
+            sources = [clean_url(chunk.get("web", {}).get("title")) for chunk in grounding.get("groundingChunks") or []]
+            return {"model": model, "own": clean_url(parsed.get("own_website")),
+                    "possible": [url for url in (clean_url(u) for u in (parsed.get("possible_websites") or [])[:5]) if url],
+                    "sources": [url for url in sources if url][:6], "evidence": str(parsed.get("evidence") or "")[:400],
+                    "confidence": str(parsed.get("confidence") or "")[:10], "queries": grounding.get("webSearchQueries")[:6]}
+        return None
+
+    async def judges(self, business: dict, url: str, evidence: str) -> list[tuple[str, str]]:
+        """Ask every available judge at the same time. Returns [(judge, own|not_own|unsure)]."""
+        prompt = ("Business: " + facts(business) + "\nWebsite: " + url + "\nEvidence: " + evidence[:2500] +
+                  "\n\nIs this website the business's OWN website (a site it controls)? Directories, social profiles, marketplaces, "
+                  "booking platforms, a parent chain's site, a web designer's site, and a different business with a similar name are NOT. "
+                  'If unsure, say unsure. Reply with JSON only: {"answer": "own" | "not_own" | "unsure", "reason": "short"}')
+        system = "You check whether a website belongs to a specific local business. Be strict and factual."
+        calls = []
+        if self.cloudflare_models:
+            calls.append(("Cloudflare " + (model := random.choice(self.cloudflare_models)), self._cloudflare(model, system, prompt)))
+        if self.openrouter_keys:
+            calls.append(("OpenRouter", self._openrouter(random.choice(self.openrouter_keys), system, prompt)))
+        if self.gemini_keys:
+            calls.append(("Gemini", self._gemini_judge(system, prompt)))
+        answers = await asyncio.gather(*(call for _, call in calls), return_exceptions=True)
+        votes = []
+        for (name, _), answer in zip(calls, answers):
+            if isinstance(answer, str):
+                value = first_json(answer).get("answer")
+                votes.append((name, value if value in ("own", "not_own") else "unsure"))
+        return votes
+
+    async def _cloudflare(self, model: str, system: str, prompt: str) -> str:
+        async with self.session.post(f"https://api.cloudflare.com/client/v4/accounts/{self.cloudflare_account}/ai/run/{model}",
+                                     headers={"Authorization": "Bearer " + self.cloudflare_token},
+                                     json={"messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}], "max_tokens": 300},
+                                     timeout=aiohttp.ClientTimeout(total=60)) as response:
+            data = await response.json(content_type=None)
+        result = data.get("result") or {}
+        if isinstance(result.get("response"), str):
+            return result["response"]
+        if isinstance(result.get("response"), dict):
+            return json.dumps(result["response"])
+        return ((result.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+    async def _openrouter(self, key: str, system: str, prompt: str) -> str:
+        async with self.session.post("https://openrouter.ai/api/v1/chat/completions", headers={"Authorization": "Bearer " + key, "X-Title": "LeadHunter AI"},
+                                     json={"model": self.openrouter_model, "max_tokens": 300, "temperature": 0,
+                                           "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]},
+                                     timeout=aiohttp.ClientTimeout(total=60)) as response:
+            data = await response.json(content_type=None)
+        return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+    async def _gemini_judge(self, system: str, prompt: str) -> str:
+        # Judging needs no Google search, so it uses the separate (larger) plain allowance.
+        key = random.choice(self.gemini_keys)
+        models = [model for k, model in self.searchers if k == key and "flash" in model] or ["gemini-flash-lite-latest"]
+        async with self.session.post(f"{GEMINI_API}/models/{random.choice(models)}:generateContent", headers={"x-goog-api-key": key},
+                                     json={"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                                           "generationConfig": {"temperature": 0, "maxOutputTokens": 300, "responseMimeType": "application/json"}},
+                                     timeout=aiohttp.ClientTimeout(total=60)) as response:
+            data = await response.json(content_type=None)
+        return "".join(part.get("text", "") for part in ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+
+
+async def inspect_page(checker: webcheck.Checker, business: dict, url: str) -> dict:
+    """Open a candidate website and look for the business's details on it."""
+    try:
+        page = await asyncio.wait_for(checker.fetch(url, business.get("country", "US")), 30)
+    except Exception as error:  # noqa: BLE001
+        return {"url": url, "verdict": "unreachable", "reason": str(error)[:120], "evidence": ""}
+    final = page.final_url
+    if page.status >= 400:
+        return {"url": final, "verdict": "unreachable", "reason": f"HTTP {page.status}", "evidence": ""}
+    if webcheck.is_third_party(host_of(final)):
+        return {"url": final, "verdict": "third_party", "reason": "A directory or social profile, not its own website.", "evidence": ""}
+    verdict, score, reasons = webcheck.assess(business, page)
+    domain = email_domain(business.get("email"))
+    if domain and verdict == "ambiguous" and (host_of(final) == domain or host_of(final).endswith("." + domain)) \
+            and webcheck.assess_name_only(business, page):
+        verdict = "owned"
+        reasons.append("The business's email address uses this website's domain.")
+    evidence = f"Page title: {page.title[:200]}. Findings: {' '.join(reasons)} Page text starts: {page.text[:900]}"
+    return {"url": final, "verdict": verdict, "score": score, "reason": " ".join(reasons)[:500], "evidence": evidence}
+
+
+def decide(pages: list[dict], votes: dict[str, list[tuple[str, str]]]) -> tuple[str, str | None, str]:
+    """Combine page checks and judges' votes into (website|unsure|none, url, note)."""
+    confirmed = next((page for page in pages if page["verdict"] == "owned"), None)
+    if confirmed:
+        return "website", confirmed["url"], "Confirmed on the site: " + confirmed["reason"]
+    for page in pages:
+        answers = [answer for _, answer in votes.get(page["url"], [])]
+        own, against = answers.count("own"), answers.count("not_own")
+        if own >= 2 and against == 0:
+            names = ", ".join(name for name, answer in votes[page["url"]] if answer == "own")
+            return "website", page["url"], f"{own} AI checks agree it is the business's website ({names}). " + page.get("reason", "")
+    for page in pages:
+        answers = [answer for _, answer in votes.get(page["url"], [])]
+        if page["verdict"] == "ambiguous" or "own" in answers or (page.get("claimed") and page["verdict"] in ("unreachable", "parked")
+                                                                  and "not_own" not in answers):
+            return "unsure", page["url"], "Possible website, not confirmed: " + (page.get("reason") or "the AI checks disagree") + \
+                (" Votes: " + ", ".join(f"{name}: {answer}" for name, answer in votes.get(page["url"], [])) if votes.get(page["url"]) else "")
+    checked = len(pages)
+    return "none", None, f"No official website found in this search ({checked} site{'s' if checked != 1 else ''} checked)."
+
+
+async def research(models: Models, checker: webcheck.Checker, business: dict) -> dict | None:
+    """Research one business. None means no model could search right now (nothing is recorded)."""
+    first_terms, second_terms = search_terms(business)
+    searches = []
+    first = await models.google(business, first_terms, set())
+    if first:
+        searches.append(first)
+    # A second model searches from the contact-details angle unless the first already found a clear answer.
+    if not (first and first["own"] and first["confidence"] == "high"):
+        second = await models.google(business, second_terms, {first["model"]} if first else set())
+        if second:
+            searches.append(second)
+    if not searches:
+        return None
+    claimed = [url for search in searches for url in [search["own"], *search["possible"]] if url]
+    candidates = list(dict.fromkeys(claimed + [url for search in searches for url in search["sources"]]))
+    domain = email_domain(business.get("email"))
+    if domain:
+        candidates.append("https://" + domain + "/")
+    seen, unique = set(), []
+    for url in candidates:
+        host = host_of(url)
+        if host and host not in seen and not webcheck.is_third_party(host):
+            seen.add(host)
+            unique.append(url)
+    pages = await asyncio.gather(*(inspect_page(checker, business, url) for url in unique[:6]))
+    claimed_hosts = {host_of(url) for url in claimed}
+    for page, url in zip(pages, unique):
+        page["claimed"] = host_of(url) in claimed_hosts
+    # Judges look at every site that is not already confirmed or clearly someone else's.
+    votes: dict[str, list[tuple[str, str]]] = {}
+    if not any(page["verdict"] == "owned" for page in pages):
+        to_judge = [page for page in pages if page["claimed"] or page["verdict"] == "ambiguous"][:3]
+        gemini_notes = " ".join(search["evidence"] for search in searches)
+        results = await asyncio.gather(*(models.judges(business, page["url"], page["evidence"] + " What Google search said: " + gemini_notes)
+                                         for page in to_judge))
+        votes = {page["url"]: result for page, result in zip(to_judge, results)}
+    status, url, note = decide(list(pages), votes)
+    return {"status": status, "url": url, "note": note[:1000], "models": [search["model"] for search in searches],
+            "queries": [query for search in searches for query in search["queries"]][:12]}
+
+
+def due_businesses(conn, limit: int, queued_only: bool) -> list[dict]:
+    """Queued saved leads and businesses first, then saved leads, then the best catalogue candidates."""
+    rows: list[dict] = []
+    lead_sql = """select b.id, b.identity, b.owner_id, b.name, b.category, b.address, b.city, b.region, b.country, b.phone, b.email
+                  from public.businesses b where {where} order by {order} limit %s"""
+    rows += [{"kind": "lead", **row} for row in fetch(conn, lead_sql.format(
+        where="b.research_requested_at is not null and (b.research_at is null or b.research_at < b.research_requested_at)",
+        order="b.research_requested_at"), (limit,))]
+    place_sql = """select p.id, p.identity, null::uuid as owner_id, p.name, p.category, p.address, coalesce(p.city_name, p.county_name, '') as city,
+                          coalesce(p.subdivision_name, '') as region, p.country, coalesce(p.phone, p.overture_phones[1]) as phone,
+                          coalesce(p.email, p.overture_emails[1]) as email
+                   from public.places p where {where} order by {order} limit %s"""
+    rows += [{"kind": "place", **row} for row in fetch(conn, place_sql.format(
+        where="p.research_requested_at is not null and (p.research_at is null or p.research_at < p.research_requested_at)",
+        order="p.research_requested_at"), (limit,))]
+    if not queued_only:
+        rows += [{"kind": "lead", **row} for row in fetch(conn, lead_sql.format(
+            where="b.research_at is null and b.email is not null and b.website_verdict in ('unchecked', 'no_website_found', 'third_party_only') "
+                  "and b.review_status not in ('poor_fit', 'do_not_contact') and b.stage = 'prospect'",
+            order="b.discovered_at desc"), (limit,))]
+        rows += [{"kind": "place", **row} for row in fetch(conn, place_sql.format(
+            where="p.research_at is null and p.has_email and p.prospect_status in ('likely_prospect', 'social_only')",
+            order="p.prospect_rank, p.contact_rank, p.id"), (limit,))]
+    unique, seen = [], set()
+    for row in rows:
+        if row["identity"] not in seen:
+            seen.add(row["identity"])
+            unique.append(row)
+    return unique[:limit]
+
+
+def fetch(conn, sql: str, params) -> list[dict]:
+    cursor = conn.execute(sql, params)
+    names = [column.name for column in cursor.description]
+    return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+
+FINDING = {"website": "official_website", "none": "no_official_found", "unsure": "possible_website"}
+
+
+def save(conn, business: dict, outcome: dict) -> None:
+    from psycopg.types.json import Jsonb
+    status, url, note = outcome["status"], outcome["url"], outcome["note"]
+    now = dt.datetime.now(dt.timezone.utc)
+    with conn.transaction():
+        # The stored catalogue (every copy of this business) and the memory that survives re-imports.
+        conn.execute("""insert into public.place_checks (identity, research_status, research_url, research_note, research_at)
+                        values (%s, %s, %s, %s, %s)
+                        on conflict (identity) do update set research_status = excluded.research_status, research_url = excluded.research_url,
+                          research_note = excluded.research_note, research_at = excluded.research_at""",
+                     (business["identity"], status, url, note, now))
+        conn.execute("""update public.places set research_status = %s, research_url = %s, research_note = %s, research_at = %s
+                        where identity = %s""", (status, url, note, now, business["identity"]))
+        if status == "website":
+            reason = "Deep research: " + note
+            conn.execute("""update public.place_checks set web_status = 'owned', web_url = %s, web_reason = %s, web_checked_at = %s, web_attempts = 0
+                            where identity = %s""", (url, reason[:1000], now, business["identity"]))
+            conn.execute("""update public.places set web_status = 'owned', web_url = %s, web_reason = %s, web_checked_at = %s, web_attempts = 0
+                            where identity = %s""", (url, reason[:1000], now, business["identity"]))
+        elif status == "unsure":
+            reason = "Deep research: " + note
+            conn.execute("""update public.places set web_status = 'ambiguous', web_url = %s, web_reason = %s, web_checked_at = %s
+                            where identity = %s and web_status is distinct from 'owned'""", (url, reason[:1000], now, business["identity"]))
+        # Saved leads for this business.
+        # Your own recorded finding always wins: the result is stored as evidence but does not change such a lead.
+        leads = conn.execute("""select id, owner_id, website_verdict, exists (select 1 from public.verification_checks v
+                                  where v.business_id = b.id and v.kind = 'manual') from public.businesses b where identity = %s""",
+                             (business["identity"],)).fetchall()
+        for lead_id, owner_id, verdict, decided_by_you in leads:
+            conn.execute("""insert into public.verification_checks (owner_id, business_id, kind, method, url, verdict, reasoning, signals, checked_at)
+                            values (%s, %s, 'website', 'deep_research', %s, %s, %s, %s, %s)""",
+                         (owner_id, lead_id, url, FINDING[status], ("Deep research: " + note)[:2000],
+                          Jsonb({"models": outcome["models"], "queries": outcome["queries"]}), now))
+            conn.execute("update public.businesses set research_at = %s where id = %s", (now, lead_id))
+            if decided_by_you:
+                continue
+            if status == "website":
+                conn.execute("update public.businesses set website_verdict = 'owned', verified_website = %s, verified_at = %s where id = %s",
+                             (url, now, lead_id))
+                conn.execute("update public.messages set status = 'cancelled' where business_id = %s and status in ('draft', 'approved')", (lead_id,))
+            elif status == "unsure" and verdict in ("unchecked", "no_website_found", "third_party_only"):
+                conn.execute("update public.businesses set website_verdict = 'ambiguous', verified_website = %s, verified_at = %s where id = %s",
+                             (url, now, lead_id))
+
+
+async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
+    from psycopg.types.json import Jsonb
+    businesses = due_businesses(conn, limit, queued_only)
+    log(f"Deep research: {len(businesses)} businesses due (limit {limit}{', queued only' if queued_only else ''})")
+    if not businesses:
+        return {}
+    run_id = conn.execute("insert into public.enrichment_runs (kind, region) values ('research', %s) returning id",
+                          ("queued" if queued_only else "all",)).fetchone()[0]
+    stats: Counter = Counter()
+    done = 0
+    stop = asyncio.Event()
+    slots = asyncio.Semaphore(concurrency)
+    async with aiohttp.ClientSession() as session, webcheck.Checker(concurrency=10, timeout=15) as checker:
+        models = Models(session)
+        await models.setup()
+        if not models.searchers:
+            conn.execute("update public.enrichment_runs set status = 'failed', error = %s, finished_at = now() where id = %s",
+                         ("No Gemini key with a model that can search Google. Add GEMINI_API_KEY to the repository secrets.", run_id))
+            log("No Gemini model can search Google: add GEMINI_API_KEY to the repository's Actions secrets.")
+            return {}
+
+        async def one(business: dict):
+            nonlocal done
+            async with slots:
+                if stop.is_set():
+                    return
+                try:
+                    outcome = await asyncio.wait_for(research(models, checker, business), 600)
+                except OutOfSearches:
+                    stop.set()
+                    return
+                except Exception as error:  # noqa: BLE001
+                    stats["failed"] += 1
+                    log(f"{business['name']}: research failed ({str(error)[:120]})")
+                    return
+                if outcome is None:
+                    stats["no_search"] += 1
+                    return
+                save(conn, business, outcome)
+                stats[outcome["status"]] += 1
+                done += 1
+                log(f"{business['name']} ({business.get('city')}): {outcome['status']} {outcome['url'] or ''}")
+                if done % 10 == 0:
+                    conn.execute("update public.enrichment_runs set processed = %s, summary = %s where id = %s", (done, Jsonb(dict(stats)), run_id))
+
+        await asyncio.gather(*(one(business) for business in businesses))
+        summary = {**dict(stats), "models": dict(models.used)}
+        if stop.is_set():
+            summary["stopped"] = "Free Google searches used up for today"
+        conn.execute("update public.enrichment_runs set status = 'completed', processed = %s, summary = %s, finished_at = now() where id = %s",
+                     (done, Jsonb(summary), run_id))
+    if stats["website"] or stats["unsure"]:
+        conn.execute("select public.refresh_place_search()")
+    log(f"Done: {summary}")
+    return summary
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--limit", type=int, default=300)
+    parser.add_argument("--queued-only", action="store_true", help="only businesses you asked to research in the app")
+    parser.add_argument("--concurrency", type=int, default=3)
+    args = parser.parse_args()
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if not database_url:
+        print("DATABASE_URL is not set.", file=sys.stderr)
+        return 2
+    import psycopg
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        asyncio.run(run(conn, args.limit, args.queued_only, args.concurrency))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

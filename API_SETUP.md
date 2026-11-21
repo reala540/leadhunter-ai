@@ -68,10 +68,25 @@ Drafts work without any key (built-in template). With a key, the app asks a free
 
 Web search (Brave) is not used: it now requires a payment card. Verification works without it.
 
-## OpenStreetMap
+## 7. Deep research (AI models search Google for each business's website)
 
-Discovery uses the public Overpass API; no key is needed. Searches are limited to one per minute and 100 results. By default only businesses with **no website tag** are returned, which are your best prospects. Data © OpenStreetMap contributors, ODbL.
+Runs on GitHub Actions twice a day after the website check, and when you press **🔎 Deep research** in the app.
+The keys live in GitHub, not in the app: GitHub → your repository → **Settings → Secrets and variables → Actions → New repository secret**.
+
+| Secret | Needed? | What it does |
+|---|---|---|
+| `GEMINI_API_KEY` | **Required** | Searches Google (Grounding with Google Search, free tier). Same key as step 6 is fine. |
+| `GEMINI_API_KEYS` | Optional | More Gemini keys, comma-separated. Only keys from **different** Google projects add free searches. |
+| `OPENROUTER_API_KEY` (or `OPENROUTER_API_KEYS`) | Optional | A judge: confirms whether a site found really belongs to the business. |
+| `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_AI_TOKEN` | Optional | Another judge (Workers AI, free daily allowance). Token: Cloudflare dashboard → **My Profile → API Tokens → Create Token → Workers AI** template. Account ID: Workers & Pages overview, right side. |
+
+Keep every Google project **without billing**: over the free limit a request then fails instead of costing money, and the run stops for the day.
+
+**Start research the moment you press the button (optional).** Without this, what you queue is researched in the next automatic run.
+1. GitHub → your profile picture → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+2. Repository access: **Only select repositories** → `leadhunter-ai`. Permissions: **Actions → Read and write**. Generate and copy it.
+3. Cloudflare → Workers & Pages → `leadhunter-ai` → **Settings → Variables and Secrets → Add** → type **Secret**, name `GITHUB_DISPATCH_TOKEN`, paste, **Deploy**.
 
 ## Restricted cloud environments
 
-If a sandbox restricts egress, allow the Supabase project host and `overpass-api.de`. Website verification fetches arbitrary business websites, so run it from the deployed app rather than a restricted sandbox.
+If a sandbox restricts egress, allow the Supabase project host. Website verification fetches arbitrary business websites, so run it from the deployed app rather than a restricted sandbox.

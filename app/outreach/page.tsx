@@ -2,6 +2,7 @@ import Link from "next/link";
 import { z } from "zod";
 import { requireAdmin } from "../../lib/auth";
 import { countryRules } from "../../lib/eligibility";
+import { closingLine } from "../../lib/outreach";
 import { Submit } from "../discover/submit";
 import { Flash } from "../flash";
 import { day } from "../labels";
@@ -29,12 +30,12 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const since = sinceYesterday();
   const [messages, selected, settings, sentToday] = await Promise.all([
     list,
-    selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country)").eq("id", selectedId.data).maybeSingle() : null,
+    selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
     db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address").maybeSingle(),
     db.from("messages").select("id", { count: "exact", head: true }).in("status", ["sending", "sent"]).gte("sent_at", since),
   ]);
   const message = selected?.data;
-  const business = message?.businesses as unknown as { name: string; country: keyof typeof countryRules } | null;
+  const business = message?.businesses as unknown as { name: string; country: keyof typeof countryRules; website_verdict?: string } | null;
   const eligibility = message?.eligibility as { blockers?: string[]; warnings?: string[]; checked_at?: string } | undefined;
   const limit = settings.data?.daily_limit ?? 50;
   return <Shell>
@@ -58,7 +59,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
           <input type="hidden" name="id" value={message.id} />
           <label>Subject<input name="subject" defaultValue={message.subject} maxLength={200} required /></label>
           <label>Message<textarea name="body" defaultValue={message.body} rows={12} maxLength={8000} required /></label>
-          <p className="text-sm">Your name, business (if set), postal address and a line saying “reply Unsubscribe to stop” are added automatically when the email is sent.</p>
+          <p className="text-sm">Added automatically when the email is sent (always, and you cannot remove it): your name, business (if set), postal address and the closing line “{closingLine(business?.website_verdict ?? "", message.id)}”, plus a clickable Unsubscribe link.</p>
           <button className="secondary">Save draft</button>
         </form>
         <form action={regenerateDraft} className="space-y-2">
@@ -71,7 +72,8 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
           <p className="mt-3 font-semibold">{message.subject}</p>
           <p className="mt-2 whitespace-pre-wrap break-words">{message.body}</p>
           <p className="mt-3 text-sm">{[settings.data?.sender_name, settings.data?.business_name, settings.data?.postal_address].filter(Boolean).join(" · ") || "Set your sender details in Settings."}</p>
-          <p className="text-sm">The line “Not interested? Just reply with “Unsubscribe” as the subject…” is added at send time.</p>
+          <p className="text-sm">{closingLine(business?.website_verdict ?? "", message.id)}</p>
+          <p className="text-xs">Unsubscribe (link)</p>
         </details>
         <form action={approveMessage} className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
           <input type="hidden" name="id" value={message.id} />

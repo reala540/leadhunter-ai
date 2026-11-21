@@ -1,0 +1,54 @@
+name: Deep research
+
+# AI models search Google for each business's own website (scripts/deep_research.py). Runs every night after the
+# website check, and on request from the app (Deep research buttons) for just the businesses you asked about.
+# Keys are repository secrets: GEMINI_API_KEY (or several in GEMINI_API_KEYS, comma-separated), OPENROUTER_API_KEY,
+# CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN. Missing ones are skipped; Gemini is required (it does the Google searching).
+on:
+  workflow_run:
+    workflows: ["Check business websites"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      queued_only:
+        description: "Only businesses queued from the app"
+        type: boolean
+        default: false
+      limit:
+        description: "Maximum businesses to research"
+        default: "300"
+
+concurrency:
+  group: deep-research
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OPENROUTER_API_KEYS: ${{ secrets.OPENROUTER_API_KEYS }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_AI_TOKEN: ${{ secrets.CLOUDFLARE_AI_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python packages
+        run: pip install "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13" "brotli>=1.1"
+      - name: Research websites
+        env:
+          QUEUED_ONLY: ${{ inputs.queued_only || false }}
+          LIMIT: ${{ inputs.limit || '300' }}
+        run: |
+          args=(--limit "$LIMIT")
+          [ "$QUEUED_ONLY" = "true" ] && args+=(--queued-only)
+          python scripts/deep_research.py "${args[@]}"

@@ -7,7 +7,7 @@ import { Flash } from "../flash";
 import { reviewLabels, stageLabels } from "../labels";
 import { SelectAll } from "../components/select-all";
 import { Shell } from "../shell";
-import { bulkUpdate, clearLeads, draftBatch } from "../workflow";
+import { bulkUpdate, clearLeads, draftBatch, researchLeads } from "../workflow";
 import { ConfirmButton } from "../components/confirm-button";
 import { BatchRunner } from "../components/batch-runner";
 
@@ -85,6 +85,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
           <span className="text-sm font-semibold">With selected:</span>
           <BatchRunner label="Draft emails for selected" busyLabel="Drafting" name="ids" run={draftBatch} next={{ href: "/outreach?status=draft", label: "Review the drafts →" }}
             confirm="Write email drafts for {n} lead(s)? They are marked qualified; leads without an email or with an official website are skipped." />
+          <button formAction={researchLeads} className="secondary" title="AI models search Google for each lead's own website">🔎 Deep research</button>
           <button name="action" value="qualified" className="secondary">Mark qualified</button>
           <button name="action" value="poor_fit" className="secondary">Not a fit</button>
           <button name="action" value="do_not_contact" className="secondary">Do not contact</button>
@@ -100,7 +101,9 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
         <table className="lead-table w-full text-sm"><caption className="sr-only">Business leads</caption>
           <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Website</th><th>Status</th><th>How to reach</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{data.map((row) => <tr key={row.id}>
-            <td><input type="checkbox" name="ids" value={row.id} form="bulk" className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} /></td>
+            <td>{row.website_verdict === "owned"
+              ? <input type="checkbox" disabled className="h-5 w-5" title="Has a website — cannot be selected" aria-label={row.name + " has a website and cannot be selected"} />
+              : <input type="checkbox" name="ids" value={row.id} form="bulk" className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} />}</td>
             <th scope="row"><Link href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>{row.name}</Link></th>
             <td data-label="Location">{[row.city, row.region, row.country].filter(Boolean).join(", ")}</td>
             <td data-label="Verification"><span className={"badge " + (row.website_verdict === "no_website_found" ? "good" : ["ambiguous", "unreachable", "parked", "third_party_only"].includes(row.website_verdict) ? "warn" : "")}>

@@ -9,7 +9,8 @@ import { Flash } from "../flash";
 import { day } from "../labels";
 import { SelectAll } from "../components/select-all";
 import { Shell } from "../shell";
-import { saveStoredPlaces } from "../workflow";
+import { researchPlaces, saveStoredPlaces } from "../workflow";
+import { researchLabels } from "../../lib/research";
 import { LocationFilters } from "./location-filters";
 import { Submit } from "./submit";
 
@@ -159,14 +160,20 @@ export default async function Discover({ searchParams }: { searchParams: Promise
               <SelectAll name="ids" />
               <button name="mode" value="selected">Save selected as leads</button>
               <button name="mode" value="all" className="secondary">Save first 200 matches</button>
+              <button formAction={researchPlaces} className="secondary" title="AI models search Google for each ticked business's own website">🔎 Deep research selected</button>
             </div>
+            <p className="text-sm">Deep research: AI models search Google (name, town, email, phone) for each business&apos;s own website, every night and when you ask.
+              Businesses found to have a website are marked <strong>Has a website</strong>, leave this list and can no longer be selected.</p>
             <div className="panel overflow-x-auto">
               <table className="w-full text-sm"><caption className="sr-only">Indexed businesses matching the filters</caption>
                 <thead><tr><th><span className="sr-only">Select</span></th><th>Business and contact</th><th>Location</th><th>Category</th><th>Website</th><th>Saved</th></tr></thead>
                 <tbody>{places.map((place) => {
                   const lead = saved.get(place.identity);
+                  const hasWebsite = place.prospect_status === "has_website";
+                  const queued = Boolean(place.research_requested_at && (!place.research_at || place.research_at < place.research_requested_at));
                   return <tr key={place.id}>
                     <td>{lead ? <span className="text-xs" title="Already saved">✓</span>
+                      : hasWebsite ? <input type="checkbox" disabled className="h-5 w-5" title="Has a website — cannot be selected" aria-label={place.name + " has a website and cannot be selected"} />
                       : <input id={"pick-" + place.id} type="checkbox" name="ids" value={place.id} className="h-5 w-5 cursor-pointer" aria-label={"Select " + place.name} />}</td>
                     <th scope="row">{lead ? <Link href={"/leads/" + lead.id}>{place.name}</Link> : <label htmlFor={"pick-" + place.id} className="inline cursor-pointer">{place.name}</label>}
                       <span className="block text-xs font-normal">{[
@@ -179,12 +186,18 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                     <td className="space-y-1">
                       <span className={"badge " + (prospectStatuses.includes(place.prospect_status) ? "good" : place.prospect_status === "needs_review" ? "warn" : "")}>
                         {prospectLabels[place.prospect_status as keyof typeof prospectLabels] ?? place.prospect_status}</span>
+                      {queued ? <span className="badge block w-fit">🔎 Deep research queued…</span>
+                        : place.research_status && <span className={"badge block w-fit " + (place.research_status === "website" ? "" : place.research_status === "unsure" ? "warn" : "good")}
+                          title={place.research_note ?? ""}>{researchLabels[place.research_status]}</span>}
+                      {place.research_status && place.research_status !== "none" && place.research_url &&
+                        <a className="block text-xs" href={publicLink(place.research_url) ?? "#"} target="_blank" rel="noreferrer">{place.research_url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40)} ↗</a>}
                       <details className="text-xs"><summary className="cursor-pointer">Why?</summary>
                       <span className="block text-xs">Source: {websiteEvidenceLabels[place.website_status as keyof typeof websiteEvidenceLabels]}</span>
                       {place.overture_checked_at && <span className="block text-xs">Overture: {place.overture_name
                         ? [place.overture_websites?.length ? "website " + place.overture_websites[0].replace(/^https?:\/\/(www\.)?/, "").slice(0, 40) : "",
                           place.overture_socials?.length ? "social profile" : "", place.overture_status === "permanently_closed" ? "closed" : ""].filter(Boolean).join(", ") || "matched, no website"
                         : "no match"}</span>}
+                      {place.research_at && <span className="block text-xs">Deep research {place.research_at.slice(0, 10)}: {(place.research_note ?? "").slice(0, 160)}</span>}
                       {place.web_checked_at && <span className="block text-xs" title={place.web_reason ?? ""}>Check {place.web_checked_at.slice(0, 10)}: {place.web_url
                         ? <a href={publicLink(place.web_url) ?? "#"} rel="noreferrer">{place.web_url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40)}</a> : (place.web_reason ?? "").slice(0, 60)}</span>}
                       </details>
@@ -192,6 +205,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                         target="_blank" rel="noreferrer">Google Maps ↗</a>
                       <a className="button small secondary mt-1" href={"https://www.google.com/search?" + new URLSearchParams({ q: [place.name, place.city_name ?? place.county_name].filter(Boolean).join(" ") })}
                         target="_blank" rel="noreferrer">Search on Google ↗</a>
+                      {!hasWebsite && !queued && <button formAction={researchPlaces} name="research" value={place.id} className="small secondary mt-1 block">🔎 Deep research</button>}
                     </td>
                     <td>{lead ? <Link className="button small secondary" href={"/leads/" + lead.id}>Saved — open</Link> : "—"}</td>
                   </tr>;

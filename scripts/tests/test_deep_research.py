@@ -1,0 +1,147 @@
+"""Tests for deep research: search terms, the final decision, a full research pass with fake AI models, and saving."""
+import asyncio
+import os
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import deep_research as dr  # noqa: E402
+import webcheck as wc  # noqa: E402
+
+BUSINESS = {"name": "37HRD", "category": "photographer", "address": "", "city": "Cardiff", "region": "Wales", "country": "GB",
+            "phone": "+44 29 2000 0000", "email": "37hrd@matthewsnetmedia.co.uk", "identity": "a" * 64}
+
+
+class TermsAndDecisionTest(unittest.TestCase):
+    def test_search_terms_use_every_detail(self):
+        first, second = dr.search_terms(BUSINESS)
+        self.assertIn('"37HRD" Cardiff photographer website', first)
+        self.assertIn('"37hrd@matthewsnetmedia.co.uk"', second)
+        self.assertIn("matthewsnetmedia.co.uk", second, "the email's own domain is searched too")
+        self.assertTrue(any("+44 29 2000 0000" in term for term in second))
+
+    def test_free_mail_domains_are_not_websites(self):
+        self.assertIsNone(dr.email_domain("joe@gmail.com"))
+        self.assertIsNone(dr.email_domain("x@btinternet.com"))
+        self.assertEqual(dr.email_domain("info@afantavern.co.uk"), "afantavern.co.uk")
+
+    def test_decision(self):
+        owned = {"url": "https://a.example/", "verdict": "owned", "reason": "The listed telephone number appears on the site."}
+        maybe = {"url": "https://b.example/", "verdict": "ambiguous", "reason": "name only", "claimed": True}
+        other = {"url": "https://c.example/", "verdict": "unrelated", "reason": "", "claimed": True}
+        self.assertEqual(dr.decide([other, owned], {})[0:2], ("website", "https://a.example/"))
+        agree = {"https://c.example/": [("Cloudflare x", "own"), ("OpenRouter", "own"), ("Gemini", "unsure")]}
+        self.assertEqual(dr.decide([other], agree)[0], "website", "two judges agree and none disagrees")
+        split = {"https://c.example/": [("Cloudflare x", "own"), ("OpenRouter", "own"), ("Gemini", "not_own")]}
+        self.assertEqual(dr.decide([other], split)[0], "unsure", "a disagreement leaves it for a person")
+        self.assertEqual(dr.decide([maybe], {})[0], "unsure")
+        status, url, note = dr.decide([], {})
+        self.assertEqual((status, url), ("none", None))
+        self.assertIn("No official website found in this search", note)
+        self.assertEqual(dr.decide([other], {"https://c.example/": [("OpenRouter", "not_own")]})[0], "none")
+
+
+class FakeModels:
+    def __init__(self, answers, votes=None):
+        self.answers, self.votes, self.calls = list(answers), votes or {}, []
+
+    async def google(self, business, terms, avoid):
+        self.calls.append(terms)
+        return self.answers.pop(0) if self.answers else None
+
+    async def judges(self, business, url, evidence):
+        return self.votes.get(url, [("OpenRouter", "unsure")])
+
+
+class FakeChecker:
+    def __init__(self, pages):
+        self.pages = pages
+
+    async def fetch(self, url, country):
+        body = self.pages.get(dr.host_of(url))
+        if body is None:
+            raise OSError("unreachable")
+        return wc.extract(url, 200, body, country)
+
+
+def search(own=None, sources=(), confidence="medium", model="gemini-flash-lite-latest"):
+    return {"model": model, "own": own, "possible": [], "sources": list(sources), "evidence": "", "confidence": confidence, "queries": ["q"]}
+
+
+class ResearchTest(unittest.IsolatedAsyncioTestCase):
+    async def test_site_showing_the_phone_and_name_is_confirmed(self):
+        pages = {"37hrd.co.uk": "<title>37HRD Photography Cardiff</title><p>Call 029 2000 0000</p>",
+                 "matthewsnetmedia.co.uk": "<title>Matthews Net Media - web design</title><p>We build websites</p>"}
+        models = FakeModels([search("https://37hrd.co.uk/", ["https://www.facebook.com/37hrd"], "high")])
+        outcome = await dr.research(models, FakeChecker(pages), BUSINESS)
+        self.assertEqual((outcome["status"], outcome["url"]), ("website", "https://37hrd.co.uk/"))
+        self.assertEqual(len(models.calls), 1, "a clear, confirmed first answer needs no second search")
+
+    async def test_web_designer_domain_is_not_the_business_site(self):
+        pages = {"matthewsnetmedia.co.uk": "<title>Matthews Net Media - web design</title><p>We build websites in Wales</p>"}
+        models = FakeModels([search(), search(model="gemini-2.5-flash")],
+                            {"https://matthewsnetmedia.co.uk/": [("Cloudflare x", "not_own"), ("OpenRouter", "not_own")]})
+        outcome = await dr.research(models, FakeChecker(pages), BUSINESS)
+        self.assertEqual(outcome["status"], "none")
+        self.assertEqual(len(models.calls), 2, "a second search from the contact-details angle")
+        self.assertIn('"37hrd@matthewsnetmedia.co.uk"', models.calls[1])
+
+    async def test_judges_can_confirm_a_site_the_page_check_could_not(self):
+        pages = {"afan.example": "<title>Welcome</title><p>Real ales and food in the valley.</p>"}
+        votes = {"https://afan.example/": [("Cloudflare x", "own"), ("OpenRouter", "own"), ("Gemini", "own")]}
+        outcome = await dr.research(FakeModels([search("https://afan.example/"), search()], votes), FakeChecker(pages), BUSINESS)
+        self.assertEqual((outcome["status"], outcome["url"]), ("website", "https://afan.example/"))
+
+    async def test_no_search_possible_records_nothing(self):
+        self.assertIsNone(await dr.research(FakeModels([]), FakeChecker({}), BUSINESS))
+
+
+class SaveTest(unittest.TestCase):
+    def test_saving_marks_catalogue_and_saved_leads(self):
+        import psycopg
+
+        url = os.environ["TEST_DATABASE_URL"]
+        owner = "bbbb1111-1111-4111-8111-111111111111"
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute("delete from public.messages; delete from public.verification_checks; delete from public.businesses")
+            conn.execute("delete from public.places; delete from public.place_checks; delete from public.datasets")
+            conn.execute("delete from public.profiles where id = %s", (owner,))
+            conn.execute("delete from auth.users where id = %s", (owner,))
+            conn.execute("insert into auth.users (id) values (%s)", (owner,))
+            conn.execute("insert into public.profiles (id) values (%s)", (owner,))
+            dataset = conn.execute("""insert into public.datasets (source, region, region_name, status, record_count, license, attribution, source_url)
+                values ('osm_extract', 'gb-wales', 'Wales', 'active', 2, 'ODbL', 'OSM', 'https://download.geofabrik.de/') returning id""").fetchone()[0]
+            for name, identity in [("37HRD", "a" * 64), ("Afan Tavern", "b" * 64)]:
+                conn.execute("""insert into public.places (dataset_id, source, source_id, source_url, identity, name, category, country, city_name,
+                                  address, email, website_status, observed_at, web_status, web_checked_at)
+                                values (%s, 'osm_extract', %s, 'https://www.openstreetmap.org/node/1', %s, %s, 'photographer', 'GB', 'Cardiff', '',
+                                  'x@example.org', 'unknown', now(), 'no_site_found', now())""", (dataset, identity, identity, name))
+            lead = conn.execute("""insert into public.businesses (owner_id, identity, name, country, region, city, category, address, website_status, email)
+                values (%s, %s, '37HRD', 'GB', 'Wales', 'Cardiff', 'photographer', '', 'unknown', 'x@example.org') returning id""", (owner, "a" * 64)).fetchone()[0]
+            conn.execute("update public.businesses set website_verdict = 'no_website_found' where id = %s", (lead,))
+            conn.execute("""insert into public.messages (owner_id, business_id, to_email, subject, body, generated_by, status)
+                            values (%s, %s, 'x@example.org', 'Hi', 'Body text long enough', 'template', 'draft')""", (owner, lead))
+
+            due = dr.due_businesses(conn, 10, False)
+            self.assertEqual({row["identity"] for row in due}, {"a" * 64, "b" * 64})
+            self.assertEqual(dr.due_businesses(conn, 10, True), [], "nothing was queued")
+            conn.execute("update public.places set research_requested_at = now() where name = 'Afan Tavern'")
+            self.assertEqual([row["name"] for row in dr.due_businesses(conn, 10, True)], ["Afan Tavern"])
+
+            dr.save(conn, {"identity": "a" * 64}, {"status": "website", "url": "https://37hrd.co.uk/", "note": "Confirmed on the site.",
+                                                  "models": ["m"], "queries": ["q"]})
+            dr.save(conn, {"identity": "b" * 64}, {"status": "none", "url": None, "note": "No official website found in this search.",
+                                                  "models": ["m"], "queries": ["q"]})
+            places = dict(conn.execute("select name, prospect_status from public.places").fetchall())
+            self.assertEqual(places, {"37HRD": "has_website", "Afan Tavern": "likely_prospect"})
+            self.assertEqual(conn.execute("select website_verdict, verified_website from public.businesses").fetchone(), ("owned", "https://37hrd.co.uk/"))
+            self.assertEqual(conn.execute("select status from public.messages").fetchone()[0], "cancelled", "open drafts are cancelled")
+            self.assertEqual(conn.execute("select method, verdict from public.verification_checks").fetchone(), ("deep_research", "official_website"))
+            self.assertEqual(conn.execute("select research_status from public.place_checks where identity = %s", ("a" * 64,)).fetchone()[0], "website")
+            self.assertEqual(dr.due_businesses(conn, 10, False), [], "researched businesses are not repeated")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

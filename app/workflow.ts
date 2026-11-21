@@ -10,7 +10,7 @@ import { decrypt } from "../lib/crypto";
 import { checkEligibility } from "../lib/eligibility";
 import { accessToken, inboxUnsubscribes, sendEmail, threadStates } from "../lib/gmail";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
-import { complianceFooter, generateDraft, htmlEmail } from "../lib/outreach";
+import { closingLine, complianceFooter, generateDraft, htmlEmail } from "../lib/outreach";
 import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
@@ -18,6 +18,7 @@ import { applyLeadFilters, batchIds as batchLeadIds, parseLeadFilters } from "..
 import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
 import { isHostedSite, isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
+import { startResearchRun } from "../lib/research";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
 const owner = () => adminId();
@@ -373,6 +374,9 @@ export async function cancelMessage(form: FormData) {
 }
 
 async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof senderSettings>>, token: string) {
+  const { data: owner } = await db.from("messages").select("businesses(website_verdict)").eq("id", id).maybeSingle();
+  const business = owner?.businesses as { website_verdict?: string } | { website_verdict?: string }[] | null | undefined;
+  const line = closingLine((Array.isArray(business) ? business[0] : business)?.website_verdict ?? "", id);
   const { data: claimed, error } = await db.rpc("claim_message", { message_id: id });
   if (error || !claimed?.length) return error?.message ?? "Could not claim the message";
   const message = claimed[0] as { to_email: string; subject: string; body: string; unsubscribe_token: string };
@@ -381,8 +385,8 @@ async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof s
     sent = await sendEmail(token, {
       from: settings.gmail_address!, fromName: settings.sender_name + (settings.business_name ? " — " + settings.business_name : ""),
       to: message.to_email, subject: message.subject,
-      body: message.body + complianceFooter({ senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address }),
-      html: htmlEmail(message.body, { senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address, email: settings.gmail_address! }),
+      body: message.body + complianceFooter({ senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address }, line),
+      html: htmlEmail(message.body, { senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address, email: settings.gmail_address! }, line),
     });
   } catch (failure) {
     const reason = failure instanceof Error ? failure.message : "Delivery failed";
@@ -689,11 +693,14 @@ export async function saveAccuracyReview(form: FormData) {
   return go(back, "Saved: " + parsed.data.place_name + ".");
 }
 
-// The latest website finding you recorded (or confirmed) for a lead decides whether it has an official website.
+// The latest website finding you recorded (or confirmed), or a deep-research result, decides whether it has an official website.
 const findingVerdicts = ["official_website", "not_official", "social_or_directory", "no_official_found"] as const;
 export async function confirmedWebsite(db: Db, businessId: string): Promise<string | null> {
-  const { data } = await db.from("verification_checks").select("verdict,url").eq("business_id", businessId).eq("kind", "manual")
-    .in("verdict", [...findingVerdicts]).order("checked_at", { ascending: false }).limit(1).maybeSingle();
+  // Your own finding always wins; without one, the latest deep-research result counts.
+  const latest = (column: "kind" | "method", value: string) => db.from("verification_checks").select("verdict,url").eq("business_id", businessId)
+    .eq(column, value).in("verdict", [...findingVerdicts]).order("checked_at", { ascending: false }).limit(1).maybeSingle();
+  const { data: manual } = await latest("kind", "manual");
+  const data = manual ?? (await latest("method", "deep_research")).data;
   return data?.verdict === "official_website" ? data.url ?? "confirmed" : null;
 }
 
@@ -923,4 +930,36 @@ async function processUnsubscribes(db: Db, token: string, pages: number) {
   for (const email of fresh) await stopEmailing(db, email);
   if (fresh.length) void notify(`🚫 ${fresh.length} unsubscribe request${fresh.length === 1 ? "" : "s"} received; they will not be emailed again.`);
   return fresh.length;
+}
+
+// Deep research (AI models searching Google) for businesses on Find businesses and for saved leads.
+async function queueResearch(db: Db, placeIds: string[], businessIds: string[], back: string): Promise<never> {
+  if (!placeIds.length && !businessIds.length) return go(back, "Select at least one business to research.", "error");
+  const { data: queued, error } = await db.rpc("request_research", { place_ids: placeIds, business_ids: businessIds });
+  if (error) {
+    console.error(JSON.stringify({ event: "research_queue_failed", code: error.code }));
+    return go(back, "Could not queue the research. Please retry.", "error");
+  }
+  const count = Number(queued ?? 0);
+  if (!count) return go(back, "Nothing to research: the selected businesses already have a confirmed website.");
+  const started = await startResearchRun();
+  return go(back, `Deep research queued for ${count} business${count === 1 ? "" : "es"}. ` + (started
+    ? "AI models are searching Google now; results appear in about 3–10 minutes (refresh the page)."
+    : "They will be researched in the next automatic run (twice a day)."));
+}
+
+export async function researchPlaces(form: FormData) {
+  const db = await requireAdmin(true);
+  const back = /^\/discover(\?[\w=&%.:+-]*)?$/.test(field(form, "return")) ? field(form, "return") : "/discover";
+  const one = field(form, "research");
+  const ids = (uuid.safeParse(one).success ? [one] : form.getAll("ids").map(String)).filter((value) => uuid.safeParse(value).success).slice(0, 200);
+  return queueResearch(db, ids, [], back);
+}
+
+export async function researchLeads(form: FormData) {
+  const db = await requireAdmin(true);
+  const one = field(form, "research");
+  const back = uuid.safeParse(one).success ? "/leads/" + one + "#findings" : safeReturn(field(form, "return"), "/leads");
+  const ids = (uuid.safeParse(one).success ? [one] : form.getAll("ids").map(String)).filter((value) => uuid.safeParse(value).success).slice(0, 200);
+  return queueResearch(db, [], ids, back);
 }

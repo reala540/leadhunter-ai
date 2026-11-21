@@ -126,21 +126,41 @@ export async function generateDraft(facts: DraftFacts, request: typeof fetch = f
   return { ...templateDraft(facts), generatedBy: "template" };
 }
 
-// The two things US law (CAN-SPAM) requires in any email that offers a paid service, even from an individual:
-// a valid postal address and a working way to opt out. The opt-out is a reply to your own Gmail (no link to the
-// app); the app watches for it and stops all email to that address.
-export function complianceFooter(sender: { senderName: string; businessName: string; postalAddress: string }) {
-  return `\n\n--\n${sender.senderName}${sender.businessName ? ", " + sender.businessName : ""}\n${sender.postalAddress}\n` +
-    `Not interested? Reply "Unsubscribe" and I won't email you again.`;
+// The closing line of every email. New-website emails always end with an apology in case the research missed
+// their website, plus the way to opt out; the wording rotates between versions that mean the same thing. The app adds
+// it at send time (never the AI), so it is always there and cannot be edited away. Website-upgrade emails, which know
+// the business has a site, keep the plain opt-out line.
+export const missedWebsiteLines = [
+  `If you already have a website I missed, please accept my apologies. Simply reply "Unsubscribe" and I won't contact you again.`,
+  `I may have missed your website in my research. If so, I'm sorry for the interruption. Reply "Unsubscribe" and you won't hear from me again.`,
+  `If you already have a website that I missed, my apologies. Just reply "Unsubscribe" and I won't contact you again.`,
+  `It's possible I missed your website while researching. If so, I'm sorry for the interruption. Reply "Unsubscribe" and you won't hear from me again.`,
+] as const;
+export const plainOptOutLine = `Not interested? Reply "Unsubscribe" and I won't email you again.`;
+
+// Same message, same line (so what you preview is what is sent); different messages rotate.
+export function closingLine(verdict: string, seed: string) {
+  if (verdict === "upgrade") return plainOptOutLine;
+  let hash = 0;
+  for (const character of seed) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  return missedWebsiteLines[hash % missedWebsiteLines.length];
+}
+
+// What US law (CAN-SPAM) requires in any email that offers a paid service, even from an individual: a valid postal
+// address and a working way to opt out. The opt-out is a reply to your own Gmail (no link to the app); the app
+// watches for it and stops all email to that address.
+export function complianceFooter(sender: { senderName: string; businessName: string; postalAddress: string }, line: string = plainOptOutLine) {
+  return `\n\n--\n${sender.senderName}${sender.businessName ? ", " + sender.businessName : ""}\n${sender.postalAddress}\n${line}`;
 }
 
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 // HTML version of the email: the same text, with a clickable Unsubscribe link at the bottom that opens an email to
 // your own address with the subject "Unsubscribe" (no link to the app).
-export function htmlEmail(body: string, sender: { senderName: string; businessName: string; postalAddress: string; email: string }) {
+export function htmlEmail(body: string, sender: { senderName: string; businessName: string; postalAddress: string; email: string }, line: string = plainOptOutLine) {
   const paragraphs = escapeHtml(body.trim()).split(/\n{2,}/).map((part) => `<p>${part.replace(/\n/g, "<br>")}</p>`).join("\n");
   const unsubscribe = `mailto:${encodeURIComponent(sender.email).replace(/%40/g, "@")}?subject=Unsubscribe`;
   return `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#222">\n${paragraphs}\n` +
+    `<p>${escapeHtml(line)}</p>\n` +
     `<p style="margin-top:24px;font-size:12px;color:#777">${escapeHtml(sender.senderName)}${sender.businessName ? ", " + escapeHtml(sender.businessName) : ""}<br>` +
     `${escapeHtml(sender.postalAddress)}<br><a href="${unsubscribe}" style="color:#777">Unsubscribe</a></p>\n</body></html>`;
 }
