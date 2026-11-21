@@ -43,6 +43,7 @@ import aiohttp
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import webcheck  # noqa: E402
+from notify import telegram  # noqa: E402
 
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 FREE_MAIL = {"gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "ymail.com", "hotmail.com", "hotmail.co.uk", "outlook.com",
@@ -514,6 +515,7 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
             conn.execute("update public.enrichment_runs set status = 'failed', error = %s, finished_at = now() where id = %s",
                          ("No Gemini key with a model that can search Google. Add GEMINI_API_KEY to the repository secrets.", run_id))
             log("No Gemini model can search Google: add GEMINI_API_KEY to the repository's Actions secrets.")
+            telegram("⚠️ Deep research could not start: no Gemini key that can search Google. Check GEMINI_API_KEY in GitHub secrets.")
             return {}
 
         async def one(business: dict):
@@ -549,6 +551,11 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
     if stats["website"] or stats["unsure"]:
         conn.execute("select public.refresh_place_search()")
     log(f"Done: {summary}")
+    researched = stats["website"] + stats["none"] + stats["unsure"]
+    if researched or stop.is_set() or stats["no_search"]:
+        telegram("🔎 Deep research finished: " + f"{researched} researched — {stats['website']} have a website, {stats['none']} no website found, "
+                 f"{stats['unsure']} possible website (you decide)." + (f" {stats['no_search'] + stats['failed']} could not be researched." if stats["no_search"] + stats["failed"] else "")
+                 + (" Today's free Google searches ran out; the rest continue automatically." if stop.is_set() else ""))
     return summary
 
 

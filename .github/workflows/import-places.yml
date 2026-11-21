@@ -40,6 +40,8 @@ jobs:
       - id: select
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           REQUESTED_REGION: ${{ inputs.region }}
           COUNT: ${{ inputs.count || '3' }}
         run: |
@@ -73,6 +75,8 @@ jobs:
       - name: Import
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           REGION: ${{ matrix.region }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: |

@@ -23,6 +23,7 @@ from psycopg.types.json import Jsonb
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import webcheck  # noqa: E402
+from notify import telegram  # noqa: E402
 
 
 def log(message: str) -> None:
@@ -102,9 +103,12 @@ async def run_webcheck(conn, limit: int, max_age_days: int, concurrency: int, re
                 log(f"Checked {done}/{len(rows)}: {dict(stats)}")
         refresh_search(conn)
         finish_run(conn, run_id, "completed", done, dict(stats))
+        telegram(f"🌐 Website check finished: {done:,} businesses checked — {stats['no_site_found']:,} no website found, "
+                 f"{stats['owned'] + stats['exists']:,} have a website, {stats['ambiguous']:,} need review, {stats['incomplete']:,} will be retried.")
         return dict(stats)
     except Exception as error:
         finish_run(conn, run_id, "failed", done, dict(stats), str(error)[:1000])
+        telegram(f"⚠️ Website check failed after {done:,} businesses: {str(error)[:200]}")
         raise
 
 

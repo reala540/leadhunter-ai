@@ -31,6 +31,8 @@ jobs:
     timeout-minutes: 240
     env:
       DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

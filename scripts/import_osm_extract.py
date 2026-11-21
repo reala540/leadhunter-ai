@@ -503,9 +503,13 @@ def load(database_url: str, region_key: str, region: dict, places: list[dict], t
                             copy.write_row([dataset_id, *[place.get(column) for column in COLUMNS]])
                     total = cursor.execute("select public.activate_dataset(%s::uuid, %s::numeric)", (dataset_id, min_ratio)).fetchone()[0]
             log(f"Activated dataset {dataset_id} with {total} places")
+            from notify import telegram
+            telegram(f"📥 New businesses imported: {region.get('name', region_key)} now has {total:,} possible prospects.")
             return total
         except Exception as error:
             conn.execute("select public.fail_dataset(%s::uuid, %s::text)", (dataset_id, str(error)[:1000]))
+            from notify import telegram
+            telegram(f"⚠️ Import of {region.get('name', region_key)} failed; the previous data is kept. {str(error)[:200]}")
             raise
 
 

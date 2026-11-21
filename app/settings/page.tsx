@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { requireAdmin } from "../../lib/auth";
 import { integrationStatus } from "../../lib/config";
 import { Flash } from "../flash";
@@ -8,10 +9,16 @@ import { addSuppression, disconnectGmail, removeSuppression, saveSettings, testT
 export default async function Settings({ searchParams }: { searchParams: Promise<{ error?: string; notice?: string }> }) {
   const db = await requireAdmin();
   const flash = await searchParams;
-  const [settings, suppressions] = await Promise.all([
+  const [settings, suppressions, runs] = await Promise.all([
     db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address").maybeSingle(),
     db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(200),
+    db.from("enrichment_runs").select("kind,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(30),
   ]);
+  const lastRun = (kind: string) => (runs.data ?? []).find((run) => run.kind === kind);
+  const research = lastRun("research");
+  const researchSummary = (research?.summary ?? {}) as Record<string, unknown>;
+  const modelsUsed = Object.entries((researchSummary.models ?? {}) as Record<string, number>);
+  const webcheck = lastRun("webcheck");
   const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, gmail_address: null };
   return <Shell>
     <h1>Settings</h1>
@@ -22,6 +29,27 @@ export default async function Settings({ searchParams }: { searchParams: Promise
       <ul className="space-y-1">{integrationStatus().map((item) => <li key={item.name}>
         <span className={"badge " + (item.ready ? "good" : "warn")}>{item.ready ? "Configured" : "Not set"}</span> {item.name} — {item.required}</li>)}</ul>
       <p className="text-sm">Integrations are configured with environment variables. See API_SETUP.md for step-by-step instructions.</p>
+    </section>
+    <section className="panel space-y-2">
+      <h2>Background work</h2>
+      <p className="text-sm">These run on GitHub on their own. Their AI keys and Telegram details are GitHub repository secrets
+        (GEMINI_API_KEY, GEMINI_API_KEYS, OPENROUTER_API_KEY, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_AI_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID).</p>
+      <ul className="space-y-2 text-sm">
+        <li><strong>🔎 Deep research:</strong> {research ? <>
+          <span className={"badge " + (research.status === "failed" ? "warn" : "good")}>{research.status === "failed" ? "Failed" : research.status === "running" ? "Running" : "Working"}</span>{" "}
+          last run {day(research.started_at)}: {research.processed} researched
+          {typeof researchSummary.website === "number" ? ` · ${researchSummary.website} have a website` : ""}
+          {typeof researchSummary.none === "number" ? ` · ${researchSummary.none} no website` : ""}
+          {typeof researchSummary.unsure === "number" ? ` · ${researchSummary.unsure} possible` : ""}
+          {typeof researchSummary.stopped === "string" ? ` · ${researchSummary.stopped}` : ""}
+          {research.error ? <span className="block notice">{research.error}</span> : null}
+          {modelsUsed.length > 0 && <span className="block">AI models that searched Google: {modelsUsed.map(([model, uses]) => `${model} (${uses})`).join(", ")}</span>}
+          {research.status !== "failed" && research.processed === 0 && Number(researchSummary.no_search ?? 0) > 0 &&
+            <span className="block notice">No Gemini model could search Google in the last run. Check the run log on GitHub (Actions → Deep research).</span>}
+        </> : "not run yet."} <Link href="/research">Open research progress</Link></li>
+        <li><strong>🌐 Website check:</strong> {webcheck ? <>{webcheck.status === "failed" ? <span className="badge warn">Failed</span> : <span className="badge good">Working</span>}{" "}
+          last run {day(webcheck.started_at)}: {webcheck.processed.toLocaleString()} businesses checked</> : "not run yet."}</li>
+      </ul>
     </section>
     <form action={saveSettings} className="panel grid gap-4 sm:grid-cols-2">
       <h2 className="sm:col-span-2">Sender identity</h2>
