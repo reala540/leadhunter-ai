@@ -602,14 +602,17 @@ export async function saveStoredPlaces(form: FormData) {
     duplicates += job?.deduplicated ?? 0;
     identities.push(...result.records.map((record) => record.identity));
   }
-  await carryOverEvidence(db, places);
+  let evidenceSaved = await carryOverEvidence(db, places);
+  // Backup: fills in anything the step above missed (one request), so saved leads always have their contacts.
+  const { error: repairError } = await db.rpc("repair_lead_evidence");
+  if (!repairError) evidenceSaved = true;
   if (form.get("verify") === "on" && identities.length) {
     const { data: saved } = await db.from("businesses").select("id").in("identity", identities).eq("website_verdict", "unchecked");
     if (saved?.length) return createVerifyJob(db, saved.map((row) => row.id));
   }
   const message = `Saved ${imported} new lead${imported === 1 ? "" : "s"}` + (duplicates ? `; ${duplicates} were already saved` : "") +
     (skipped ? `; ${skipped} skipped (missing location or name)` : "") + (withWebsite ? `; ${withWebsite} skipped because they have a website` : "") +
-    ". Here they are, all selected.";
+    ". Here they are, all selected." + (evidenceSaved ? "" : " Warning: their emails and phone numbers could not be stored, so drafting will skip them.");
   // Take the user straight to the businesses they just saved, with a way back to the search.
   if (jobIds.length) return go("/leads?" + new URLSearchParams({ batch: jobIds.join(","), back }), message);
   return go(back, message);
@@ -621,17 +624,23 @@ const prospectToVerdict: Record<string, string> = {
   has_website: "owned", likely_prospect: "no_website_found", social_only: "third_party_only", broken_website: "unreachable", needs_review: "ambiguous",
   website_upgrade: "upgrade",
 };
-async function carryOverEvidence(db: Db, places: Place[]) {
+async function carryOverEvidence(db: Db, places: Place[]): Promise<boolean> {
   const { data: leads } = await db.from("businesses").select("id,identity,website_verdict,review_status").in("identity", places.map((place) => place.identity));
   const byIdentity = new Map((leads ?? []).map((lead) => [lead.identity, lead]));
   const contacts: Record<string, unknown>[] = [];
   const checks: Record<string, unknown>[] = [];
+  // Collected and sent in one request at the end: Cloudflare allows only about 50 requests per page.
+  const changes: { id: string; verdict: string | null; url: string | null; checked_at: string | null; closed: boolean }[] = [];
   for (const place of places) {
     const lead = byIdentity.get(place.identity);
     if (!lead) continue;
     const verdict = prospectToVerdict[place.prospect_status];
+    const closed = place.prospect_status === "closed" && lead.review_status === "new";
+    if ((verdict && lead.website_verdict === "unchecked") || closed) {
+      changes.push({ id: lead.id, verdict: verdict && lead.website_verdict === "unchecked" ? verdict : null, url: place.web_url,
+        checked_at: place.web_checked_at, closed });
+    }
     if (verdict && lead.website_verdict === "unchecked") {
-      await db.from("businesses").update({ website_verdict: verdict, verified_website: place.web_url, verified_at: place.web_checked_at ?? new Date().toISOString() }).eq("id", lead.id);
       checks.push({ owner_id: owner(), business_id: lead.id, kind: "website", method: "bulk_check", url: place.web_url, verdict: verdict.slice(0, 40),
         reasoning: [`Overnight check ${place.web_checked_at?.slice(0, 10) ?? ""}: ${place.web_reason ?? "no website found"}`,
           place.overture_checked_at ? (place.overture_name ? `Overture Maps lists "${place.overture_name}"` +
@@ -639,9 +648,6 @@ async function carryOverEvidence(db: Db, places: Place[]) {
             (place.overture_socials?.length ? ` and ${place.overture_socials.length} social profile(s).` : ".") : "No matching Overture Maps record.") : ""]
           .concat(place.web_improvements?.length ? ["Basic free-builder website. Improvements: " + place.web_improvements.join(" ")] : [])
           .filter(Boolean).join(" ").slice(0, 2000), signals: place.web_improvements?.length ? { improvements: place.web_improvements } : {} });
-    }
-    if (place.prospect_status === "closed" && lead.review_status === "new") {
-      await db.from("businesses").update({ review_status: "poor_fit", notes: "Overture Maps reports this business as permanently closed." }).eq("id", lead.id);
     }
     const add = (kind: string, value: string | null | undefined, source: string) => {
       if (!value) return;
@@ -665,8 +671,18 @@ async function carryOverEvidence(db: Db, places: Place[]) {
     (place.overture_emails ?? []).forEach((email) => add("email", email, "overture"));
     (place.overture_socials ?? []).forEach((social) => add("social", social, "overture"));
   }
-  if (contacts.length) await db.from("business_contacts").upsert(contacts, { onConflict: "owner_id,business_id,kind,value", ignoreDuplicates: true });
-  if (checks.length) await db.from("verification_checks").insert(checks);
+  const results = await Promise.all([
+    changes.length ? db.rpc("apply_lead_verdicts", { changes }) : null,
+    contacts.length ? db.from("business_contacts").upsert(contacts, { onConflict: "owner_id,business_id,kind,value", ignoreDuplicates: true }) : null,
+    checks.length ? db.from("verification_checks").insert(checks) : null,
+  ]);
+  for (const result of results) {
+    if (result?.error) {
+      console.error(JSON.stringify({ event: "carry_over_failed", code: result.error.code, message: result.error.message.slice(0, 200) }));
+      return false;
+    }
+  }
+  return true;
 }
 
 export async function logContact(form: FormData) {
@@ -777,14 +793,18 @@ export async function quickReview(form: FormData) {
 // ---- Bulk email: draft, approve and send in small batches. The page calls these repeatedly so each request
 // stays inside Cloudflare's per-request limits; the daily sending limit is enforced by the database.
 export interface BatchResult { done: number; skipped: { name: string; reason: string }[]; remaining?: number; stop?: string }
-const batchIds = (ids: unknown) => (Array.isArray(ids) ? ids : []).map(String).filter((id) => uuid.safeParse(id).success).slice(0, 5);
+// Cloudflare's free plan allows about 50 outbound requests per page load, so each step of a bulk action handles only
+// as many items as fit: drafting can take up to ~12 requests per lead (details, AI writer, save), so 3 per step;
+// approving and sending take ~8 and ~4, so 5 per step. The page's BatchRunner sends the same sizes.
+const draftStepSize = 3;
+const batchIds = (ids: unknown, size = 5) => (Array.isArray(ids) ? ids : []).map(String).filter((id) => uuid.safeParse(id).success).slice(0, size);
 
 export async function draftBatch(ids: string[]): Promise<BatchResult> {
   const db = await requireAdmin(true);
   const result: BatchResult = { done: 0, skipped: [] };
-  for (const id of batchIds(ids)) {
+  for (const id of batchIds(ids, draftStepSize)) {
     const [{ data: lead }, { data: contacts }, { count: open }] = await Promise.all([
-      db.from("businesses").select("name,review_status").eq("id", id).maybeSingle(),
+      db.from("businesses").select("name,review_status,email").eq("id", id).maybeSingle(),
       db.from("business_contacts").select("value,status").eq("business_id", id).eq("kind", "email").neq("status", "rejected"),
       db.from("messages").select("id", { count: "exact", head: true }).eq("business_id", id).in("status", ["draft", "approved", "sending", "sent"]),
     ]);
@@ -793,7 +813,14 @@ export async function draftBatch(ids: string[]): Promise<BatchResult> {
     if (["poor_fit", "do_not_contact"].includes(lead.review_status)) { result.skipped.push({ name, reason: "marked " + lead.review_status.replaceAll("_", " ") }); continue; }
     if (open) { result.skipped.push({ name, reason: "already has an email" }); continue; }
     const rank = (status: string) => ["confirmed", "corroborated", "source_listed"].indexOf(status);
-    const email = (contacts ?? []).filter((contact) => rank(contact.status) >= 0).sort((a, b) => rank(a.status) - rank(b.status))[0]?.value;
+    let email = (contacts ?? []).filter((contact) => rank(contact.status) >= 0).sort((a, b) => rank(a.status) - rank(b.status))[0]?.value;
+    // Safety net: the lead's listed email, if its contact record is missing (e.g. a save that was cut short).
+    const listed = (lead.email ?? "").trim().toLowerCase();
+    if (!email && !(contacts ?? []).length && z.email().safeParse(listed).success) {
+      await db.from("business_contacts").upsert({ owner_id: owner(), business_id: id, kind: "email", value: listed, source: "listing" },
+        { onConflict: "owner_id,business_id,kind,value", ignoreDuplicates: true });
+      email = listed;
+    }
     if (!email) { result.skipped.push({ name, reason: "no email address" }); continue; }
     if (await confirmedWebsite(db, id)) { result.skipped.push({ name, reason: "has an official website" }); continue; }
     if (lead.review_status !== "qualified") await db.from("businesses").update({ review_status: "qualified" }).eq("id", id);

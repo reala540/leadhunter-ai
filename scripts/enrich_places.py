@@ -190,6 +190,9 @@ def main() -> int:
         return 2
     with psycopg.connect(database_url, autocommit=True) as conn:
         if args.command == "leads":
+            # Safety net: saved leads missing their emails, phones or check result get them from the stored data.
+            repaired = conn.execute("select public.repair_lead_evidence()").fetchone()[0]
+            log(f"Repaired saved leads: {repaired}")
             asyncio.run(run_lead_checks(conn, args.limit, args.concurrency))
         else:
             asyncio.run(run_webcheck(conn, args.limit, args.max_age_days, args.concurrency, args.region))

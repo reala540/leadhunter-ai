@@ -88,7 +88,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
         <div className="actions"><SelectAll name="ids" /><span className="text-sm">{count} matching lead{count === 1 ? "" : "s"}</span></div>
         <div className="actions">
           <span className="text-sm font-semibold">With selected:</span>
-          <BatchRunner label="Draft emails for selected" busyLabel="Drafting" name="ids" run={draftBatch} next={{ href: "/outreach?status=draft", label: "Review the drafts →" }}
+          <BatchRunner label="Draft emails for selected" busyLabel="Drafting" name="ids" run={draftBatch} size={3} next={{ href: "/outreach?status=draft", label: "Review the drafts →" }}
             confirm="Write email drafts for {n} lead(s)? They are marked qualified; leads without an email or with an official website are skipped." />
           <button formAction={researchLeads} className="secondary" title="AI models search Google for each lead's own website">🔎 Deep research</button>
           <button name="action" value="qualified" className="secondary">Mark qualified</button>

@@ -176,5 +176,41 @@ class SaveTest(unittest.TestCase):
             self.assertEqual(dr.due_businesses(conn, 10, False), [], "researched businesses are not repeated")
 
 
+
+class RepairLeadsTest(unittest.TestCase):
+    def test_saved_leads_missing_their_details_are_repaired_once(self):
+        import psycopg
+
+        owner = "cccc9999-1111-4111-8111-111111111111"
+        with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:
+            conn.execute("delete from public.businesses where name = 'Repair Cafe'")
+            conn.execute("delete from public.places where name = 'Repair Cafe'")
+            conn.execute("delete from public.datasets where region = 'us-repair'")
+            conn.execute("insert into auth.users (id) values (%s) on conflict do nothing", (owner,))
+            conn.execute("insert into public.profiles (id) values (%s) on conflict do nothing", (owner,))
+            dataset = conn.execute("""insert into public.datasets (source, region, region_name, status, record_count, license, attribution, source_url)
+                values ('osm_extract', 'us-repair', 'Test', 'active', 1, 'ODbL', 'OSM', 'https://x.example') returning id""").fetchone()[0]
+            conn.execute("""insert into public.places (dataset_id, source, source_id, source_url, identity, name, category, country, city_name, address,
+                              email, phone, website_status, observed_at, web_status, web_checked_at, overture_emails, overture_phones, overture_socials)
+                            values (%s, 'osm_extract', 'r1', 'https://www.openstreetmap.org/node/9', %s, 'Repair Cafe', 'cafe', 'US', 'Dover', '',
+                              'Info@Repair.example', '(302) 555-0100', 'unknown', now(), 'no_site_found', now(),
+                              array['info@repair.example', 'owner@repair.example'], array['+13025550199'], array['https://facebook.com/repaircafe'])""",
+                         (dataset, "e" * 64))
+            conn.execute("""insert into public.businesses (owner_id, identity, name, country, region, city, category, address, website_status)
+                            values (%s, %s, 'Repair Cafe', 'US', 'Delaware', 'Dover', 'cafe', '', 'unknown')""", (owner, "e" * 64))
+            first = conn.execute("select public.repair_lead_evidence()").fetchone()[0]
+            self.assertEqual(first["verdicts_set"], 1)
+            contacts = set(conn.execute("""select kind, value from public.business_contacts c join public.businesses b on b.id = c.business_id
+                                           where b.name = 'Repair Cafe'""").fetchall())
+            self.assertEqual(contacts, {("email", "info@repair.example"), ("email", "owner@repair.example"), ("phone", "+13025550100"),
+                                        ("phone", "+13025550199"), ("social", "https://facebook.com/repaircafe")})
+            self.assertEqual(conn.execute("select website_verdict from public.businesses where name = 'Repair Cafe'").fetchone()[0], "third_party_only")
+            self.assertEqual(conn.execute("select public.repair_lead_evidence()").fetchone()[0], {"contacts_added": 0, "verdicts_set": 0},
+                             "running it again changes nothing")
+            conn.execute("delete from public.businesses where name = 'Repair Cafe'")
+            conn.execute("delete from public.places where name = 'Repair Cafe'")
+            conn.execute("delete from public.datasets where region = 'us-repair'")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
