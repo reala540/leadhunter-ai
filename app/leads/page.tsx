@@ -11,7 +11,7 @@ import { bulkUpdate, clearLeads, draftBatch, researchLeads } from "../workflow";
 import { ConfirmButton } from "../components/confirm-button";
 import { BatchRunner } from "../components/batch-runner";
 
-const pageSize = 25;
+const pageSize = 50;
 type Params = { done?: string; batch?: string; saved?: string; back?: string; region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
 
 export default async function Leads({ searchParams }: { searchParams: Promise<Params> }) {
