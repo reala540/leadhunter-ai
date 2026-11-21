@@ -2,7 +2,7 @@ import Link from "next/link";
 import { z } from "zod";
 import { requireAdmin } from "../../lib/auth";
 import { countryRules } from "../../lib/eligibility";
-import { closingLine } from "../../lib/outreach";
+import { closingLine, formatEmailBody } from "../../lib/outreach";
 import { Submit } from "../discover/submit";
 import { Flash } from "../flash";
 import { day } from "../labels";
@@ -72,7 +72,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
         <details className="panel">
           <summary>Preview saved draft</summary>
           <p className="mt-3 font-semibold">{message.subject}</p>
-          <p className="mt-2 whitespace-pre-wrap break-words">{message.body}</p>
+          <p className="mt-2 whitespace-pre-wrap break-words">{formatEmailBody(message.body)}</p>
           <p className="mt-3 text-sm">{[settings.data?.sender_name, settings.data?.business_name, settings.data?.postal_address].filter(Boolean).join(" · ") || "Set your sender details in Settings."}</p>
           <p className="text-sm">{closingLine(business?.website_verdict ?? "", message.id)}</p>
           <p className="text-xs">Unsubscribe (link)</p>
@@ -88,7 +88,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
         </form>
       </> : <>
         <p><strong>{message.subject}</strong></p>
-        <pre className="whitespace-pre-wrap font-sans">{message.body}</pre>
+        <pre className="whitespace-pre-wrap font-sans">{formatEmailBody(message.body)}</pre>
         {eligibility?.checked_at && <p className="text-sm">Eligibility checked {day(eligibility.checked_at)}.{eligibility.warnings?.length ? " Warnings: " + eligibility.warnings.join(" ") : ""}</p>}
       </>}
       {["draft", "approved"].includes(message.status) && <form action={cancelMessage}><input type="hidden" name="id" value={message.id} /><button className="danger">Cancel message</button></form>}

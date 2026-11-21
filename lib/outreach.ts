@@ -46,10 +46,57 @@ const draftSchema = z.object({ subject: z.string().min(3).max(120), body: z.stri
 const systemPrompt = "You write short, honest, one-to-one cold emails offering website design to small local businesses. " +
   "Use only the facts provided. Never invent reviews, statistics, prices, deadlines, mutual connections or claims about the business. " +
   "Plain text, under 120 words, friendly and specific, one clear question at the end, no links, no emojis. " +
-  "Do not add an unsubscribe line or postal address; those are appended automatically. Sign off with the sender name and business. " +
+  "Lay the body out like a professional email, with a blank line (\\n\\n) between parts: the greeting on its own line " +
+  "(\"Hi <business> team,\"); a short paragraph on what you noticed about the business; a short paragraph with the offer; the closing " +
+  "question on its own; then \"Best regards,\" with the sender name and business each on their own line below it. Never one long paragraph. " +
+  "Do not add an unsubscribe line or postal address; those are appended automatically. " +
   "If verdict is \"upgrade\", the business already has a basic website: never say you couldn't find a website; mention one or two of " +
   "the listed improvements (and nothing else about their site) and offer a free preview of an upgraded version. " +
   'Reply with only a JSON object: {"subject": "...", "body": "..."}';
+
+// Lays out any email body like a professional email, whoever wrote it (AI, template or you): greeting on its own
+// line, short paragraphs of one or two sentences, the closing question on its own, then "Best regards," and the
+// signature lines. Text is never changed, only spacing. Bodies that are already laid out stay as they are.
+const closings = /^(best regards|kind regards|warm regards|regards|best|thanks|thank you|many thanks|cheers|sincerely|all the best)[,!.]?$/i;
+const greetingPattern = /^((?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b[^\n.!?]{0,80}?[,!])\s+(?=\S)/i;
+export function formatEmailBody(body: string) {
+  const text = body.replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!text) return text;
+  // The signature: short final lines (a name, a business), with or without a closing word above them.
+  const lines = text.split("\n");
+  const signature: string[] = [];
+  while (lines.length > 1) {
+    const last = lines[lines.length - 1].trim();
+    if (last === "" ) { lines.pop(); continue; }
+    if (signature.length < 4 && last.length <= 60 && !/[.?!:;]$/.test(last) && !closings.test(last) && last.split(/\s+/).length <= 7) {
+      signature.unshift(last); lines.pop(); continue;
+    }
+    break;
+  }
+  let closing = "";
+  while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+  if (lines.length && closings.test(lines[lines.length - 1].trim())) closing = lines.pop()!.trim();
+  if (!signature.length) { lines.push(...(closing ? [closing] : [])); closing = ""; }
+  // The main text: greeting first, then paragraphs of at most two sentences; a closing question stands alone.
+  let main = lines.join("\n").trim();
+  let greeting = "";
+  const greet = greetingPattern.exec(main);
+  if (greet) { greeting = greet[1].trim(); main = main.slice(greet[0].length).trim(); }
+  const paragraphs: string[] = [];
+  for (const block of main.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)) {
+    const sentences = block.replace(/\s*\n\s*/g, " ").split(/(?<=[.!?])\s+(?=["“(]?[A-Z0-9$])/);
+    if (sentences.length <= 2 && !(sentences.length === 2 && sentences[1].trim().endsWith("?"))) { paragraphs.push(block); continue; }
+    let current: string[] = [];
+    for (const sentence of sentences) {
+      if (sentence.trim().endsWith("?") && current.length) { paragraphs.push(current.join(" ")); current = []; }
+      current.push(sentence.trim());
+      if (current.length === 2 && !sentence.trim().endsWith("?")) { paragraphs.push(current.join(" ")); current = []; }
+    }
+    if (current.length) paragraphs.push(current.join(" "));
+  }
+  const end = signature.length ? [(closing || "Best regards,").replace(/[.!,]?$/, ",") + "\n" + signature.join("\n")] : [];
+  return [greeting, ...paragraphs, ...end].filter(Boolean).join("\n\n");
+}
 
 function parseDraft(text: string) {
   const match = /\{[\s\S]*\}/.exec(text);
@@ -117,13 +164,14 @@ export async function generateDraft(facts: DraftFacts, request: typeof fetch = f
         console.error(JSON.stringify({ event: "ai_draft_rejected", provider: provider.name, reason: "upgrade lead described as having no website" }));
         continue;
       }
-      if (draft) return { ...draft, generatedBy: "ai" };
+      if (draft) return { ...draft, body: formatEmailBody(draft.body), generatedBy: "ai" };
       console.error(JSON.stringify({ event: "ai_draft_invalid", provider: provider.name }));
     } catch (error) {
       console.error(JSON.stringify({ event: "ai_draft_failed", provider: provider.name, message: error instanceof Error ? error.message.slice(0, 120) : "unknown" }));
     }
   }
-  return { ...templateDraft(facts), generatedBy: "template" };
+  const template = templateDraft(facts);
+  return { ...template, body: formatEmailBody(template.body), generatedBy: "template" };
 }
 
 // The closing line of every email. New-website emails always end with an apology in case the research missed

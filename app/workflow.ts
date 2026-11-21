@@ -10,7 +10,7 @@ import { decrypt } from "../lib/crypto";
 import { checkEligibility } from "../lib/eligibility";
 import { accessToken, inboxUnsubscribes, isDailyLimit, isRateLimit, sendEmail, threadStates } from "../lib/gmail";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
-import { closingLine, complianceFooter, generateDraft, htmlEmail } from "../lib/outreach";
+import { closingLine, complianceFooter, formatEmailBody, generateDraft, htmlEmail } from "../lib/outreach";
 import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
@@ -406,6 +406,8 @@ async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof s
     return { failure: reason, hold: /daily sending limit/i.test(reason) ? "daily" : undefined };
   }
   const message = claimed[0] as { to_email: string; subject: string; body: string; unsubscribe_token: string };
+  // Every email goes out laid out like a professional email (greeting, short paragraphs, sign-off), however it was written.
+  message.body = formatEmailBody(message.body);
   let sent: Awaited<ReturnType<typeof sendEmail>>;
   try {
     sent = await sendEmail(token, {
