@@ -637,7 +637,7 @@ async def diagnose() -> None:
         models = Models(session)
         await models.setup()
         for index, key in enumerate(models.gemini_keys, start=1):
-            names = [model for k, model in models.searchers if k == key]
+            names = [model for k, model in models.plain if k == key]
             pick = next((m for m in names if "flash-lite" in m and "preview" not in m), None) or next((m for m in names if "flash" in m), names[0] if names else None)
             if not pick:
                 log(f"Key {index}: no usable models")
