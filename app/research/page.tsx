@@ -94,6 +94,8 @@ export default async function Research({ searchParams }: { searchParams: Promise
             ? "Today's free Google searches ran out. The rest stay on the waiting list and are researched automatically when the allowance resets."
             : "These could not be researched in this run (for example a model was busy). They stay on the waiting list."}{" "}
             <Link href={"/research?" + query}>Refresh</Link></p>}
+          {waiting > 0 && !params.start && <form action={startResearchNow}><input type="hidden" name="since" value={since} />
+            <input type="hidden" name="back" value={back} /><button>Start research now for the {waiting} waiting</button></form>}
         </>}
       </section>
       <div className="panel overflow-x-auto">
