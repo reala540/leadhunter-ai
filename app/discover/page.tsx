@@ -162,7 +162,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
               <button name="mode" value="all" className="secondary">Save first 200 matches</button>
               <button formAction={researchPlaces} className="secondary" title="AI models search Google for each ticked business's own website">🔎 Deep research selected</button>
             </div>
-            <p className="text-sm">Deep research: AI models search Google (name, town, email, phone) for each business&apos;s own website, every night and when you ask.
+            <p className="text-sm">Deep research: AI models look for each business&apos;s own website (Google search when your keys allow it, otherwise what the AIs know plus likely web addresses from the name and email), and every site found is opened and checked. Runs every night and when you ask.
               Businesses found to have a website are marked <strong>Has a website</strong>, leave this list and can no longer be selected.</p>
             <div className="panel overflow-x-auto">
               <table className="w-full text-sm"><caption className="sr-only">Indexed businesses matching the filters</caption>

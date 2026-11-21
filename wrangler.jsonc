@@ -21,7 +21,7 @@
 		"APP_URL": "https://leadhunter-ai.atonymutembei.workers.dev",
 		// On-demand Google check for saved leads, rotating across every Gemini model the key can use.
 		// Keep the Gemini project on the free tier (no billing) so it can never be charged.
-		"GOOGLE_GROUNDING_ENABLED": "true",
+		"GOOGLE_GROUNDING_ENABLED": "false",
 		// Deep research runs on GitHub Actions; with the GITHUB_DISPATCH_TOKEN secret set, the app starts a run as soon as
 		// you ask (otherwise queued businesses are researched in the next automatic run).
 		"GITHUB_REPOSITORY": "reala540/leadhunter-ai"

@@ -44,8 +44,16 @@ class TermsAndDecisionTest(unittest.TestCase):
 
 
 class FakeModels:
-    def __init__(self, answers, votes=None):
+    def __init__(self, answers, votes=None, suggestions=None, can_search=True):
         self.answers, self.votes, self.calls = list(answers), votes or {}, []
+        self.searchers = [("key", "gemini-flash-lite-latest")] if can_search else []
+        self.suggestions = suggestions or []
+
+    def thinkers(self):
+        return 1
+
+    async def suggest(self, business):
+        return self.suggestions
 
     async def google(self, business, terms, avoid):
         self.calls.append(terms)
@@ -58,6 +66,9 @@ class FakeModels:
 class FakeChecker:
     def __init__(self, pages):
         self.pages = pages
+
+    async def resolves(self, host):
+        return host in self.pages
 
     async def fetch(self, url, country):
         body = self.pages.get(dr.host_of(url))
@@ -94,8 +105,15 @@ class ResearchTest(unittest.IsolatedAsyncioTestCase):
         outcome = await dr.research(FakeModels([search("https://afan.example/"), search()], votes), FakeChecker(pages), BUSINESS)
         self.assertEqual((outcome["status"], outcome["url"]), ("website", "https://afan.example/"))
 
-    async def test_no_search_possible_records_nothing(self):
-        self.assertIsNone(await dr.research(FakeModels([]), FakeChecker({}), BUSINESS))
+    async def test_without_google_knowledge_and_name_domains_are_checked(self):
+        pages = {"37hrd.co.uk": "<title>37HRD Photography Cardiff</title><p>Call 029 2000 0000</p>"}
+        outcome = await dr.research(FakeModels([], can_search=False), FakeChecker(pages), BUSINESS)
+        self.assertEqual((outcome["status"], outcome["url"]), ("website", "https://37hrd.co.uk/"), "a domain made from the name, confirmed on the page")
+        self.assertIn("Google search unavailable", outcome["note"])
+        guessed = {"made-up.example": "<title>Something else</title>"}
+        wrong = await dr.research(FakeModels([], {"https://made-up.example/": [("OpenRouter", "not_own")]},
+                                             suggestions=[("https://made-up.example/", "OpenRouter")], can_search=False), FakeChecker(guessed), BUSINESS)
+        self.assertEqual(wrong["status"], "none", "an AI's guess that the page does not support is rejected")
 
 
 class SaveTest(unittest.TestCase):

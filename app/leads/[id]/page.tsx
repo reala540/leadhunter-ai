@@ -87,7 +87,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
               {research.verdict === "official_website" ? "Has a website" : research.verdict === "no_official_found" ? "No official website found in this search" : "Possible website — you decide"}</span>
             {research.url && <> · <a href={publicLink(research.url) ?? "#"} target="_blank" rel="noreferrer">{research.url}</a></>} · {day(research.checked_at)}
             <span className="block">{research.reasoning}</span></p>
-          : <p className="text-sm">Not researched yet. AI models search Google using the name, town, email and phone, open what they find and confirm it.</p>}
+          : <p className="text-sm">Not researched yet. AI models look for this business&apos;s own website using the name, town, email and phone, open every site they find and confirm it.</p>}
         {!researchQueued && <form action={researchLeads}><button name="research" value={lead.id} className="secondary">{research ? "Research again" : "Run deep research"}</button></form>}
       </div>
       {latestFinding?.verdict === "official_website" && <p className="notice text-sm">Email outreach for the new-website offer is blocked for this lead. Record a new finding if this was a mistake.</p>}
