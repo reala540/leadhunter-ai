@@ -91,7 +91,20 @@ test("lead views for just-saved and saved-today businesses", async () => {
   assert.equal(parseLeadFilters({}).sort, "contact");
   assert.equal(parseLeadFilters({ saved: "yesterday" }).saved, "");
   const calls: string[] = [];
-  const fake = { gte: (column: string, value: string) => { calls.push(column + ">=" + value.slice(11)); return fake; } };
+  const fake: Record<string, (...args: string[]) => unknown> = {
+    gte: (column, value) => { calls.push(column + ">=" + value.slice(11)); return fake; },
+    eq: (column, value) => { calls.push(column + "=" + value); return fake; },
+    not: (column, operator, value) => { calls.push(`${column} not ${operator} ${value}`); return fake; },
+    or: (filter) => { calls.push("or " + filter); return fake; },
+  };
   applyLeadFilters(fake as never, parseLeadFilters({ saved: "today" }));
-  assert.deepEqual(calls, ["discovered_at>=00:00:00.000Z"]);
+  assert.deepEqual(calls, ["stage=prospect", "review_status not in (poor_fit,do_not_contact)", "discovered_at>=00:00:00.000Z"],
+    "to-do views leave out leads already emailed or finished");
+  calls.length = 0;
+  applyLeadFilters(fake as never, parseLeadFilters({ done: "1" }));
+  assert.deepEqual(calls, ["or stage.neq.prospect,review_status.in.(poor_fit,do_not_contact)"], "Done shows only finished leads");
+  const { isDone } = await import("../lib/lead-filters");
+  assert.equal(isDone({ stage: "contacted", review_status: "qualified" }), true);
+  assert.equal(isDone({ stage: "prospect", review_status: "do_not_contact" }), true);
+  assert.equal(isDone({ stage: "prospect", review_status: "qualified" }), false);
 });

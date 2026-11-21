@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireAdmin } from "../../lib/auth";
-import { applyLeadFilters, batchIds, orderLeads, parseLeadFilters } from "../../lib/lead-filters";
+import { applyLeadFilters, batchIds, isDone, orderLeads, parseLeadFilters } from "../../lib/lead-filters";
 import { websiteEvidenceLabels } from "../../lib/locations";
 import { verdictLabels } from "../../lib/verify";
 import { Flash } from "../flash";
@@ -12,7 +12,7 @@ import { ConfirmButton } from "../components/confirm-button";
 import { BatchRunner } from "../components/batch-runner";
 
 const pageSize = 25;
-type Params = { batch?: string; saved?: string; back?: string; region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
+type Params = { done?: string; batch?: string; saved?: string; back?: string; region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
 
 export default async function Leads({ searchParams }: { searchParams: Promise<Params> }) {
   const db = await requireAdmin();
@@ -21,8 +21,9 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   const { q: search, country, region, city, email, source, verdict, review, stage, sort } = filters;
   const requested = Number(params.page);
   const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= 10000 ? requested : 1;
-  const [onlyIds, lastSave] = await Promise.all([batchIds(db, filters.batch),
-    db.from("discovery_jobs").select("id").gt("imported", 0).order("created_at", { ascending: false }).limit(1).maybeSingle()]);
+  const [onlyIds, lastSave, doneCount] = await Promise.all([batchIds(db, filters.batch),
+    db.from("discovery_jobs").select("id").gt("imported", 0).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    db.from("lead_list").select("id", { count: "exact", head: true }).or("stage.neq.prospect,review_status.in.(poor_fit,do_not_contact)")]);
   const filtered = applyLeadFilters(db.from("lead_list").select("id,name,city,region,country,category,website_status,website_verdict,review_status,stage,email,phone,discovered_at", { count: "exact" }), filters);
   const query = onlyIds ? filtered.in("id", onlyIds) : filtered;
   const backToSearch = typeof params.back === "string" && /^\/discover(\?[\w=&%.:+-]*)?$/.test(params.back) ? params.back : null;
@@ -42,7 +43,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   const pageLink = (number: number) => "/leads?" + new URLSearchParams({ ...filters, page: String(number) });
   const returnPath = "/leads?" + new URLSearchParams({ ...filters, page: String(page) });
   return <Shell>
-    <h1>{filters.batch ? "The businesses you just saved" : filters.saved === "today" ? "Saved today" : filters.saved === "week" ? "Saved this week" : "My leads"}</h1>
+    <h1>{filters.done ? "Done: emailed or finished" : filters.batch ? "The businesses you just saved" : filters.saved === "today" ? "Saved today" : filters.saved === "week" ? "Saved this week" : "My leads"}</h1>
     <p className="text-sm">Only businesses you saved on Find businesses appear here. Their websites are checked automatically overnight — open one to research it and send an email.</p>
     <Flash error={params.error} notice={params.notice} />
     <div className="actions">
@@ -51,7 +52,8 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       <Link className={filters.saved === "today" ? "button" : "button secondary"} href="/leads?saved=today">Saved today</Link>
       <Link className={!filters.batch && !filters.saved && filters.verdict === "prospects" && filters.email ? "button" : "button secondary"} href="/leads?verdict=prospects&email=1">Ready to email</Link>
       <Link className={filters.verdict === "upgrade" ? "button" : "button secondary"} href="/leads?verdict=upgrade">Website upgrades</Link>
-      <Link className={!Object.values(filters).some((value) => value && value !== "contact") ? "button" : "button secondary"} href="/leads">All my leads</Link>
+      <Link className={!Object.values(filters).some((value) => value && value !== "contact") ? "button" : "button secondary"} href="/leads">All to do</Link>
+      <Link className={filters.done ? "button" : "button secondary"} href="/leads?done=1">Done ({doneCount.count ?? 0})</Link>
       <Link className="button secondary" href="/discover">Find more businesses</Link>
     </div>
     {filters.verdict === "prospects" && !filters.batch && <p className="text-sm">“Ready to email” shows leads whose website check is done. Leads saved today appear here after tonight’s check — or open them from <Link href="/leads?saved=today">Saved today</Link>.</p>}
@@ -77,8 +79,11 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       {Boolean(count) && <Link className="button secondary" href={"/leads/export?" + new URLSearchParams(filters)} download prefetch={false}>Export {count} as CSV</Link>}
     </form>
     </details>
+    {filters.done ? <p className="text-sm">Leads you already emailed or contacted, or marked Not a fit / Do not contact. They have no tick boxes so they are
+      never selected again by mistake. Open one to follow up on a reply or record a deal.</p>
+      : <p className="text-sm">Leads you already emailed, or marked Not a fit / Do not contact, move to <Link href="/leads?done=1">Done</Link> automatically.</p>}
     {error ? <p role="alert" className="notice">Leads could not be loaded. Refresh to retry.</p> : data?.length ? <>
-      <form id="bulk" action={bulkUpdate} className="panel space-y-3">
+      {!filters.done && <form id="bulk" action={bulkUpdate} className="panel space-y-3">
         <input type="hidden" name="return" value={returnPath} />
         <div className="actions"><SelectAll name="ids" /><span className="text-sm">{count} matching lead{count === 1 ? "" : "s"}</span></div>
         <div className="actions">
@@ -96,12 +101,13 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
           <ConfirmButton formAction={clearLeads} name="mode" value="all" className="secondary"
             question={`Remove ALL ${count ?? 0} leads in this view? This cannot be undone. Leads you already emailed are kept.`}>Clear all {count ?? 0} in this view</ConfirmButton>
         </div>
-      </form>
+      </form>}
       <div className="panel overflow-x-auto">
         <table className="lead-table w-full text-sm"><caption className="sr-only">Business leads</caption>
           <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Location</th><th>Website</th><th>Status</th><th>How to reach</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{data.map((row) => <tr key={row.id}>
-            <td>{row.website_verdict === "owned"
+            <td>{isDone(row) ? <span className="text-xs" title={row.stage !== "prospect" ? "Already emailed or contacted" : "Finished"}>{row.stage !== "prospect" ? "✉ Done" : "Done"}</span>
+              : row.website_verdict === "owned"
               ? <input type="checkbox" disabled className="h-5 w-5" title="Has a website — cannot be selected" aria-label={row.name + " has a website and cannot be selected"} />
               : <input type="checkbox" name="ids" value={row.id} form="bulk" defaultChecked={Boolean(filters.batch)} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} />}</td>
             <th scope="row"><Link href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>{row.name}</Link></th>

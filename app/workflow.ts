@@ -57,9 +57,12 @@ export async function bulkUpdate(form: FormData) {
   if (!ids.length) return go(back, "Select at least one lead.", "error");
   if (action === "verify") return createVerifyJob(db, ids);
   if (!(reviewStatuses as readonly string[]).includes(action)) return go(back, "Choose a bulk action.", "error");
-  const { error } = await db.from("businesses").update({ review_status: action }).in("id", ids);
+  // Finished leads (already emailed or contacted) are never changed in bulk.
+  const { data: updated, error } = await db.from("businesses").update({ review_status: action }).in("id", ids).eq("stage", "prospect").select("id");
   if (error) return go(back, "Could not update the selected leads.", "error");
-  return go(back, `Updated ${ids.length} lead${ids.length === 1 ? "" : "s"}.`);
+  const changed = updated?.length ?? 0;
+  return go(back, `Updated ${changed} lead${changed === 1 ? "" : "s"}.` + (changed < ids.length ? ` ${ids.length - changed} already emailed were left unchanged.` : "") +
+    (["poor_fit", "do_not_contact"].includes(action) ? " They moved to Done." : ""));
 }
 
 export async function setContactStatus(form: FormData) {

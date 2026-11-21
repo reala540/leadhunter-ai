@@ -60,6 +60,14 @@ test("the built app protects private routes and signs in the configured administ
       }] }]));
       return;
     }
+    // My leads, Done view: one lead already emailed.
+    if (request.url?.startsWith("/rest/v1/lead_list?") && request.method === "GET" && request.url.includes("stage.neq.prospect")) {
+      response.setHeader("Content-Range", "0-0/1");
+      response.end(JSON.stringify([{ id: "ffff1111-1111-4111-8111-111111111111", name: "Emailed Barber", city: "Dover", region: "Delaware", country: "US",
+        category: "barber", website_status: "unknown", website_verdict: "third_party_only", review_status: "qualified", stage: "contacted",
+        email: "a@example.org", phone: null, discovered_at: "2026-11-20T00:00:00Z" }]));
+      return;
+    }
     // Deep research page: three finished results and one still running (only for the fixture's own time window).
     if (request.url?.startsWith("/rest/v1/active_places?") && request.url.includes("2026-11-21T10")) {
       const base = { identity: "", city_name: "Cardiff", subdivision_name: "Wales", research_url: null, research_note: "",
@@ -157,6 +165,11 @@ test("the built app protects private routes and signs in the configured administ
       assert.equal(response.status, 200, path);
       assert.match(await response.text(), new RegExp(heading));
     }
+    const done = await (await fetch(base + "/leads?done=1", { headers: { Cookie: cookie } })).text();
+    assert.match(done, /Emailed Barber/);
+    assert.match(done, /✉ Done/);
+    assert.doesNotMatch(done, /value="ffff1111-1111-4111-8111-111111111111"/, "an emailed lead has no tick box");
+    assert.doesNotMatch(done, /Draft emails for selected/, "no bulk actions in the Done view");
     const research = await (await fetch(base + "/research?since=2026-11-21T10:00:00.000Z&back=%2Fdiscover", { headers: { Cookie: cookie } })).text();
     const box = (id: string) => new RegExp(`<input[^>]*value="${id}"[^>]*>`).exec(research)?.[0] ?? "";
     assert.match(box("eeee1111-1111-4111-8111-111111111111"), /checked/, "no website found: ticked for you");

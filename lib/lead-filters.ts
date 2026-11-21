@@ -26,6 +26,9 @@ export function parseLeadFilters(params: Record<string, unknown>) {
     verdict: verdict === "prospects" || Object.hasOwn(verdictLabels, verdict) ? verdict : "",
     review: reviewStatuses.includes(text(params.review)) ? text(params.review) : "",
     stage: stages.includes(text(params.stage)) ? text(params.stage) : "",
+    // "done": leads already emailed or contacted, or marked not a fit / do not contact. They are listed apart from the
+    // leads still to work on, so they are never ticked again by mistake.
+    done: params.done === "1" ? "1" : "",
     // Default: leads you can email first, then phone, then social profile; strongest prospects first within each.
     sort: params.sort === "name" ? "name" : params.sort === "discovered_at" || (!params.sort && (batch || saved)) ? "discovered_at" : "contact",
   };
@@ -34,9 +37,13 @@ export type LeadFilters = ReturnType<typeof parseLeadFilters>;
 
 interface Filterable {
   eq(column: string, value: string | boolean): Filterable; ilike(column: string, value: string): Filterable;
-  in(column: string, values: string[]): Filterable; not(column: string, operator: string, value: null): Filterable;
-  gte(column: string, value: string): Filterable;
+  in(column: string, values: string[]): Filterable; not(column: string, operator: string, value: null | string): Filterable;
+  gte(column: string, value: string): Filterable; or(filters: string): Filterable;
 }
+const doneCondition = "stage.neq.prospect,review_status.in.(poor_fit,do_not_contact)";
+export const isDone = (lead: { stage: string; review_status: string }) =>
+  lead.stage !== "prospect" || ["poor_fit", "do_not_contact"].includes(lead.review_status);
+
 export function applyLeadFilters<T>(query: T, filters: LeadFilters): T {
   let result = query as unknown as Filterable;
   if (filters.q) result = result.ilike("name", "%" + like(filters.q) + "%");
@@ -49,6 +56,9 @@ export function applyLeadFilters<T>(query: T, filters: LeadFilters): T {
   else if (filters.verdict) result = result.eq("website_verdict", filters.verdict);
   if (filters.review) result = result.eq("review_status", filters.review);
   if (filters.stage) result = result.eq("stage", filters.stage);
+  // Unless you filter by review or stage yourself, the to-do views hide finished leads and the Done view shows only them.
+  if (filters.done) result = result.or(doneCondition);
+  else if (!filters.review && !filters.stage) result = result.eq("stage", "prospect").not("review_status", "in", "(poor_fit,do_not_contact)");
   if (filters.saved) {
     const since = new Date();
     since.setUTCHours(0, 0, 0, 0);
