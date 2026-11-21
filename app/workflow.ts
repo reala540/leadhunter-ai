@@ -44,7 +44,7 @@ export async function updateLead(form: FormData) {
   if (!parsed.success) return go("/leads/" + id.data, "Choose valid review values.", "error");
   const { error } = await db.from("businesses").update(parsed.data).eq("id", id.data);
   if (error) return go("/leads/" + id.data, "Could not save the review.", "error");
-  if (parsed.data.stage === "won") void notify(`🎉 Lead marked as won: ${field(form, "name") || id.data}`);
+  if (parsed.data.stage === "won") await notify(`🎉 Lead marked as won: ${field(form, "name") || id.data}`);
   revalidatePath("/leads/" + id.data);
   return go("/leads/" + id.data, "Review saved.");
 }
@@ -211,7 +211,7 @@ export async function runJobStep(jobId: string): Promise<JobProgress> {
     if (!finished) return { status: "stopped", total: job.total, ...totals };
     const { count } = await db.from("businesses").select("id", { count: "exact", head: true })
       .in("website_verdict", ["no_website_found", "third_party_only", "unreachable", "parked"]);
-    void notify(`✅ Verification finished: ${totals.processed} checked, ${totals.failed} failed. ${count ?? 0} leads currently need a website.`);
+    await notify(`✅ Verification finished: ${totals.processed} checked, ${totals.failed} failed. ${count ?? 0} leads currently need a website.`);
     return { status: "completed", total: job.total, ...totals };
   }
   const attempts = item.attempts + 1;
@@ -427,7 +427,7 @@ export async function sendApproved(form: FormData) {
       if (/limit/i.test(failure)) break;
     } else sent++;
   }
-  if (sent) void notify(`📤 Sent ${sent} approved email${sent === 1 ? "" : "s"}.`);
+  if (sent) await notify(`📤 Sent ${sent} approved email${sent === 1 ? "" : "s"}.`);
   return go("/outreach", `Sent ${sent} message${sent === 1 ? "" : "s"}.` + (failures.length ? " Issues: " + [...new Set(failures)].join("; ") : ""), failures.length && !sent ? "error" : "notice");
 }
 
@@ -457,11 +457,11 @@ export async function checkReplies() {
       await stopEmailing(db, message.to_email);
       blocked.add(message.to_email);
       unsubscribed++;
-      void notify(`🚫 ${name} asked to unsubscribe. They will not be emailed again.`);
+      await notify(`🚫 ${name} asked to unsubscribe. They will not be emailed again.`);
     } else if (state === "replied" && !message.replied_at) {
       await db.rpc("record_reply", { message_id: message.id });
       replies++;
-      void notify(`💬 Reply received from ${name}. Open LeadHunter to follow up.`);
+      await notify(`💬 Reply received from ${name}. Open LeadHunter to follow up.`);
     } else if (state === "bounced" && !blocked.has(message.to_email)) {
       await db.from("suppressions").upsert({ owner_id: owner(), email: message.to_email, reason: "bounced" }, { onConflict: "owner_id,email", ignoreDuplicates: true });
       blocked.add(message.to_email);
@@ -541,7 +541,7 @@ export async function updateDeal(form: FormData) {
   if (error || !data) return go(back, "Could not update the deal.", "error");
   if (status.data !== "open") {
     await db.from("businesses").update({ stage: status.data }).eq("id", data.business_id);
-    if (status.data === "won") void notify(`🏆 Deal won: ${data.title} — ${(data.amount_cents / 100).toFixed(2)} ${data.currency}`);
+    if (status.data === "won") await notify(`🏆 Deal won: ${data.title} — ${(data.amount_cents / 100).toFixed(2)} ${data.currency}`);
   }
   return go(back, "Deal updated.");
 }
@@ -672,7 +672,7 @@ export async function logContact(form: FormData) {
   if (!parsed.success) return go("/leads/" + id.data, "Choose how you contacted them and what happened.", "error");
   const { error } = await db.from("contact_attempts").insert({ owner_id: owner(), business_id: id.data, ...parsed.data });
   if (error) return go("/leads/" + id.data, "Could not record the contact.", "error");
-  if (parsed.data.outcome === "interested") void notify(`🔥 ${field(form, "name") || "A lead"} is interested (${parsed.data.channel}).`);
+  if (parsed.data.outcome === "interested") await notify(`🔥 ${field(form, "name") || "A lead"} is interested (${parsed.data.channel}).`);
   const labels: Record<string, string> = { do_not_contact: "Recorded. This business is now marked Do not contact.",
     interested: "Great! Recorded as interested.", not_interested: "Recorded as not interested." };
   return go("/leads/" + id.data, labels[parsed.data.outcome] ?? "Contact recorded.");
@@ -928,7 +928,7 @@ async function processUnsubscribes(db: Db, token: string, pages: number) {
   const already = new Set((done ?? []).map((row) => row.email));
   const fresh = [...new Set((emailed ?? []).map((row) => row.to_email.toLowerCase()))].filter((email) => !already.has(email));
   for (const email of fresh) await stopEmailing(db, email);
-  if (fresh.length) void notify(`🚫 ${fresh.length} unsubscribe request${fresh.length === 1 ? "" : "s"} received; they will not be emailed again.`);
+  if (fresh.length) await notify(`🚫 ${fresh.length} unsubscribe request${fresh.length === 1 ? "" : "s"} received; they will not be emailed again.`);
   return fresh.length;
 }
 

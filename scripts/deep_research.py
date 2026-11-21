@@ -140,6 +140,8 @@ class Models:
         self.blocked: set[tuple[str, str]] = set()
         self.turn = 0
         self.used: Counter = Counter()
+        self.good: set[tuple[str, str]] = set()
+        self.reported: set[str] = set()
 
     async def setup(self) -> None:
         for key in self.gemini_keys:
@@ -187,16 +189,25 @@ class Models:
             return CLOUDFLARE_FALLBACK
 
     def _next_searcher(self, avoid: set[str]) -> tuple[str, str] | None:
+        """Next (key, model) to try: models that have already searched successfully first (rotating among them), then the rest."""
         now = time.time()
         available = [pair for pair in self.searchers if pair not in self.blocked]
         if not available:
             raise OutOfSearches("Every Gemini model is out of free Google searches for today")
-        for _ in range(len(available)):
-            pair = available[self.turn % len(available)]
-            self.turn += 1
-            if self.cooldown.get(pair, 0) <= now and pair[1] not in avoid:
-                return pair
-        return None
+        ready = [pair for pair in available if self.cooldown.get(pair, 0) <= now and pair[1] not in avoid]
+        if not ready:
+            return None
+        proven = [pair for pair in ready if pair in self.good]
+        pool = proven or ready
+        pair = pool[self.turn % len(pool)]
+        self.turn += 1
+        return pair
+
+    def _failed(self, model: str, reason: str) -> None:
+        # Each model's first failure is logged, so a run that finds nothing explains why.
+        if model not in self.reported:
+            self.reported.add(model)
+            log(f"Gemini {model} could not search: {reason[:220]}")
 
     async def google(self, business: dict, terms: list[str], avoid: set[str]) -> dict | None:
         """One Gemini model searches Google with the given terms. Returns None if no model could search."""
@@ -208,7 +219,7 @@ class Models:
                   "platforms, review sites, a parent chain's site, or a different business with a similar name.\n"
                   'Reply with JSON only: {"own_website": "https://... or null", "possible_websites": ["other sites that might be '
                   'theirs"], "evidence": "what links the site to this business (phone, address, name, town)", "confidence": "high|medium|low"}')
-        for _ in range(6):
+        for _ in range(40):
             pair = self._next_searcher(avoid)
             if pair is None:
                 await asyncio.sleep(15)
@@ -218,20 +229,24 @@ class Models:
                 async with self.session.post(f"{GEMINI_API}/models/{model}:generateContent", headers={"x-goog-api-key": key},
                                              json={"contents": [{"role": "user", "parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
                                                    "generationConfig": {"temperature": 0, "maxOutputTokens": 2048}},
-                                             timeout=aiohttp.ClientTimeout(total=90)) as response:
+                                             timeout=aiohttp.ClientTimeout(total=120)) as response:
                     status = response.status
                     data = await response.json(content_type=None) if status == 200 else await response.text()
-            except Exception:  # noqa: BLE001 - slow or unreachable model: try the next one
+            except Exception as error:  # noqa: BLE001 - slow or unreachable model: try the next one
+                self._failed(model, f"no answer ({type(error).__name__})")
                 self.cooldown[pair] = time.time() + 30
                 continue
             if status == 429:
+                text = str(data)
                 self.strikes[pair] += 1
-                if self.strikes[pair] >= 3 or "per day" in str(data).lower() or "PerDay" in str(data):
+                self._failed(model, "free limit reached (HTTP 429) " + " ".join(re.findall(r'"message":\s*"([^"]{0,160})', text)[:1]))
+                if self.strikes[pair] >= 3 or re.search(r"limit:\s*0\b|PerDay", text):
                     self.blocked.add(pair)
                 else:
                     self.cooldown[pair] = time.time() + 65
                 continue
             if status != 200:
+                self._failed(model, f"HTTP {status} " + " ".join(re.findall(r'"message":\s*"([^"]{0,160})', str(data))[:1]))
                 if status in (400, 403, 404):
                     self.blocked.add(pair)  # the model or key cannot do this at all
                 else:
@@ -241,8 +256,11 @@ class Models:
             candidate = (data.get("candidates") or [{}])[0]
             grounding = candidate.get("groundingMetadata") or {}
             if not grounding.get("webSearchQueries"):
-                self.blocked.add(pair)  # this model answers without searching: no use for research
+                self._failed(model, "answered without searching Google")
+                if pair not in self.good:
+                    self.blocked.add(pair)  # this model answers without searching: no use for research
                 continue
+            self.good.add(pair)
             self.used[model] += 1
             text = "".join(part.get("text", "") for part in (candidate.get("content") or {}).get("parts") or [])
             parsed = first_json(text)
