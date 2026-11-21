@@ -82,7 +82,7 @@ The keys live in GitHub, not in the app: GitHub → your repository → **Settin
 
 Keep every Google project **without billing**: over the free limit a request then fails instead of costing money, and the run stops for the day.
 
-**Start research the moment you press the button (optional).** Without this, what you queue is researched in the next automatic run.
+**Let the app start research the moment you press the button (required for the buttons).** The app then shows a live progress page until every business has its final answer.
 1. GitHub → your profile picture → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
 2. Repository access: **Only select repositories** → `leadhunter-ai`. Permissions: **Actions → Read and write**. Generate and copy it.
 3. Cloudflare → Workers & Pages → `leadhunter-ai` → **Settings → Variables and Secrets → Add** → type **Secret**, name `GITHUB_DISPATCH_TOKEN`, paste, **Deploy**.

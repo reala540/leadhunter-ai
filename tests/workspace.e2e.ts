@@ -134,7 +134,7 @@ test("the built app protects private routes and signs in the configured administ
     assert.match(discoverHtml, /<details class="panel" id="csv-import" open="">/);
     const csvTab = await fetch(base + "/discover?method=csv", { headers: { Cookie: cookie } });
     assert.match(await csvTab.text(), /<details class="panel" id="csv-import" open="">/);
-    for (const [path, heading] of [["/jobs", "Verification jobs"], ["/outreach", "Ready to send"], ["/pipeline", "<h1>Deals</h1>"], ["/settings", "Sender identity"]]) {
+    for (const [path, heading] of [["/jobs", "Verification jobs"], ["/outreach", "Ready to send"], ["/pipeline", "<h1>Deals</h1>"], ["/settings", "Sender identity"], ["/research", "Nothing is being researched"]]) {
       const response: Response = await fetch(base + path, { headers: { Cookie: cookie }, redirect: "manual" });
       assert.equal(response.status, 200, path);
       assert.match(await response.text(), new RegExp(heading));

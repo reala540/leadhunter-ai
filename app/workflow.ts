@@ -935,6 +935,7 @@ async function processUnsubscribes(db: Db, token: string, pages: number) {
 // Deep research (AI models searching Google) for businesses on Find businesses and for saved leads.
 async function queueResearch(db: Db, placeIds: string[], businessIds: string[], back: string): Promise<never> {
   if (!placeIds.length && !businessIds.length) return go(back, "Select at least one business to research.", "error");
+  const since = new Date(Date.now() - 10_000).toISOString();
   const { data: queued, error } = await db.rpc("request_research", { place_ids: placeIds, business_ids: businessIds });
   if (error) {
     console.error(JSON.stringify({ event: "research_queue_failed", code: error.code }));
@@ -943,9 +944,16 @@ async function queueResearch(db: Db, placeIds: string[], businessIds: string[], 
   const count = Number(queued ?? 0);
   if (!count) return go(back, "Nothing to research: the selected businesses already have a confirmed website.");
   const started = await startResearchRun();
-  return go(back, `Deep research queued for ${count} business${count === 1 ? "" : "es"}. ` + (started
-    ? "AI models are searching Google now; results appear in about 3–10 minutes (refresh the page)."
-    : "They will be researched in the next automatic run (twice a day)."));
+  // Follow the research live until every business has its final answer.
+  redirect("/research?" + new URLSearchParams({ since, back, start: started }));
+}
+
+export async function startResearchNow(form: FormData) {
+  await requireAdmin(true);
+  const since = field(form, "since");
+  const back = field(form, "back");
+  const started = await startResearchRun();
+  redirect("/research?" + new URLSearchParams({ since, back, start: started }));
 }
 
 export async function researchPlaces(form: FormData) {
