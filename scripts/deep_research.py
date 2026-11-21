@@ -415,6 +415,8 @@ def decide(pages: list[dict], votes: dict[str, list[tuple[str, str]]]) -> tuple[
             return "website", page["url"], f"{own} AI checks agree it is the business's website ({names}). " + page.get("reason", "")
     for page in pages:
         answers = [answer for _, answer in votes.get(page["url"], [])]
+        if answers.count("not_own") >= 2 and "own" not in answers:
+            continue  # most judges say it belongs to someone else
         # A suggested site that exists but blocks automated visits (e.g. HTTP 403) is worth a look; one that does not load
         # at all (no such domain, page not found) is almost always a guess and is ignored.
         blocked = page["verdict"] == "unreachable" and bool(re.search(r"HTTP (401|403|406|429|503)|robots", page.get("reason", "")))

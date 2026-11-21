@@ -37,6 +37,8 @@ class TermsAndDecisionTest(unittest.TestCase):
         split = {"https://c.example/": [("Cloudflare x", "own"), ("OpenRouter", "own"), ("Gemini", "not_own")]}
         self.assertEqual(dr.decide([other], split)[0], "unsure", "a disagreement leaves it for a person")
         self.assertEqual(dr.decide([maybe], {})[0], "unsure")
+        rejected = {"https://b.example/": [("Cloudflare x", "not_own"), ("OpenRouter", "unsure"), ("Gemini", "not_own")]}
+        self.assertEqual(dr.decide([maybe], rejected)[0], "none", "a site most judges reject is dropped")
         status, url, note = dr.decide([], {})
         self.assertEqual((status, url), ("none", None))
         self.assertIn("No official website found in this search", note)
