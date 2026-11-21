@@ -415,8 +415,10 @@ def decide(pages: list[dict], votes: dict[str, list[tuple[str, str]]]) -> tuple[
             return "website", page["url"], f"{own} AI checks agree it is the business's website ({names}). " + page.get("reason", "")
     for page in pages:
         answers = [answer for _, answer in votes.get(page["url"], [])]
-        if page["verdict"] == "ambiguous" or "own" in answers or (page.get("claimed") and page["verdict"] in ("unreachable", "parked")
-                                                                  and "not_own" not in answers):
+        # A suggested site that exists but blocks automated visits (e.g. HTTP 403) is worth a look; one that does not load
+        # at all (no such domain, page not found) is almost always a guess and is ignored.
+        blocked = page["verdict"] == "unreachable" and bool(re.search(r"HTTP (401|403|406|429|503)|robots", page.get("reason", "")))
+        if page["verdict"] == "ambiguous" or "own" in answers or (page.get("claimed") and blocked and "not_own" not in answers):
             return "unsure", page["url"], "Possible website, not confirmed: " + (page.get("reason") or "the AI checks disagree") + \
                 (" Votes: " + ", ".join(f"{name}: {answer}" for name, answer in votes.get(page["url"], [])) if votes.get(page["url"]) else "")
     checked = len(pages)

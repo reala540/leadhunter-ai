@@ -41,6 +41,10 @@ class TermsAndDecisionTest(unittest.TestCase):
         self.assertEqual((status, url), ("none", None))
         self.assertIn("No official website found in this search", note)
         self.assertEqual(dr.decide([other], {"https://c.example/": [("OpenRouter", "not_own")]})[0], "none")
+        missing = {"url": "https://guess.example", "verdict": "unreachable", "reason": "HTTP 404", "claimed": True}
+        self.assertEqual(dr.decide([missing], {})[0], "none", "a suggested site that does not exist is a guess")
+        walled = {"url": "https://walled.example", "verdict": "unreachable", "reason": "HTTP 403", "claimed": True}
+        self.assertEqual(dr.decide([walled], {})[0], "unsure", "a real site that blocks checks needs a look")
 
 
 class FakeModels:
