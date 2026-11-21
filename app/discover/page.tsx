@@ -60,7 +60,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
   const waiting = (counts.unchecked ?? 0) + (counts.check_incomplete ?? 0);
   const prospectTotal = found + (counts.needs_review ?? 0) + waiting;
   const latest = active.map((dataset) => dataset.finished_at ?? "").sort().at(-1) ?? null;
-  const date = (value: string | null) => value ? value.slice(0, 10) : "—";
+  const date = (value: string | null) => day(value);
   const query = filterQuery(filters);
   const pageLink = (page: number) => "/discover?" + filterQuery(filters, page) + "&search=1";
   const returnPath = "/discover?" + query + (query.size ? "&" : "") + "search=1";
@@ -197,8 +197,8 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                         ? [place.overture_websites?.length ? "website " + place.overture_websites[0].replace(/^https?:\/\/(www\.)?/, "").slice(0, 40) : "",
                           place.overture_socials?.length ? "social profile" : "", place.overture_status === "permanently_closed" ? "closed" : ""].filter(Boolean).join(", ") || "matched, no website"
                         : "no match"}</span>}
-                      {place.research_at && <span className="block text-xs">Deep research {place.research_at.slice(0, 10)}: {(place.research_note ?? "").slice(0, 160)}</span>}
-                      {place.web_checked_at && <span className="block text-xs" title={place.web_reason ?? ""}>Check {place.web_checked_at.slice(0, 10)}: {place.web_url
+                      {place.research_at && <span className="block text-xs">Deep research {day(place.research_at)}: {(place.research_note ?? "").slice(0, 160)}</span>}
+                      {place.web_checked_at && <span className="block text-xs" title={place.web_reason ?? ""}>Check {day(place.web_checked_at)}: {place.web_url
                         ? <a href={publicLink(place.web_url) ?? "#"} rel="noreferrer">{place.web_url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40)}</a> : (place.web_reason ?? "").slice(0, 60)}</span>}
                       </details>
                       <a className="button small secondary mt-1" href={"https://www.google.com/maps/search/?" + new URLSearchParams({ api: "1", query: [place.name, place.address, place.city_name, place.subdivision_name].filter(Boolean).join(", ") })}

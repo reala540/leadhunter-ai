@@ -155,6 +155,8 @@ test("the built app protects private routes and signs in the configured administ
     const discover = await fetch(base + "/discover", { headers: { Cookie: cookie } });
     const discoverHtml = await discover.text();
     assert.match(discoverHtml, /Indexed business data is not loaded yet/);
+    assert.match(discoverHtml, /US time \(New York\)/, "the US and Kenya clocks are on every page");
+    assert.match(discoverHtml, /Kenya time/);
     assert.doesNotMatch(discoverHtml, /Search indexed businesses/, "the empty stored search is hidden until data exists");
     assert.doesNotMatch(discoverHtml, /live-search/);
     assert.match(discoverHtml, /<details class="panel" id="csv-import" open="">/);
