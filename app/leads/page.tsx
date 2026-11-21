@@ -103,7 +103,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
           <tbody>{data.map((row) => <tr key={row.id}>
             <td>{row.website_verdict === "owned"
               ? <input type="checkbox" disabled className="h-5 w-5" title="Has a website — cannot be selected" aria-label={row.name + " has a website and cannot be selected"} />
-              : <input type="checkbox" name="ids" value={row.id} form="bulk" className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} />}</td>
+              : <input type="checkbox" name="ids" value={row.id} form="bulk" defaultChecked={Boolean(filters.batch)} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} />}</td>
             <th scope="row"><Link href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>{row.name}</Link></th>
             <td data-label="Location">{[row.city, row.region, row.country].filter(Boolean).join(", ")}</td>
             <td data-label="Verification"><span className={"badge " + (row.website_verdict === "no_website_found" ? "good" : ["ambiguous", "unreachable", "parked", "third_party_only"].includes(row.website_verdict) ? "warn" : "")}>

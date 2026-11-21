@@ -123,6 +123,13 @@ class ResearchTest(unittest.IsolatedAsyncioTestCase):
                                              suggestions=[("https://made-up.example/", "OpenRouter")], can_search=False), FakeChecker(guessed), BUSINESS)
         self.assertEqual(wrong["status"], "none", "an AI's guess that the page does not support is rejected")
 
+    async def test_domain_for_sale_is_not_a_website(self):
+        sale = "https://www.hugedomains.com/domain_profile.cfm?d=aeautorepair.com"
+        outcome = await dr.research(FakeModels([], suggestions=[(sale, "Gemini")], can_search=False), FakeChecker({}), BUSINESS)
+        self.assertEqual(outcome["status"], "none")
+        self.assertTrue(dr.for_sale("https://www.godaddy.com/forsale/aeautorepair.com"))
+        self.assertFalse(dr.for_sale("https://www.godaddy.com/"))
+
 
 class SaveTest(unittest.TestCase):
     def test_saving_marks_catalogue_and_saved_leads(self):

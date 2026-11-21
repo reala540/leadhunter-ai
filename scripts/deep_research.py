@@ -381,13 +381,29 @@ class Models:
         return "".join(part.get("text", "") for part in ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
 
 
+# Domain marketplaces: a page here means the address is for sale, not a business's website.
+FOR_SALE_HOSTS = ("hugedomains.com", "sedo.com", "afternic.com", "dan.com", "atom.com", "squadhelp.com", "buydomains.com",
+                  "domainmarket.com", "undeveloped.com", "brandbucket.com", "brandpa.com", "efty.com", "spaceship.com", "parkingcrew.net",
+                  "bodis.com", "sav.com", "domainnamesales.com")
+
+
+def for_sale(url: str) -> bool:
+    host = host_of(url)
+    return any(host == domain or host.endswith("." + domain) for domain in FOR_SALE_HOSTS) or \
+        bool(re.search(r"(^|\.)godaddy\.com$", host) and re.search(r"forsale|domain_profile|/domainsearch", url, re.I))
+
+
 async def inspect_page(checker: webcheck.Checker, business: dict, url: str) -> dict:
     """Open a candidate website and look for the business's details on it."""
+    if for_sale(url):
+        return {"url": url, "verdict": "parked", "reason": "The address is a domain for sale, not a website.", "evidence": ""}
     try:
         page = await asyncio.wait_for(checker.fetch(url, business.get("country", "US")), 30)
     except Exception as error:  # noqa: BLE001
         return {"url": url, "verdict": "unreachable", "reason": str(error)[:120], "evidence": ""}
     final = page.final_url
+    if for_sale(final):
+        return {"url": final, "verdict": "parked", "reason": "The address redirects to a domain-for-sale page, not a website.", "evidence": ""}
     if page.status >= 400:
         return {"url": final, "verdict": "unreachable", "reason": f"HTTP {page.status}", "evidence": ""}
     if webcheck.is_third_party(host_of(final)):

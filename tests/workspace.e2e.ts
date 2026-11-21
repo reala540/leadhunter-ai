@@ -60,6 +60,24 @@ test("the built app protects private routes and signs in the configured administ
       }] }]));
       return;
     }
+    // Deep research page: three finished results and one still running (only for the fixture's own time window).
+    if (request.url?.startsWith("/rest/v1/active_places?") && request.url.includes("2026-11-21T10")) {
+      const base = { identity: "", city_name: "Cardiff", subdivision_name: "Wales", research_url: null, research_note: "",
+        research_requested_at: "2026-11-21T10:05:00Z" };
+      response.end(JSON.stringify([
+        { ...base, id: "eeee1111-1111-4111-8111-111111111111", identity: "1".repeat(64), name: "No Site Cafe", research_status: "none", research_at: "2026-11-21T10:09:00Z" },
+        { ...base, id: "eeee2222-2222-4222-8222-222222222222", identity: "2".repeat(64), name: "Has Site Salon", research_status: "website",
+          research_url: "https://hassite.example/", research_at: "2026-11-21T10:09:00Z" },
+        { ...base, id: "eeee3333-3333-4333-8333-333333333333", identity: "3".repeat(64), name: "Maybe Bakery", research_status: "unsure",
+          research_url: "https://maybe.example/", research_at: "2026-11-21T10:09:00Z" },
+        { ...base, id: "eeee4444-4444-4444-8444-444444444444", identity: "4".repeat(64), name: "Pending Pub", research_status: null, research_at: null },
+      ]));
+      return;
+    }
+    if (request.url?.startsWith("/rest/v1/enrichment_runs?") && request.url.includes("2026-11-21T10")) {
+      response.end(JSON.stringify([{ status: "running", processed: 3, summary: {}, started_at: "2026-11-21T10:06:00Z", finished_at: null, error: null }]));
+      return;
+    }
     if (request.url?.startsWith("/rest/v1/")) {
       response.setHeader("Content-Range", "*/0");
       response.end("[]");
@@ -139,6 +157,14 @@ test("the built app protects private routes and signs in the configured administ
       assert.equal(response.status, 200, path);
       assert.match(await response.text(), new RegExp(heading));
     }
+    const research = await (await fetch(base + "/research?since=2026-11-21T10:00:00.000Z&back=%2Fdiscover", { headers: { Cookie: cookie } })).text();
+    const box = (id: string) => new RegExp(`<input[^>]*value="${id}"[^>]*>`).exec(research)?.[0] ?? "";
+    assert.match(box("eeee1111-1111-4111-8111-111111111111"), /checked/, "no website found: ticked for you");
+    assert.doesNotMatch(box("eeee3333-3333-4333-8333-333333333333"), /checked/, "possible website: left for you to decide");
+    assert.doesNotMatch(research, /value="eeee2222-2222-4222-8222-222222222222"/, "has a website: cannot be selected");
+    assert.doesNotMatch(research, /value="eeee4444-4444-4444-8444-444444444444"/, "still being researched: not selectable yet");
+    assert.match(research, /Save ticked to My leads/);
+    assert.match(research.replaceAll("<!-- -->", ""), /3 done, 1 to go/);
     const storedExport = await fetch(base + "/discover/export?country=US", { headers: { Cookie: cookie } });
     assert.equal(storedExport.status, 404);
     const importAction = [...discoverHtml.matchAll(/name="(\$ACTION_ID_[a-z\d]+)"/gi)].at(-1)?.[1];

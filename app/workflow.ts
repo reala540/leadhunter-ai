@@ -560,11 +560,16 @@ export async function saveStoredPlaces(form: FormData) {
     ids = data.map((row) => row.id);
   }
   if (!ids.length) return go(back, "Select at least one business to save.", "error");
-  const [{ data: places, error }, datasets] = await Promise.all([
+  const [{ data: found, error }, datasets] = await Promise.all([
     db.from("active_places").select(placeColumns).in("id", ids),
     loadDatasets(db),
   ]);
-  if (error || !places?.length) return go(back, "The selected businesses are no longer in the active dataset. Refresh and try again.", "error");
+  if (error || !found?.length) return go(back, "The selected businesses are no longer in the active dataset. Refresh and try again.", "error");
+  // A business found to have a website is never saved as a lead for the new-website offer.
+  const hasWebsite = (place: Place) => place.prospect_status === "has_website" || place.research_status === "website";
+  const withWebsite = (found as unknown as Place[]).filter(hasWebsite).length;
+  const places = (found as unknown as Place[]).filter((place) => !hasWebsite(place));
+  if (!places.length) return go(back, "The selected businesses have a website, so they were not saved.", "error");
   const datasetMap = new Map(datasets.map((dataset) => [dataset.id, dataset]));
   let imported = 0;
   let duplicates = 0;
@@ -572,7 +577,7 @@ export async function saveStoredPlaces(form: FormData) {
   const identities: string[] = [];
   const jobIds: string[] = [];
   const groups = new Map<string, Place[]>();
-  for (const place of places as unknown as Place[]) groups.set(place.dataset_id, [...(groups.get(place.dataset_id) ?? []), place]);
+  for (const place of places) groups.set(place.dataset_id, [...(groups.get(place.dataset_id) ?? []), place]);
   for (const [datasetId, group] of groups) {
     const dataset = datasetMap.get(datasetId);
     if (!dataset) continue;
@@ -594,13 +599,14 @@ export async function saveStoredPlaces(form: FormData) {
     duplicates += job?.deduplicated ?? 0;
     identities.push(...result.records.map((record) => record.identity));
   }
-  await carryOverEvidence(db, places as unknown as Place[]);
+  await carryOverEvidence(db, places);
   if (form.get("verify") === "on" && identities.length) {
     const { data: saved } = await db.from("businesses").select("id").in("identity", identities).eq("website_verdict", "unchecked");
     if (saved?.length) return createVerifyJob(db, saved.map((row) => row.id));
   }
   const message = `Saved ${imported} new lead${imported === 1 ? "" : "s"}` + (duplicates ? `; ${duplicates} were already saved` : "") +
-    (skipped ? `; ${skipped} skipped (missing location or name)` : "") + ". Here they are.";
+    (skipped ? `; ${skipped} skipped (missing location or name)` : "") + (withWebsite ? `; ${withWebsite} skipped because they have a website` : "") +
+    ". Here they are, all selected.";
   // Take the user straight to the businesses they just saved, with a way back to the search.
   if (jobIds.length) return go("/leads?" + new URLSearchParams({ batch: jobIds.join(","), back }), message);
   return go(back, message);
