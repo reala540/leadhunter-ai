@@ -559,12 +559,46 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
     return summary
 
 
+async def diagnose() -> None:
+    """Test each key without printing it: can it answer at all, and can it search Google? Prints Google's quota details."""
+    async with aiohttp.ClientSession() as session:
+        models = Models(session)
+        await models.setup()
+        for index, key in enumerate(models.gemini_keys, start=1):
+            names = [model for k, model in models.searchers if k == key]
+            pick = next((m for m in names if "flash-lite" in m and "preview" not in m), None) or next((m for m in names if "flash" in m), names[0] if names else None)
+            if not pick:
+                log(f"Key {index}: no usable models")
+                continue
+            for label, tools in (("plain answer", None), ("Google search", [{"google_search": {}}])):
+                body = {"contents": [{"role": "user", "parts": [{"text": "Find the official website of the Eiffel Tower. One line."}]}]}
+                if tools:
+                    body["tools"] = tools
+                async with session.post(f"{GEMINI_API}/models/{pick}:generateContent", headers={"x-goog-api-key": key}, json=body,
+                                        timeout=aiohttp.ClientTimeout(total=60)) as response:
+                    text = await response.text()
+                details = []
+                try:
+                    for item in (json.loads(text).get("error") or {}).get("details") or []:
+                        for violation in item.get("violations") or []:
+                            details.append(f"{violation.get('quotaMetric', '')} limit={violation.get('quotaValue', '?')} ({violation.get('quotaId', '')})")
+                except ValueError:
+                    pass
+                searched = '"webSearchQueries"' in text
+                log(f"Key {index} · {pick} · {label}: HTTP {response.status}" + (" · searched Google" if searched else "") +
+                    (" · " + "; ".join(details[:3]) if details else ""))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--limit", type=int, default=300)
     parser.add_argument("--queued-only", action="store_true", help="only businesses you asked to research in the app")
     parser.add_argument("--concurrency", type=int, default=3)
+    parser.add_argument("--diagnose", action="store_true", help="test each Gemini key (plain answer and Google search) and exit")
     args = parser.parse_args()
+    if args.diagnose:
+        asyncio.run(diagnose())
+        return 0
     database_url = os.environ.get("DATABASE_URL", "").strip()
     if not database_url:
         print("DATABASE_URL is not set.", file=sys.stderr)

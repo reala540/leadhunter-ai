@@ -17,6 +17,10 @@ on:
       limit:
         description: "Maximum businesses to research"
         default: "300"
+      diagnose:
+        description: "Only test the Gemini keys (nothing is researched)"
+        type: boolean
+        default: false
 
 concurrency:
   group: deep-research
@@ -49,8 +53,10 @@ jobs:
       - name: Research websites
         env:
           QUEUED_ONLY: ${{ inputs.queued_only || false }}
+          DIAGNOSE: ${{ inputs.diagnose || false }}
           LIMIT: ${{ inputs.limit || '300' }}
         run: |
+          if [ "$DIAGNOSE" = "true" ]; then python scripts/deep_research.py --diagnose; exit 0; fi
           args=(--limit "$LIMIT")
           [ "$QUEUED_ONLY" = "true" ] && args+=(--queued-only)
           python scripts/deep_research.py "${args[@]}"
