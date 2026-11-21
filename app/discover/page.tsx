@@ -3,9 +3,8 @@ import { z } from "zod";
 import { requireAdmin } from "../../lib/auth";
 import { csvProvider, publicLink, websiteLabels } from "../../lib/discovery";
 import { countryNames, filterQuery, prospectLabels, prospectStatuses, resolveFilters, storedCategoryKeys, websiteEvidenceLabels, type LocationIndex } from "../../lib/locations";
-import { osmCategories } from "../../lib/overpass";
 import { applyStoredFilters, orderStored, loadDatasets, loadEnrichment, loadLocationIndex, placeColumns, storedPageSize, type Dataset, type EnrichmentRun, type Place } from "../../lib/stored";
-import { importCsv, searchOpenStreetMap } from "../actions";
+import { importCsv } from "../actions";
 import { Flash } from "../flash";
 import { day } from "../labels";
 import { SelectAll } from "../components/select-all";
@@ -83,7 +82,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
 
     {loadError ? <p role="alert" className="notice">Indexed datasets could not be loaded. Refresh to retry.</p> : !active.length ? <section className="panel space-y-2">
       <h2>Indexed business data is not loaded yet</h2>
-      <p>Use live OpenStreetMap search or CSV import while indexed data is unavailable.</p>
+      <p>New businesses are added automatically. Meanwhile you can import a CSV below.</p>
       {failures.slice(0, 1).map((dataset) => <p key={dataset.id} className="notice text-sm">The last import attempt failed on {day(dataset.finished_at)}: {dataset.error?.slice(0, 200)}</p>)}
     </section> : <>
     <section className="panel space-y-2" aria-labelledby="coverage-heading">
@@ -146,7 +145,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
 
     {searched && <section className="space-y-3" aria-live="polite" aria-labelledby="results-heading">
       <h2 id="results-heading">Results</h2>
-      {coverage === "no_datasets" ? <p className="panel">No indexed data yet. Use live search or CSV import below.</p> :
+      {coverage === "no_datasets" ? <p className="panel">No indexed data yet. You can import a CSV below.</p> :
         coverage === "no_data" ? <p className="panel">No indexed data for {countryNames[filters.country as keyof typeof countryNames] ?? "this location"}. Indexed: {index.countries.map((entry) => entry.name).join(", ")}.</p> :
         searchError ? <p role="alert" className="notice">The search could not be completed. Please retry.</p> :
         !places.length ? <p className="panel">No matching businesses in the indexed data for these filters. The location is covered; try another category or status.</p> : <>
@@ -209,22 +208,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
 
     </>}
 
-    <details className="panel" id="live-search" open={params.method === "live" || (!params.method && !active.length)}>
-      <summary className="cursor-pointer font-semibold">Live OpenStreetMap search{active.length ? " (optional)" : ""}</summary>
-      <form action={searchOpenStreetMap} className="mt-4 grid gap-4 sm:grid-cols-2">
-        <p className="text-sm sm:col-span-2">Queries a shared public server for one city and category. It can be busy or unavailable; indexed search above keeps working when it is. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, ODbL.</p>
-        <label>Country<select name="country" required defaultValue=""><option value="" disabled>Choose a country</option><option value="US">United States</option><option value="GB">United Kingdom</option><option value="CA">Canada</option><option value="AU">Australia</option></select></label>
-        <label>City or town (not a state)<input name="city" maxLength={100} required placeholder="e.g. Austin, Bristol, Toronto, Brisbane" /></label>
-        <label>Business category<select name="category">{Object.keys(osmCategories).sort().map((category) => <option key={category} value={category}>{category.replaceAll("_", " ")}</option>)}</select></label>
-        <label>Record limit<input name="limit" type="number" defaultValue={50} min={1} max={100} required /></label>
-        <label>Businesses to include<select name="target" defaultValue="no_website">
-          <option value="no_website">Only businesses with no website listed (best prospects)</option>
-          <option value="all">All businesses</option></select></label>
-        <Submit label="Search and import" pendingLabel="Searching…" />
-      </form>
-    </details>
-
-    <details className="panel" id="csv-import" open={params.method === "csv" || undefined}>
+    <details className="panel" id="csv-import" open={params.method === "csv" || !active.length || undefined}>
       <summary className="cursor-pointer font-semibold">Import a CSV from another permitted source</summary>
       <form action={importCsv} className="mt-4 grid gap-4 sm:grid-cols-2">
         <label>Business CSV<input type="file" name="csv" accept=".csv,text/csv" required /></label>

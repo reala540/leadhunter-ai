@@ -130,7 +130,8 @@ test("the built app protects private routes and signs in the configured administ
     const discoverHtml = await discover.text();
     assert.match(discoverHtml, /Indexed business data is not loaded yet/);
     assert.doesNotMatch(discoverHtml, /Search indexed businesses/, "the empty stored search is hidden until data exists");
-    assert.match(discoverHtml, /<details class="panel" id="live-search" open="">/);
+    assert.doesNotMatch(discoverHtml, /live-search/);
+    assert.match(discoverHtml, /<details class="panel" id="csv-import" open="">/);
     const csvTab = await fetch(base + "/discover?method=csv", { headers: { Cookie: cookie } });
     assert.match(await csvTab.text(), /<details class="panel" id="csv-import" open="">/);
     for (const [path, heading] of [["/jobs", "Verification jobs"], ["/outreach", "Ready to send"], ["/pipeline", "<h1>Deals</h1>"], ["/settings", "Sender identity"]]) {
