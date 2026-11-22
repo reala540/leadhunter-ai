@@ -5,7 +5,9 @@ import { useEffect, useRef, useState } from "react";
 // Ticks that add up across result pages: every ticked box (named `name`) in this form is remembered in the browser
 // tab, re-ticked when you come back to its page, and sent with the form even from another page. Submitting the form
 // (Save, Deep research) uses all of them and starts a fresh selection.
-export function PersistentSelection({ name, storageKey }: { name: string; storageKey: string }) {
+// validIds: everything in the current list; ticks for anything else (removed since, or from another list) are dropped.
+// The selection is also cleared once a bulk action has run on it.
+export function PersistentSelection({ name, storageKey, validIds }: { name: string; storageKey: string; validIds?: string[] }) {
   const anchor = useRef<HTMLSpanElement>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [visible, setVisible] = useState<string[]>([]);
@@ -13,7 +15,10 @@ export function PersistentSelection({ name, storageKey }: { name: string; storag
   useEffect(() => {
     const form = anchor.current?.closest("form");
     if (!form) return;
-    const read = (): string[] => { try { return JSON.parse(sessionStorage.getItem(storageKey) ?? "[]"); } catch { return []; } };
+    const valid = validIds ? new Set(validIds) : null;
+    const read = (): string[] => {
+      try { return (JSON.parse(sessionStorage.getItem(storageKey) ?? "[]") as string[]).filter((id) => !valid || valid.has(id)); } catch { return []; }
+    };
     const write = (ids: string[]) => { try { sessionStorage.setItem(storageKey, JSON.stringify(ids)); } catch { /* private mode */ } };
     const boxes = () => [...form.elements].filter((element): element is HTMLInputElement =>
       element instanceof HTMLInputElement && element.type === "checkbox" && element.name === name && !element.disabled);
@@ -35,10 +40,19 @@ export function PersistentSelection({ name, storageKey }: { name: string; storag
       const target = event.target;
       if (target === form || (target instanceof HTMLInputElement && target.form === form)) sync();
     };
+    const onDone = () => {
+      write([]);
+      for (const box of boxes()) box.checked = false;
+      setSelected([]);
+    };
     document.addEventListener("change", onChange);
     form.addEventListener("submit", onSubmit);
-    return () => { document.removeEventListener("change", onChange); form.removeEventListener("submit", onSubmit); };
-  }, [name, storageKey]);
+    window.addEventListener("leadhunter:selection-done", onDone);
+    return () => {
+      document.removeEventListener("change", onChange); form.removeEventListener("submit", onSubmit);
+      window.removeEventListener("leadhunter:selection-done", onDone);
+    };
+  }, [name, storageKey, validIds]);
 
   const clear = () => {
     try { sessionStorage.removeItem(storageKey); } catch { /* private mode */ }
@@ -50,7 +64,7 @@ export function PersistentSelection({ name, storageKey }: { name: string; storag
   return <span ref={anchor} className="flex flex-wrap items-center gap-2 text-sm">
     {/* Ticks from other pages travel with the form. */}
     {elsewhere.map((id) => <input key={id} type="hidden" name={name} value={id} />)}
-    {selected.length > 0 && <><strong>{selected.length} selected{elsewhere.length ? ` (${elsewhere.length} on other pages)` : ""}</strong>
-      <button type="button" className="small secondary" onClick={clear}>Clear selection</button></>}
+    <strong aria-live="polite">{selected.length} selected{elsewhere.length ? ` (${elsewhere.length} on other pages)` : ""}</strong>
+    {selected.length > 0 && <button type="button" className="small secondary" onClick={clear}>Clear selection</button>}
   </span>;
 }

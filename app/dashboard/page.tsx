@@ -3,6 +3,7 @@ import { requireAdmin } from "../../lib/auth";
 import { prospectVerdicts } from "../../lib/verify";
 import { money } from "../labels";
 import { Shell } from "../shell";
+import { BackgroundWork } from "../components/background-work";
 
 export default async function Dashboard() {
   const db = await requireAdmin();
@@ -36,10 +37,8 @@ export default async function Dashboard() {
     { title: "4. Close deals", text: "When someone is interested, add a deal with your price and track it to Won.", href: "/pipeline", button: "Open deals", stat: `${n(8).toLocaleString()} interested · ${n(9).toLocaleString()} sold` },
   ];
   return <Shell>
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h1>Home</h1>
-      <Link className="button" href="/discover">Find businesses</Link>
-    </div>
+    <h1>Home</h1>
+    <BackgroundWork db={db} />
     {metrics.some(({ error }) => error) && <p role="alert" className="notice">Some numbers could not be loaded. Refresh to retry.</p>}
     <section aria-labelledby="steps" className="space-y-3">
       <h2 id="steps">How it works — four steps</h2>

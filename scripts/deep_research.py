@@ -736,8 +736,9 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
     log(f"Deep research: {len(businesses)} businesses due (limit {limit}{', queued only' if queued_only else ''})")
     if not businesses:
         return {}
-    run_id = conn.execute("insert into public.enrichment_runs (kind, region) values ('research', %s) returning id",
-                          ("queued" if queued_only else "all",)).fetchone()[0]
+    # "total" lets the app show progress (X of Y) while the run is going.
+    run_id = conn.execute("insert into public.enrichment_runs (kind, region, summary) values ('research', %s, %s) returning id",
+                          ("queued" if queued_only else "all", Jsonb({"total": len(businesses)}))).fetchone()[0]
     stats: Counter = Counter()
     done = 0
     stop = asyncio.Event()
@@ -777,11 +778,12 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
                 stats["leads_removed"] += outcome.get("removed", 0)
                 done += 1
                 log(f"{business['name']} ({business.get('city')}): {outcome['status']} {outcome['url'] or ''}")
-                if done % 10 == 0:
-                    conn.execute("update public.enrichment_runs set processed = %s, summary = %s where id = %s", (done, Jsonb(dict(stats)), run_id))
+                if done % 3 == 0:
+                    conn.execute("update public.enrichment_runs set processed = %s, summary = %s where id = %s",
+                                 (done, Jsonb({**dict(stats), "total": len(businesses)}), run_id))
 
         await asyncio.gather(*(one(business) for business in businesses))
-        summary = {**dict(stats), "models": {**dict(models.used), **{name + " (search)": count for name, count in web.used.items()}},
+        summary = {**dict(stats), "total": len(businesses), "models": {**dict(models.used), **{name + " (search)": count for name, count in web.used.items()}},
                    "google_search": bool(models.searchers) or bool(web.used) or bool(web.cache_hits), "searches_reused": web.cache_hits}
         if stop.is_set():
             summary["stopped"] = "Free Google searches used up for today"

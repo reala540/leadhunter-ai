@@ -10,6 +10,7 @@ import { day } from "../labels";
 import { SelectAll } from "../components/select-all";
 import { PersistentSelection } from "../components/persistent-selection";
 import { Shell } from "../shell";
+import { BackgroundWork } from "../components/background-work";
 import { researchPlaces, saveStoredPlaces } from "../workflow";
 import { researchLabels } from "../../lib/research";
 import { LocationFilters } from "./location-filters";
@@ -79,6 +80,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
     <h1>Find businesses</h1>
     <p className="text-sm">Pick a place, search, tick the businesses you like and save them to My leads. New businesses are added automatically every day.</p>
     <Flash error={params.error} notice={params.notice} />
+    <BackgroundWork db={db} />
     {job?.data && <section className="panel" role="status">
       <h2>{job.data.provider === "openstreetmap" ? "OpenStreetMap import complete" : "Import complete"}</h2>
       <p>{job.data.scanned} scanned · {job.data.imported} imported · {job.data.rejected} invalid · {job.data.excluded} excluded · {job.data.deduplicated} duplicates</p>
@@ -160,8 +162,8 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, prospect: filters.prospect, q: filters.q, email: filters.email, sort: filters.sort })
               .map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
             <div className="panel flex flex-wrap items-center gap-3">
-              <SelectAll name="ids" />
-              <PersistentSelection key={returnPath + filters.page} name="ids" storageKey="discover-selection" />
+              <SelectAll name="ids" showCount={false} />
+              <PersistentSelection key={returnPath + filters.page} name="ids" storageKey={"discover:" + filterQuery(filters, 1).toString()} />
               <button name="mode" value="selected">Save selected as leads</button>
               <button name="mode" value="all" className="secondary">Save first 200 matches</button>
               <button formAction={researchPlaces} className="secondary" title="AI models search Google for each ticked business's own website">🔎 Deep research selected</button>

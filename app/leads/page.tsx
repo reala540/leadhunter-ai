@@ -12,6 +12,7 @@ import { Shell } from "../shell";
 import { bulkUpdate, clearLeads, draftBatch, researchLeads, researchUnresearched } from "../workflow";
 import { ConfirmButton } from "../components/confirm-button";
 import { BatchRunner } from "../components/batch-runner";
+import { BackgroundWork } from "../components/background-work";
 
 const pageSize = 50;
 type Params = { done?: string; pick?: string; batch?: string; saved?: string; back?: string; region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; step?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
@@ -28,7 +29,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   // "What's left": the leads still to do (not emailed, not marked Not a fit / Do not contact), by step.
   const head = { count: "exact", head: true } as const;
   const todo = () => db.from("lead_list").select("id", head).eq("stage", "prospect").not("review_status", "in", "(poor_fit,do_not_contact)");
-  const [onlyIds, doneCount, needResearch, possible, readyCount, ready, byPhone, bySocial, drafts, approved, quota] = await Promise.all([
+  const [onlyIds, doneCount, needResearch, possible, readyCount, ready, byPhone, bySocial, drafts, approved, quota, todoTotal] = await Promise.all([
     batchIds(db, filters.batch, filters.pick),
     db.from("lead_list").select("id", head).or("stage.neq.prospect,review_status.in.(poor_fit,do_not_contact)"),
     applyStep(todo(), "research"),
@@ -40,12 +41,16 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
     db.from("messages").select("id", head).eq("status", "draft"),
     db.from("messages").select("id", head).eq("status", "approved"),
     sendingQuota(db),
+    todo(),
   ]);
 
   const filtered = applyLeadFilters(db.from("lead_list").select("id,name,city,region,country,website_verdict,review_status,stage,email,phone,research_at", { count: "exact" }), filters);
   const query = onlyIds ? filtered.in("id", onlyIds) : filtered;
   const backToSearch = typeof params.back === "string" && /^\/discover(\?[\w=&%.:+-]*)?$/.test(params.back) ? params.back : null;
   const { data, error, count } = await orderLeads(query, filters).range((page - 1) * pageSize, page * pageSize - 1);
+  // Every lead in this list (all pages): ticks kept for anything else are dropped.
+  const listed = applyLeadFilters(db.from("lead_list").select("id"), filters);
+  const { data: listIds } = await (onlyIds ? listed.in("id", onlyIds) : listed).limit(2000);
   const reach = new Map<string, Set<string>>();
   if (data?.length) {
     const { data: contactRows } = await db.from("business_contacts").select("business_id,kind").in("business_id", data.map((row) => row.id)).neq("status", "rejected");
@@ -59,41 +64,45 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   };
   const pageLink = (number: number) => "/leads?" + new URLSearchParams({ ...filters, page: String(number) });
   const returnPath = "/leads?" + new URLSearchParams({ ...filters, page: String(page) });
+  // One selection per list (the same filters on any page).
+  const selectionScope = new URLSearchParams(filters).toString();
   const allToDo = !filters.done && !Object.entries(filters).some(([key, value]) => value && key !== "sort" && value !== "contact");
   const title = filters.done ? "Done: emailed or finished" : filters.step ? stepTitles[filters.step] : filters.pick ? "Your researched leads, ready for the next step"
     : filters.batch ? "The businesses you just saved" : filters.saved === "today" ? "Saved today" : filters.saved === "week" ? "Saved this week" : "My leads";
-  const row = (label: string, value: React.ReactNode, action: React.ReactNode) =>
-    <li className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 py-2 last:border-0 dark:border-slate-800"><span>{label}: <strong>{value}</strong></span>{action}</li>;
+  // Each step: its name, its count (a link to those leads when there are any) and at most one button.
+  const row = (label: string, value: React.ReactNode, href: string | null, action: React.ReactNode) =>
+    <li className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 py-2 last:border-0 dark:border-slate-800">
+      <span>{label}: {href ? <Link href={href}><strong>{value}</strong></Link> : <strong>{value}</strong>}</span>{action}</li>;
 
   return <Shell>
     <h1>{title}</h1>
+    {!allToDo && !filters.done && <p className="text-sm">This list: {count ?? 0} lead{count === 1 ? "" : "s"} · all to do: {todoTotal.count ?? 0} ·{" "}
+      <Link href="/leads">Show all to do</Link></p>}
     <Flash error={params.error} notice={params.notice} />
     <div className="actions">
       {backToSearch && <Link className="button secondary" href={backToSearch}>← Back to your search</Link>}
       <Link className={allToDo ? "button" : "button secondary"} href="/leads">To do</Link>
       <Link className={filters.done ? "button" : "button secondary"} href="/leads?done=1">Done ({doneCount.count ?? 0})</Link>
-      <Link className="button secondary" href="/discover">Find more businesses</Link>
     </div>
+
+    <BackgroundWork db={db} />
 
     {!filters.done && <section className="panel" aria-labelledby="left-heading">
       <h2 id="left-heading" className="text-base">What&apos;s left</h2>
       <ul className="text-sm">
-        {row("1. Need deep research", needResearch.count ?? 0, (needResearch.count ?? 0) > 0 &&
-          <div className="actions"><Link className="button small secondary" href="/leads?step=research">See them</Link>
-            <form action={researchUnresearched}><button className="small">🔎 Deep research all {Math.min(needResearch.count ?? 0, 200)}</button></form></div>)}
-        {(possible.count ?? 0) > 0 && row("Possible website: check yourself", possible.count ?? 0,
-          <Link className="button small secondary" href="/leads?step=possible">Check them</Link>)}
-        {row("2. Ready to draft", readyCount.count ?? 0, (readyCount.count ?? 0) > 0 &&
-          <div className="actions"><Link className="button small secondary" href="/leads?step=draft">See them</Link>
-            <BatchRunner label={`✉ Draft all ${(ready.data ?? []).length}`} busyLabel="Drafting" ids={(ready.data ?? []).map((lead) => lead.id)} run={draftBatch} size={3}
-              className="small" next={{ href: "/outreach?status=draft", label: "Review the drafts →" }} confirm="Write email drafts for {n} lead(s)?" /></div>)}
-        {row("3. Drafts waiting for your approval", drafts.count ?? 0, (drafts.count ?? 0) > 0 && <Link className="button small" href="/outreach?status=draft">Review</Link>)}
+        {row("1. Need deep research", needResearch.count ?? 0, (needResearch.count ?? 0) > 0 ? "/leads?step=research" : null, (needResearch.count ?? 0) > 0 &&
+          <form action={researchUnresearched}><button className="small">🔎 Deep research all {Math.min(needResearch.count ?? 0, 200)}</button></form>)}
+        {(possible.count ?? 0) > 0 && row("Possible website: check yourself", possible.count ?? 0, "/leads?step=possible", null)}
+        {row("2. Ready to draft", readyCount.count ?? 0, (readyCount.count ?? 0) > 0 ? "/leads?step=draft" : null, (readyCount.count ?? 0) > 0 &&
+          <BatchRunner label={`✉ Draft all ${(ready.data ?? []).length}`} busyLabel="Drafting" ids={(ready.data ?? []).map((lead) => lead.id)} run={draftBatch} size={3}
+            className="small" next={{ href: "/outreach?status=draft", label: "Review the drafts →" }} confirm="Write email drafts for {n} lead(s)?" />)}
+        {row("3. Drafts waiting for your approval", drafts.count ?? 0, (drafts.count ?? 0) > 0 ? "/outreach?status=draft" : null, null)}
         {row("4. Approved, waiting to send", <>{approved.count ?? 0} <span className="font-normal">· {quotaText(quota)}</span></>,
-          (approved.count ?? 0) > 0 && <Link className="button small" href="/outreach">Send</Link>)}
+          (approved.count ?? 0) > 0 ? "/outreach" : null, null)}
         {((byPhone.count ?? 0) + (bySocial.count ?? 0)) > 0 && row("No email: call or message instead",
-          `${byPhone.count ?? 0} by phone · ${bySocial.count ?? 0} on social media`, <Link className="button small secondary" href="/leads?step=call">See them</Link>)}
+          `${byPhone.count ?? 0} by phone · ${bySocial.count ?? 0} on social media`, "/leads?step=call", null)}
       </ul>
-      <p className="mt-1 text-xs">Deep research sorts leads by itself: a website → removed · no website → qualified · possible website → for you to check.</p>
+      <p className="mt-1 text-xs">Click a number to see those leads. Deep research sorts leads by itself: a website → removed · no website → ready to draft · possible website → you check.</p>
     </section>}
 
     <details className="panel" open={Boolean(search || review || stage || country || region || city || source || filters.saved || verdict)}>
@@ -123,9 +132,12 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
     {error ? <p role="alert" className="notice">Leads could not be loaded. Refresh to retry.</p> : data?.length ? <>
       {!filters.done && <form id="bulk" action={bulkUpdate} className="panel space-y-3">
         <input type="hidden" name="return" value={returnPath} />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+          <SelectAll name="ids" showCount={false} />
+          <PersistentSelection key={returnPath} name="ids" storageKey={"leads:" + selectionScope} validIds={(listIds ?? []).map((lead) => lead.id)} />
+          <span className="text-slate-500">of {count} in this list</span>
+        </div>
         <div className="actions">
-          <SelectAll name="ids" /><span className="text-sm">{count} lead{count === 1 ? "" : "s"}</span>
-          <PersistentSelection key={returnPath} name="ids" storageKey="leads-selection" />
           <button formAction={researchLeads} className="secondary" title="AI models search Google for each lead's own website">🔎 Deep research</button>
           <BatchRunner label="✉ Draft emails" busyLabel="Drafting" name="ids" run={draftBatch} size={3} next={{ href: "/outreach?status=draft", label: "Review the drafts →" }}
             confirm="Write email drafts for {n} lead(s)? Leads not yet deep-researched, without an email or with a website are skipped." />
@@ -143,7 +155,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       </form>}
       <div className="panel overflow-x-auto">
         <table className="lead-table w-full text-sm"><caption className="sr-only">Business leads</caption>
-          <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Result</th><th>How to reach</th><th><span className="sr-only">Open</span></th></tr></thead>
+          <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Result</th><th>How to reach</th></tr></thead>
           <tbody>{data.map((lead) => <tr key={lead.id}>
             <td>{isDone(lead) ? <span className="text-xs" title={lead.stage !== "prospect" ? "Already emailed or contacted" : "Finished"}>{lead.stage !== "prospect" ? "✉ Done" : "Done"}</span>
               : lead.website_verdict === "owned"
@@ -155,7 +167,6 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
               {verdictLabels[lead.website_verdict as keyof typeof verdictLabels]}</span>
               <span className="block text-xs">{lead.research_at ? "🔎 Researched" : "Not researched yet"}{lead.review_status === "qualified" ? " · Qualified" : ""}{lead.stage !== "prospect" ? " · " + stageLabels[lead.stage as keyof typeof stageLabels] : ""}</span></td>
             <td data-label="How to reach">{reachLabel(lead)}</td>
-            <td><Link className="button small" href={"/leads/" + lead.id + "?" + new URLSearchParams({ from: returnPath })}>Open</Link></td>
           </tr>)}</tbody>
         </table>
       </div></> : <div className="panel space-y-3"><p>No leads match this view.</p><Link className="button" href="/discover">Find businesses</Link></div>}

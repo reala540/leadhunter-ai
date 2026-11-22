@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 // "Select all on this page" plus a live count for the checkboxes named `name` that belong to the same form
 // (inside it, or linked to it with the form attribute).
-export function SelectAll({ name }: { name: string }) {
+export function SelectAll({ name, showCount = true }: { name: string; showCount?: boolean }) {
   const [count, setCount] = useState(0);
   const [total, setTotal] = useState(0);
   const [anchor, setAnchor] = useState<HTMLInputElement | null>(null);
@@ -30,6 +30,6 @@ export function SelectAll({ name }: { name: string }) {
         // Let others that follow the ticks (e.g. the selection kept across pages) know they changed.
         anchor?.form?.dispatchEvent(new Event("change", { bubbles: true }));
       }} />
-    Select all on this page <span className="font-normal" aria-live="polite">({count} selected)</span>
+    Select all on this page{showCount && <span className="font-normal" aria-live="polite"> ({count} selected)</span>}
   </label>;
 }

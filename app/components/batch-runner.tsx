@@ -68,6 +68,8 @@ export function BatchRunner({ label, busyLabel, name, ids: fixedIds, run, confir
         }
       }
       setStatus(`Finished: ${done} done${notes.length ? `, ${notes.length} skipped` : ""}.`);
+      // The ticked selection has been used: start a fresh one.
+      if (name) window.dispatchEvent(new Event("leadhunter:selection-done"));
       setFinished(done > 0);
     } catch {
       setStatus(`Stopped after ${done}: something went wrong. Refresh and try again.`);
