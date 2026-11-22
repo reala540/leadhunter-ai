@@ -428,6 +428,10 @@ def decide(pages: list[dict], votes: dict[str, list[tuple[str, str]]]) -> tuple[
     for page in pages:
         answers = [answer for _, answer in votes.get(page["url"], [])]
         own, against = answers.count("own"), answers.count("not_own")
+        # A web address made from the business name, a page that names it, and an AI check agreeing with none against.
+        if page.get("named") and page["verdict"] == "ambiguous" and own >= 1 and against == 0:
+            names = ", ".join(name for name, answer in votes[page["url"]] if answer == "own")
+            return "website", page["url"], f"The web address is the business's name and the page names it; an AI check agrees ({names}). " + page.get("reason", "")
         if own >= 2 and against == 0:
             names = ", ".join(name for name, answer in votes[page["url"]] if answer == "own")
             return "website", page["url"], f"{own} AI checks agree it is the business's website ({names}). " + page.get("reason", "")
@@ -575,12 +579,13 @@ async def research(models: Models, checker: webcheck.Checker, business: dict, we
             seen.add(host)
             unique.append(url)
     pages = await asyncio.gather(*(inspect_page(checker, business, url) for url in unique[:8]))
-    # A page on a site whose address is not made from the business name (and that is not the website in Google's
-    # business panel) only counts if that site's homepage is about this business: rules out directories and blogs.
-    panel_hosts = {host_of(outcome["panel"]) for outcome in google if outcome.get("panel")}
+    # A page on a site whose address is not made from the business name only counts if that site's homepage is about
+    # this business: rules out directories, blogs, malls and booking sites.
+    # This applies to the website in Google's business panel too: some businesses list a mall, booking or directory page.
+    for page in pages:
+        page["named"] = address_names_business(business["name"], page["url"])
     await asyncio.gather(*(site_is_about(checker, business, page) for page in pages
-                           if page["verdict"] in ("owned", "ambiguous") and host_of(page["url"]) not in panel_hosts
-                           and not address_names_business(business["name"], page["url"])))
+                           if page["verdict"] in ("owned", "ambiguous") and not page["named"]))
     claimed_hosts = {host_of(url) for url in claimed}
     for page, url in zip(pages, unique):
         page["claimed"] = host_of(url) in claimed_hosts

@@ -307,6 +307,20 @@ class DirectoryPagesTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(dr.address_names_business("Crown Donuts", "https://activerain.com/blogsview/2497664/crown-donuts"))
         self.assertFalse(dr.address_names_business("Charlie's Burger and Brews", "https://charlieshamburgers.com/order"))
 
+    async def test_google_panel_pointing_to_a_mall_page_is_not_a_website(self):
+        mall = "https://discoverydistrictdallas.com/restaurant/cowboy-chow/"
+        pages = {mall: "<title>Cowboy Chow | Discovery District</title><p>Call (214) 555-0100. Dallas</p>",
+                 "https://discoverydistrictdallas.com/": "<title>Discovery District Dallas</title><p>Shops and dining</p>"}
+        business = {**BUSINESS, "name": "Cowboy Chow", "city": "Dallas", "country": "US", "phone": "+1 214 555 0100", "email": None}
+        outcome = await dr.research(FakeModels([], can_search=False), self.Checker(pages), business, self.Web([], panel=mall))
+        self.assertEqual(outcome["status"], "none")
+
+    def test_named_address_with_an_agreeing_ai_check_is_a_website(self):
+        page = {"url": "https://caspiangrillaustin.com/", "verdict": "ambiguous", "reason": "The domain contains the business name.", "named": True}
+        votes = {page["url"]: [("Cloudflare x", "own"), ("OpenRouter", "unsure")]}
+        self.assertEqual(dr.decide([page], votes)[0], "website")
+        self.assertEqual(dr.decide([page], {page["url"]: [("Cloudflare x", "own"), ("Gemini", "not_own")]})[0], "unsure")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
