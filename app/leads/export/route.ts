@@ -9,7 +9,7 @@ export async function GET(request: NextRequest) {
   const fields = ["name", "country", "region", "city", "category", "address", "email", "phone", "has_email", "website", "website_status",
     "website_verdict", "stage", "discovered_at"];
   const records: unknown[][] = [];
-  const onlyIds = await batchIds(db, filters.batch);
+  const onlyIds = await batchIds(db, filters.batch, filters.pick);
   // Same filters and order as the Leads list; the first source of each lead is looked up per page.
   for (let offset = 0; offset < 10000; offset += 200) {
     const base = applyLeadFilters(db.from("lead_list").select(["id", ...fields].join(",")), filters);

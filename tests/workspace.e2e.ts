@@ -82,6 +82,22 @@ test("the built app protects private routes and signs in the configured administ
       ]));
       return;
     }
+    // Deep research page: two saved leads researched from My leads.
+    if (request.url?.startsWith("/rest/v1/businesses?") && request.url.includes("research_requested_at") && request.url.includes("2026-11-21T10")) {
+      const lead = { city: "Dover", region: "Delaware", research_requested_at: "2026-11-21T10:05:00Z", research_at: "2026-11-21T10:09:00Z" };
+      response.end(JSON.stringify([
+        { ...lead, id: "abcd1111-1111-4111-8111-111111111111", identity: "a".repeat(64), name: "Lead Without Site" },
+        { ...lead, id: "abcd2222-2222-4222-8222-222222222222", identity: "b".repeat(64), name: "Lead With Site" },
+      ]));
+      return;
+    }
+    if (request.url?.startsWith("/rest/v1/verification_checks?") && request.url.includes("deep_research")) {
+      response.end(JSON.stringify([
+        { business_id: "abcd1111-1111-4111-8111-111111111111", verdict: "no_official_found", url: null, reasoning: "Deep research: none", checked_at: "2026-11-21T10:09:00Z" },
+        { business_id: "abcd2222-2222-4222-8222-222222222222", verdict: "official_website", url: "https://leadsite.example/", reasoning: "Deep research: site", checked_at: "2026-11-21T10:09:00Z" },
+      ]));
+      return;
+    }
     if (request.url?.startsWith("/rest/v1/enrichment_runs?") && request.url.includes("2026-11-21T10")) {
       response.end(JSON.stringify([{ status: "running", processed: 3, summary: {}, started_at: "2026-11-21T10:06:00Z", finished_at: null, error: null }]));
       return;
@@ -178,8 +194,10 @@ test("the built app protects private routes and signs in the configured administ
     assert.doesNotMatch(box("eeee3333-3333-4333-8333-333333333333"), /checked/, "possible website: left for you to decide");
     assert.doesNotMatch(research, /value="eeee2222-2222-4222-8222-222222222222"/, "has a website: cannot be selected");
     assert.doesNotMatch(research, /value="eeee4444-4444-4444-8444-444444444444"/, "still being researched: not selectable yet");
-    assert.match(research, /Save ticked to My leads/);
-    assert.match(research.replaceAll("<!-- -->", ""), /3 done, 1 to go/);
+    assert.match(research, /Continue with ticked in My leads/);
+    assert.match(box("lead:abcd1111-1111-4111-8111-111111111111"), /checked/, "a saved lead with no website found is ticked");
+    assert.doesNotMatch(research, /value="lead:abcd2222-2222-4222-8222-222222222222"/, "a saved lead with a website cannot be ticked");
+    assert.match(research.replaceAll("<!-- -->", ""), /5 done, 1 to go/);
     const storedExport = await fetch(base + "/discover/export?country=US", { headers: { Cookie: cookie } });
     assert.equal(storedExport.status, 404);
     const importAction = [...discoverHtml.matchAll(/name="(\$ACTION_ID_[a-z\d]+)"/gi)].at(-1)?.[1];

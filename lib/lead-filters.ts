@@ -13,9 +13,12 @@ export function parseLeadFilters(params: Record<string, unknown>) {
   const verdict = text(params.verdict);
   const batch = (typeof params.batch === "string" ? params.batch : "").split(",").filter((id) => uuidPattern.test(id)).slice(0, 5).join(",");
   const saved = params.saved === "today" || params.saved === "week" ? params.saved : "";
+  // Leads picked on the deep research page (their ids).
+  const pick = (typeof params.pick === "string" ? params.pick : "").split(",").filter((id) => uuidPattern.test(id)).slice(0, 300).join(",");
   return {
     // Leads from one save on Find businesses (its import ids), or saved today / this week.
     batch,
+    pick,
     saved,
     q: text(params.q),
     country: ["US", "GB", "CA", "AU"].includes(text(params.country)) ? text(params.country) : "",
@@ -30,7 +33,7 @@ export function parseLeadFilters(params: Record<string, unknown>) {
     // leads still to work on, so they are never ticked again by mistake.
     done: params.done === "1" ? "1" : "",
     // Default: leads you can email first, then phone, then social profile; strongest prospects first within each.
-    sort: params.sort === "name" ? "name" : params.sort === "discovered_at" || (!params.sort && (batch || saved)) ? "discovered_at" : "contact",
+    sort: params.sort === "name" ? "name" : params.sort === "discovered_at" || (!params.sort && (batch || saved || pick)) ? "discovered_at" : "contact",
   };
 }
 export type LeadFilters = ReturnType<typeof parseLeadFilters>;
@@ -77,10 +80,13 @@ export function orderLeads<T>(query: T, filters: LeadFilters): T {
   return result as unknown as T;
 }
 
-// Businesses saved by the given save(s) on Find businesses.
-export async function batchIds(db: Awaited<ReturnType<typeof requireAdmin>>, batch: string) {
-  if (!batch) return null;
-  const { data } = await db.from("business_sources").select("business_id").in("job_id", batch.split(","));
-  const ids = [...new Set((data ?? []).map((row) => row.business_id))];
-  return ids.length ? ids : ["00000000-0000-0000-0000-000000000000"];
+// Businesses saved by the given save(s) on Find businesses, plus leads picked on the deep research page.
+export async function batchIds(db: Awaited<ReturnType<typeof requireAdmin>>, batch: string, pick = "") {
+  if (!batch && !pick) return null;
+  const ids = new Set(pick ? pick.split(",") : []);
+  if (batch) {
+    const { data } = await db.from("business_sources").select("business_id").in("job_id", batch.split(","));
+    for (const row of data ?? []) ids.add(row.business_id);
+  }
+  return ids.size ? [...ids] : ["00000000-0000-0000-0000-000000000000"];
 }

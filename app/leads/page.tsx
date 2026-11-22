@@ -12,7 +12,7 @@ import { ConfirmButton } from "../components/confirm-button";
 import { BatchRunner } from "../components/batch-runner";
 
 const pageSize = 50;
-type Params = { done?: string; batch?: string; saved?: string; back?: string; region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
+type Params = { done?: string; pick?: string; batch?: string; saved?: string; back?: string; region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
 
 export default async function Leads({ searchParams }: { searchParams: Promise<Params> }) {
   const db = await requireAdmin();
@@ -21,7 +21,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   const { q: search, country, region, city, email, source, verdict, review, stage, sort } = filters;
   const requested = Number(params.page);
   const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= 10000 ? requested : 1;
-  const [onlyIds, lastSave, doneCount] = await Promise.all([batchIds(db, filters.batch),
+  const [onlyIds, lastSave, doneCount] = await Promise.all([batchIds(db, filters.batch, filters.pick),
     db.from("discovery_jobs").select("id").gt("imported", 0).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     db.from("lead_list").select("id", { count: "exact", head: true }).or("stage.neq.prospect,review_status.in.(poor_fit,do_not_contact)")]);
   const filtered = applyLeadFilters(db.from("lead_list").select("id,name,city,region,country,category,website_status,website_verdict,review_status,stage,email,phone,discovered_at", { count: "exact" }), filters);
@@ -43,7 +43,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   const pageLink = (number: number) => "/leads?" + new URLSearchParams({ ...filters, page: String(number) });
   const returnPath = "/leads?" + new URLSearchParams({ ...filters, page: String(page) });
   return <Shell>
-    <h1>{filters.done ? "Done: emailed or finished" : filters.batch ? "The businesses you just saved" : filters.saved === "today" ? "Saved today" : filters.saved === "week" ? "Saved this week" : "My leads"}</h1>
+    <h1>{filters.done ? "Done: emailed or finished" : filters.pick ? "Your researched leads, ready for the next step" : filters.batch ? "The businesses you just saved" : filters.saved === "today" ? "Saved today" : filters.saved === "week" ? "Saved this week" : "My leads"}</h1>
     <p className="text-sm">Only businesses you saved on Find businesses appear here. Their websites are checked automatically overnight — open one to research it and send an email.</p>
     <Flash error={params.error} notice={params.notice} />
     <div className="actions">
@@ -109,7 +109,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
             <td>{isDone(row) ? <span className="text-xs" title={row.stage !== "prospect" ? "Already emailed or contacted" : "Finished"}>{row.stage !== "prospect" ? "✉ Done" : "Done"}</span>
               : row.website_verdict === "owned"
               ? <input type="checkbox" disabled className="h-5 w-5" title="Has a website — cannot be selected" aria-label={row.name + " has a website and cannot be selected"} />
-              : <input type="checkbox" name="ids" value={row.id} form="bulk" defaultChecked={Boolean(filters.batch)} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} />}</td>
+              : <input type="checkbox" name="ids" value={row.id} form="bulk" defaultChecked={Boolean(filters.batch || filters.pick)} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} />}</td>
             <th scope="row"><Link href={"/leads/" + row.id + "?" + new URLSearchParams({ from: returnPath })}>{row.name}</Link></th>
             <td data-label="Location">{[row.city, row.region, row.country].filter(Boolean).join(", ")}</td>
             <td data-label="Verification"><span className={"badge " + (row.website_verdict === "no_website_found" ? "good" : ["ambiguous", "unreachable", "parked", "third_party_only"].includes(row.website_verdict) ? "warn" : "")}>

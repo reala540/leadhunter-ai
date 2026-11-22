@@ -584,6 +584,12 @@ export async function saveStoredPlaces(form: FormData) {
   const db = await requireAdmin(true);
   const back = /^\/discover(\?[\w=&%.:+-]*)?$/.test(field(form, "return")) ? field(form, "return") : "/discover";
   let ids = form.getAll("ids").map(String).filter((value) => uuid.safeParse(value).success).slice(0, 200);
+  // Leads ticked on the deep research page ("lead:<id>") are already saved: they open in My leads with the new ones.
+  const pickedLeads = form.getAll("ids").map(String).filter((value) => value.startsWith("lead:")).map((value) => value.slice(5))
+    .filter((value) => uuid.safeParse(value).success).slice(0, 300);
+  if (!ids.length && pickedLeads.length && field(form, "mode") !== "all") {
+    return go("/leads?" + new URLSearchParams({ pick: pickedLeads.join(","), back }), `Here are the ${pickedLeads.length} lead${pickedLeads.length === 1 ? "" : "s"} you ticked, all selected.`);
+  }
   if (field(form, "mode") === "all") {
     const { filters, coverage } = resolveFilters(Object.fromEntries([...form.entries()].map(([key, value]) => [key, String(value)])), await loadLocationIndex(db, field(form, "subdivision"), field(form, "city")));
     if (coverage !== "covered") return go(back, "There is no indexed data for this location.", "error");
@@ -643,7 +649,8 @@ export async function saveStoredPlaces(form: FormData) {
     (skipped ? `; ${skipped} skipped (missing location or name)` : "") + (withWebsite ? `; ${withWebsite} skipped because they have a website` : "") +
     ". Here they are, all selected." + (evidenceSaved ? "" : " Warning: their emails and phone numbers could not be stored, so drafting will skip them.");
   // Take the user straight to the businesses they just saved, with a way back to the search.
-  if (jobIds.length) return go("/leads?" + new URLSearchParams({ batch: jobIds.join(","), back }), message);
+  if (jobIds.length) return go("/leads?" + new URLSearchParams({ batch: jobIds.join(","), back, ...(pickedLeads.length ? { pick: pickedLeads.join(",") } : {}) }), message);
+  if (pickedLeads.length) return go("/leads?" + new URLSearchParams({ pick: pickedLeads.join(","), back }), message);
   return go(back, message);
 }
 
@@ -923,7 +930,7 @@ export async function clearLeads(form: FormData) {
     // Clear exactly the leads in the view the button was pressed on.
     if (!field(form, "return").startsWith("/leads")) return go("/leads", "Could not tell which leads to clear.", "error");
     const filters = parseLeadFilters(Object.fromEntries(new URL(field(form, "return"), "https://app.invalid").searchParams));
-    const onlyIds = await batchLeadIds(db, filters.batch);
+    const onlyIds = await batchLeadIds(db, filters.batch, filters.pick);
     ids = [];
     for (let offset = 0; offset < 10_000; offset += 1000) {
       const base = applyLeadFilters(db.from("lead_list").select("id"), filters);

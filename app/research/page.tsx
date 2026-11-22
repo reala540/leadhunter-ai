@@ -7,8 +7,9 @@ import { AutoRefresh } from "../components/auto-refresh";
 import { SelectAll } from "../components/select-all";
 
 type Params = { since?: string; back?: string; start?: string };
-// placeId: a business from Find businesses that can be saved as a lead; href: an existing lead.
-type Row = { key: string; name: string; place: string; href: string | null; placeId: string | null; done: boolean;
+// pick: the tick-box value — a business from Find businesses ("<place id>", saved as a lead when ticked) or an
+// existing lead ("lead:<id>"); href: an existing lead's page.
+type Row = { key: string; name: string; place: string; href: string | null; pick: string | null; done: boolean;
   status: "website" | "none" | "unsure" | null; url: string | null; note: string };
 
 const resultLabels = {
@@ -44,7 +45,7 @@ export default async function Research({ searchParams }: { searchParams: Promise
     seen.add(lead.identity);
     const check = checks.find((item) => item.business_id === lead.id);
     const done = Boolean(lead.research_at && lead.research_at >= lead.research_requested_at!);
-    rows.push({ key: lead.id, name: lead.name, place: [lead.city, lead.region].filter(Boolean).join(", "), href: "/leads/" + lead.id, placeId: null, done,
+    rows.push({ key: lead.id, name: lead.name, place: [lead.city, lead.region].filter(Boolean).join(", "), href: "/leads/" + lead.id, pick: "lead:" + lead.id, done,
       status: done && check ? findingToStatus[check.verdict] ?? null : null, url: done ? check?.url ?? null : null, note: done ? check?.reasoning ?? "" : "" });
   }
   // Businesses from Find businesses that are already saved open their lead instead of offering a tick box.
@@ -60,7 +61,7 @@ export default async function Research({ searchParams }: { searchParams: Promise
     const done = Boolean(place.research_at && place.research_at >= place.research_requested_at!);
     const lead = savedLeads.get(place.identity);
     rows.push({ key: place.id, name: place.name, place: [place.city_name, place.subdivision_name].filter(Boolean).join(", "),
-      href: lead ? "/leads/" + lead : null, placeId: lead ? null : place.id, done,
+      href: lead ? "/leads/" + lead : null, pick: lead ? "lead:" + lead : place.id, done,
       status: done ? place.research_status : null, url: done ? place.research_url : null, note: done ? place.research_note ?? "" : "" });
   }
   const run = runs.data?.[0];
@@ -72,7 +73,7 @@ export default async function Research({ searchParams }: { searchParams: Promise
   const working = waiting > 0 && !runEnded && (Boolean(run) || params.start === "started");
   const count = (status: Row["status"]) => finished.filter((row) => row.status === status).length;
   const query = new URLSearchParams({ since, back });
-  const saveable = rows.filter((row) => row.placeId).length;
+  const saveable = rows.filter((row) => row.pick).length;
 
   return <Shell>
     <AutoRefresh seconds={20} active={working} />
@@ -118,27 +119,27 @@ export default async function Research({ searchParams }: { searchParams: Promise
         {saveable > 0 && <div className="panel space-y-2">
           <div className="flex flex-wrap items-center gap-3">
             <SelectAll name="ids" />
-            <button name="mode" value="selected">Save ticked to My leads →</button>
+            <button name="mode" value="selected">Continue with ticked in My leads →</button>
           </div>
           <p className="text-sm">Businesses with no website found are ticked for you. Businesses with a website cannot be ticked. A possible website is left
-            for you: open the link and tick it only if the site is not theirs. Saved businesses open in My leads, all selected, ready to mark qualified.</p>
+            for you: open the link and tick it only if the site is not theirs. The ticked ones open in My leads (new ones are saved first), all selected,
+            ready to mark qualified and draft emails.</p>
         </div>}
         <div className="panel overflow-x-auto">
           <table className="w-full text-sm"><caption className="sr-only">Deep research results</caption>
             <thead><tr><th><span className="sr-only">Select</span></th><th>Business</th><th>Result</th><th>Details</th></tr></thead>
             <tbody>{rows.map((row) => <tr key={row.key}>
-              <td>{row.placeId && row.done && row.status && row.status !== "website"
+              <td>{row.pick && row.done && row.status && row.status !== "website"
                 /* A new key once the result is in, so "no website found" arrives ticked even while you are on the page. */
-                ? <input key={row.placeId + "-" + row.status} id={"pick-" + row.placeId} type="checkbox" name="ids" value={row.placeId}
+                ? <input key={row.pick + "-" + row.status} id={"pick-" + row.key} type="checkbox" name="ids" value={row.pick}
                     defaultChecked={row.status === "none"} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.name} />
-                : row.placeId ? <input key={row.placeId + "-locked"} type="checkbox" disabled className="h-5 w-5"
+                : row.pick ? <input key={row.pick + "-locked"} type="checkbox" disabled className="h-5 w-5"
                     title={row.status === "website" ? "Has a website — cannot be selected" : "Still being researched"}
                     aria-label={row.name + (row.status === "website" ? " has a website and cannot be selected" : " is still being researched")} />
                 : null}</td>
-              <th scope="row">{row.href ? <Link href={row.href}>{row.name}</Link>
-                : row.placeId ? <label htmlFor={"pick-" + row.placeId} className="inline cursor-pointer">{row.name}</label> : row.name}
+              <th scope="row"><label htmlFor={"pick-" + row.key} className="inline cursor-pointer">{row.name}</label>
                 <span className="block text-xs font-normal">{row.place}</span>
-                {row.href && <span className="block text-xs font-normal">Already in My leads</span>}</th>
+                {row.href && <Link className="block text-xs font-normal" href={row.href}>Already in My leads — open</Link>}</th>
               <td>{row.done && row.status ? <span className={"badge " + resultLabels[row.status][1]}>{resultLabels[row.status][0]}</span>
                 : <span className="badge">{working ? "Researching…" : "Waiting"}</span>}
                 {row.url && <a className="block text-xs" href={publicLink(row.url) ?? "#"} target="_blank" rel="noreferrer">{row.url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 50)} ↗</a>}</td>
@@ -146,7 +147,7 @@ export default async function Research({ searchParams }: { searchParams: Promise
             </tr>)}</tbody>
           </table>
         </div>
-        {saveable > 0 && <button name="mode" value="selected">Save ticked to My leads →</button>}
+        {saveable > 0 && <button name="mode" value="selected">Continue with ticked in My leads →</button>}
       </form>
     </>}
   </Shell>;

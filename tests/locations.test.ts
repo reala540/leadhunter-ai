@@ -108,3 +108,11 @@ test("lead views for just-saved and saved-today businesses", async () => {
   assert.equal(isDone({ stage: "prospect", review_status: "do_not_contact" }), true);
   assert.equal(isDone({ stage: "prospect", review_status: "qualified" }), false);
 });
+
+test("leads picked on the deep research page open together in My leads", async () => {
+  const { parseLeadFilters } = await import("../lib/lead-filters");
+  const id = "cccc1111-1111-4111-8111-111111111111";
+  const filters = parseLeadFilters({ pick: id + ",not-an-id," + id.replace("c", "e") });
+  assert.equal(filters.pick, id + "," + id.replace("c", "e"), "only valid lead ids are kept");
+  assert.equal(filters.sort, "discovered_at");
+});
