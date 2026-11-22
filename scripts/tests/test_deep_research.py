@@ -263,5 +263,50 @@ class WebSearchTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("facebook.com", outcome["note"], "third-party pages found are listed as evidence")
 
 
+class DirectoryPagesTest(unittest.IsolatedAsyncioTestCase):
+    """A listing on a directory (phone, address and name on the page) must never count as the business's own site."""
+
+    class Web:
+        def __init__(self, results, panel=None):
+            self.results, self.panel = results, panel
+
+        def available(self):
+            return ["serper"]
+
+        async def search(self, query, country="US"):
+            return {"provider": "serper", "panel": self.panel, "results": self.results}
+
+    class Checker(FakeChecker):
+        async def fetch(self, url, country):
+            body = self.pages.get(url) or self.pages.get(dr.host_of(url))
+            if body is None:
+                raise OSError("unreachable")
+            return wc.extract(url, 200, body, country)
+
+    async def test_directory_listing_is_not_a_website(self):
+        listing = "https://simpletire.com/tire-shops/shop/discount-kar-kare/92305"
+        pages = {listing: "<title>Discount Kar Kare - Lewisville</title><p>Call (972) 555-0100, Lewisville TX</p>",
+                 "https://simpletire.com/": "<title>SimpleTire: Buy Tires Online</title><p>Shop tires</p>"}
+        business = {**BUSINESS, "name": "Discount Kar Kare", "city": "Lewisville", "country": "US", "phone": "+1 972 555 0100", "email": None}
+        web = self.Web([{"title": "Discount Kar Kare - SimpleTire", "url": listing, "snippet": "Lewisville"}])
+        outcome = await dr.research(FakeModels([], can_search=False), self.Checker(pages), business, web)
+        self.assertEqual(outcome["status"], "none")
+
+    async def test_own_site_page_counts_when_the_homepage_is_about_the_business(self):
+        clinic = "https://www.adoptpetshelter.org/clinic/"
+        pages = {clinic: "<title>A.D.O.P.T. Clinic - Naperville</title><p>Call (630) 555-0100. Naperville</p>",
+                 "https://www.adoptpetshelter.org/": "<title>A.D.O.P.T. Pet Shelter and Clinic</title><p>Naperville</p>"}
+        business = {**BUSINESS, "name": "A.D.O.P.T. Clinic", "city": "Naperville", "country": "US", "phone": "+1 630 555 0100", "email": None}
+        web = self.Web([{"title": "A.D.O.P.T. Clinic", "url": clinic, "snippet": ""}])
+        outcome = await dr.research(FakeModels([], can_search=False), self.Checker(pages), business, web)
+        self.assertEqual((outcome["status"], outcome["url"]), ("website", clinic))
+
+    def test_web_address_made_from_the_name(self):
+        self.assertTrue(dr.address_names_business("Crown Donuts", "https://www.crowndonuts.com/menu"))
+        self.assertTrue(dr.address_names_business("Crown Donuts", "https://crown-donuts.wixsite.com/home"))
+        self.assertFalse(dr.address_names_business("Crown Donuts", "https://activerain.com/blogsview/2497664/crown-donuts"))
+        self.assertFalse(dr.address_names_business("Charlie's Burger and Brews", "https://charlieshamburgers.com/order"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -421,6 +421,7 @@ async def inspect_page(checker: webcheck.Checker, business: dict, url: str) -> d
 
 def decide(pages: list[dict], votes: dict[str, list[tuple[str, str]]]) -> tuple[str, str | None, str]:
     """Combine page checks and judges' votes into (website|unsure|none, url, note)."""
+    pages = [page for page in pages if page["verdict"] not in ("listing", "third_party")]  # directories never count
     confirmed = next((page for page in pages if page["verdict"] == "owned"), None)
     if confirmed:
         return "website", confirmed["url"], "Confirmed on the site: " + confirmed["reason"]
@@ -444,6 +445,42 @@ def decide(pages: list[dict], votes: dict[str, list[tuple[str, str]]]) -> tuple[
     return "none", None, f"No official website found in this search ({checked} site{'s' if checked != 1 else ''} checked)."
 
 
+async def site_is_about(checker: webcheck.Checker, business: dict, page: dict) -> None:
+    """Downgrade a page to "listing" when its site's homepage does not name the business (a directory, blog or mall site)."""
+    front = homepage(page["url"])
+    try:
+        home = await asyncio.wait_for(checker.fetch(front, business.get("country", "US")), 30)
+        about = name_share(business["name"], home.title + " " + home.text[:1500]) >= 0.67
+    except Exception:  # noqa: BLE001 - homepage unreadable: cannot show the site is the business's own
+        about = False
+    if not about:
+        page["verdict"] = "listing"
+        page["reason"] = "A page on another website that lists the business (its homepage is not about this business)."
+
+
+def homepage(url: str) -> str:
+    """The site's front page; for a website-builder site (name.wixsite.com/shop), the site's own first page."""
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if webcheck.is_hosted_site(host):
+        first = next((part for part in parsed.path.split("/") if part), "")
+        return f"{parsed.scheme}://{host}/{first + '/' if first else ''}"
+    return f"{parsed.scheme}://{host}/"
+
+
+def address_names_business(name: str, url: str) -> bool:
+    """True when the web address is made from the business name: crowndonuts.com, crown-donuts.net, crowndonuts.square.site."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if webcheck.is_hosted_site(host):
+        host = host + "/" + parsed.path.lower()
+    compact = re.sub(r"[^a-z0-9]", "", host)
+    tokens = webcheck.slug_tokens(name)
+    slug = "".join(tokens)
+    distinctive = [token for token in tokens if len(token) > 2 and token not in webcheck.GENERIC_WORDS]
+    return (len(slug) >= 4 and slug in compact) or (len(distinctive) >= 2 and all(token in compact for token in distinctive))
+
+
 def name_share(name: str, text: str) -> float:
     tokens = webcheck.name_tokens(name)
     lowered = (text or "").lower()
@@ -451,20 +488,27 @@ def name_share(name: str, text: str) -> float:
 
 
 async def search_google(web: WebSearch | None, business: dict) -> list[dict]:
-    """Google search through the search services: the business name and town first; if that finds nothing of its own,
-    a second search for its phone number or email (which often turns up the website listing them). At most 2 searches."""
+    """Google search through the search services, stopping as soon as a search finds the business's own site. At most 3."""
     if not web or not web.available():
         return []
     name, city, region = business["name"], business.get("city") or "", business.get("region") or ""
+    category = (business.get("category") or "").replace("_", " ")
+    # 1. name + town + state (Google's business panel usually shows the website for this one)
+    # 2. the phone number, else the email address (pages listing them often include the business's own site)
+    # 3. only if still nothing of its own: name + town + "official website"
     queries = [" ".join(f'"{name}" {city} {region}'.split())]
-    follow = f'"{business["phone"]}"' if business.get("phone") else f'"{business["email"]}"' if business.get("email") else \
-        " ".join(f'{name} {city} {(business.get("category") or "").replace("_", " ")} website'.split())
+    if business.get("phone"):
+        queries.append(f'"{business["phone"]}"')
+    elif business.get("email"):
+        queries.append(f'"{business["email"]}"')
+    queries.append(" ".join(f'"{name}" {city} {category} official website'.split()))
+
     def found_own(outcome: dict) -> bool:
-        return bool(outcome.get("panel")) or any(not webcheck.is_third_party(host_of(r["url"])) and name_share(name, r["title"] + " " + r["url"]) >= 0.5
+        return bool(outcome.get("panel")) or any(not webcheck.is_third_party(host_of(r["url"])) and address_names_business(name, r["url"])
                                                  for r in outcome["results"])
 
     outcomes = []
-    for query in queries + [follow]:
+    for query in queries:
         if any(found_own(outcome) for outcome in outcomes):
             break  # the first search already found a likely site of its own: save the second
         outcome = await web.search(query, business.get("country", "US"))
@@ -477,18 +521,25 @@ async def research(models: Models, checker: webcheck.Checker, business: dict, we
     """Research one business. None means no AI model could help right now (nothing is recorded)."""
     first_terms, second_terms = search_terms(business)
     google = await search_google(web, business)
-    # Google's business panel website, and search results whose title or address names the business, are leads to check.
-    found_claimed = [clean_url(outcome["panel"]) for outcome in google if outcome.get("panel")]
+    # Which search results can be the business's own website:
+    #  - the website in Google's business panel;
+    #  - a result whose web address is made from the business name (crowndonuts.com, crown-donuts.wixsite.com/...).
+    # Any other result can only count if the site's own homepage is about this business (see site_is_about): a directory
+    # or blog page that lists the business shows its phone and address, but the directory's homepage is not about it.
+    found_claimed = [url for url in (clean_url(outcome["panel"]) for outcome in google if outcome.get("panel")) if url]
     found_other: list[str] = []
     snippets: dict[str, str] = {}
     for outcome in google:
         for result in outcome["results"]:
             url = clean_url(result["url"])
-            if not url or webcheck.is_third_party(host_of(url)):
+            host = host_of(url) if url else ""
+            if not url or webcheck.is_third_party(host) or for_sale(url):
                 continue
-            snippets.setdefault(host_of(url), f'{result["title"]} — {result["snippet"]}')
-            (found_claimed if name_share(business["name"], result["title"] + " " + url) >= 0.5 else found_other).append(url)
-    found_claimed = [url for url in found_claimed if url]
+            snippets.setdefault(host, f'{result["title"]} — {result["snippet"]}')
+            if address_names_business(business["name"], url):
+                found_claimed.append(url)
+            else:
+                found_other.append(url)
     searches = []
     if models.searchers:
         try:
@@ -502,7 +553,8 @@ async def research(models: Models, checker: webcheck.Checker, business: dict, we
                     searches.append(second)
         except OutOfSearches:
             pass
-    suggestions = [] if searches or found_claimed else await models.suggest(business)
+    # Every method contributes: the AI models' own knowledge runs alongside the Google results.
+    suggestions = await models.suggest(business) if models.thinkers() else []
     if not searches and not suggestions and not google and not models.thinkers():
         return None
     claimed = [url for search in searches for url in [search["own"], *search["possible"]] if url] + [url for url, _ in suggestions] + found_claimed
@@ -523,13 +575,20 @@ async def research(models: Models, checker: webcheck.Checker, business: dict, we
             seen.add(host)
             unique.append(url)
     pages = await asyncio.gather(*(inspect_page(checker, business, url) for url in unique[:8]))
+    # A page on a site whose address is not made from the business name (and that is not the website in Google's
+    # business panel) only counts if that site's homepage is about this business: rules out directories and blogs.
+    panel_hosts = {host_of(outcome["panel"]) for outcome in google if outcome.get("panel")}
+    await asyncio.gather(*(site_is_about(checker, business, page) for page in pages
+                           if page["verdict"] in ("owned", "ambiguous") and host_of(page["url"]) not in panel_hosts
+                           and not address_names_business(business["name"], page["url"])))
     claimed_hosts = {host_of(url) for url in claimed}
     for page, url in zip(pages, unique):
         page["claimed"] = host_of(url) in claimed_hosts
     # Judges look at every site that is not already confirmed or clearly someone else's.
     votes: dict[str, list[tuple[str, str]]] = {}
     if not any(page["verdict"] == "owned" for page in pages):
-        to_judge = [page for page in pages if page["verdict"] == "ambiguous" or (page["claimed"] and page["verdict"] != "unreachable")][:3]
+        to_judge = [page for page in pages if page["verdict"] == "ambiguous"
+                    or (page["claimed"] and page["verdict"] not in ("unreachable", "listing", "parked", "third_party"))][:3]
         notes = " ".join(search["evidence"] for search in searches)
         results = await asyncio.gather(*(models.judges(business, page["url"], page["evidence"] + (" What Google search said: " + notes if notes else "") +
                                                        (" Google result for this site: " + snippets[host_of(page["url"])] if host_of(page["url"]) in snippets else ""))
