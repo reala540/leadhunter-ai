@@ -32,6 +32,8 @@ export function parseLeadFilters(params: Record<string, unknown>) {
     // "done": leads already emailed or contacted, or marked not a fit / do not contact. They are listed apart from the
     // leads still to work on, so they are never ticked again by mistake.
     done: params.done === "1" ? "1" : "",
+    // A step of the research flow (the "What's left" box): research | possible | draft | call.
+    step: ["research", "possible", "draft", "call"].includes(text(params.step)) ? text(params.step) : "",
     // Default: leads you can email first, then phone, then social profile; strongest prospects first within each.
     sort: params.sort === "name" ? "name" : params.sort === "discovered_at" || (!params.sort && (batch || saved || pick)) ? "discovered_at" : "contact",
   };
@@ -41,9 +43,22 @@ export type LeadFilters = ReturnType<typeof parseLeadFilters>;
 interface Filterable {
   eq(column: string, value: string | boolean): Filterable; ilike(column: string, value: string): Filterable;
   in(column: string, values: string[]): Filterable; not(column: string, operator: string, value: null | string): Filterable;
-  gte(column: string, value: string): Filterable; or(filters: string): Filterable;
+  gte(column: string, value: string): Filterable; or(filters: string): Filterable; is(column: string, value: null | boolean): Filterable;
+  neq(column: string, value: string): Filterable;
 }
 const doneCondition = "stage.neq.prospect,review_status.in.(poor_fit,do_not_contact)";
+
+// The research flow: research first (required), then a possible website to check, then drafting, or calling /
+// messaging leads without an email.
+export function applyStep<T>(query: T, step: string): T {
+  const result = query as unknown as Filterable;
+  if (step === "research") return result.is("research_at", null) as unknown as T;
+  if (step === "possible") return result.not("research_at", "is", null).eq("website_verdict", "ambiguous") as unknown as T;
+  if (step === "draft") return result.not("research_at", "is", null).eq("review_status", "qualified").eq("has_email", true)
+    .eq("has_message", false).neq("website_verdict", "owned") as unknown as T;
+  if (step === "call") return result.not("research_at", "is", null).eq("has_email", false).or("has_phone.eq.true,has_social.eq.true") as unknown as T;
+  return query;
+}
 export const isDone = (lead: { stage: string; review_status: string }) =>
   lead.stage !== "prospect" || ["poor_fit", "do_not_contact"].includes(lead.review_status);
 
@@ -62,6 +77,7 @@ export function applyLeadFilters<T>(query: T, filters: LeadFilters): T {
   // Unless you filter by review or stage yourself, the to-do views hide finished leads and the Done view shows only them.
   if (filters.done) result = result.or(doneCondition);
   else if (!filters.review && !filters.stage) result = result.eq("stage", "prospect").not("review_status", "in", "(poor_fit,do_not_contact)");
+  result = applyStep(result, filters.step);
   if (filters.saved) {
     const since = new Date();
     since.setUTCHours(0, 0, 0, 0);

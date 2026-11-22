@@ -437,7 +437,9 @@ def decide(pages: list[dict], votes: dict[str, list[tuple[str, str]]]) -> tuple[
                 and re.search(r"HTTP (401|403|406|429|503)|robots", page.get("reason", "")):
             return "website", page["url"], "Google returns this web address for the business and it is made from the business's name " \
                 "(the site blocks automated visits, so its pages were not read)."
-        if own >= 2 and against == 0:
+        # Two AI checks agreeing is enough only for a site named after the business, or a page that names it (which has
+        # passed the homepage check). A page that never names the business on a differently named site is not enough.
+        if own >= 2 and against == 0 and (page.get("named") or page["verdict"] == "ambiguous"):
             names = ", ".join(name for name, answer in votes[page["url"]] if answer == "own")
             return "website", page["url"], f"{own} AI checks agree it is the business's website ({names}). " + page.get("reason", "")
     for page in pages:
@@ -707,9 +709,20 @@ def save(conn, business: dict, outcome: dict) -> None:
             if decided_by_you:
                 continue
             if status == "website":
+                # A lead with a website is removed automatically, unless you already emailed it (then it stays as a record).
+                emailed = conn.execute("""select exists (select 1 from public.messages where business_id = %s and status in ('sending', 'sent'))""",
+                                       (lead_id,)).fetchone()[0]
+                if not emailed:
+                    conn.execute("delete from public.businesses where id = %s", (lead_id,))
+                    outcome["removed"] = outcome.get("removed", 0) + 1
+                    continue
                 conn.execute("update public.businesses set website_verdict = 'owned', verified_website = %s, verified_at = %s where id = %s",
                              (url, now, lead_id))
                 conn.execute("update public.messages set status = 'cancelled' where business_id = %s and status in ('draft', 'approved')", (lead_id,))
+            elif status == "none":
+                # No website found: qualified automatically, ready to draft.
+                conn.execute("""update public.businesses set review_status = 'qualified'
+                                where id = %s and review_status in ('new', 'reviewing')""", (lead_id,))
             elif status == "unsure" and verdict in ("unchecked", "no_website_found", "third_party_only"):
                 conn.execute("update public.businesses set website_verdict = 'ambiguous', verified_website = %s, verified_at = %s where id = %s",
                              (url, now, lead_id))
@@ -759,6 +772,7 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
                     return
                 save(conn, business, outcome)
                 stats[outcome["status"]] += 1
+                stats["leads_removed"] += outcome.get("removed", 0)
                 done += 1
                 log(f"{business['name']} ({business.get('city')}): {outcome['status']} {outcome['url'] or ''}")
                 if done % 10 == 0:

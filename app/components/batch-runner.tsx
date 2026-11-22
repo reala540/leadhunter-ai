@@ -6,8 +6,10 @@ import type { BatchResult } from "../workflow";
 
 // Runs a bulk action in small batches and shows progress. With `name`, it works on the checkboxes of that
 // name in its form (inside it, or linked with the form attribute); without, it repeats until nothing is left.
-export function BatchRunner({ label, busyLabel, name, run, confirm: question, className = "", next, size = 5 }: {
+export function BatchRunner({ label, busyLabel, name, ids: fixedIds, run, confirm: question, className = "", next, size = 5 }: {
   label: string; busyLabel: string; name?: string; run: (ids: string[]) => Promise<BatchResult>; confirm?: string; className?: string;
+  // A fixed list to work through (e.g. "Draft all"), instead of ticked boxes.
+  ids?: string[];
   next?: { href: string; label: string };
   // Items per step: must match what the server action handles per call (see draftStepSize in workflow.ts).
   size?: number;
@@ -21,7 +23,10 @@ export function BatchRunner({ label, busyLabel, name, run, confirm: question, cl
 
   const start = async () => {
     let ids: string[] = [];
-    if (name) {
+    if (fixedIds) {
+      ids = fixedIds;
+      if (!ids.length) { setStatus("Nothing to do."); return; }
+    } else if (name) {
       const form = button.current?.form;
       ids = form ? [...form.elements].filter((element): element is HTMLInputElement =>
         element instanceof HTMLInputElement && element.type === "checkbox" && element.name === name && element.checked).map((box) => box.value) : [];
@@ -33,7 +38,7 @@ export function BatchRunner({ label, busyLabel, name, run, confirm: question, cl
     let done = 0;
     const notes: { name: string; reason: string }[] = [];
     try {
-      if (name) {
+      if (name || fixedIds) {
         for (let index = 0; index < ids.length; index += size) {
           setStatus(`${busyLabel} ${Math.min(index + size, ids.length)} of ${ids.length}…`);
           const result = await run(ids.slice(index, index + size));

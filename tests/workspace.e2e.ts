@@ -69,7 +69,7 @@ test("the built app protects private routes and signs in the configured administ
       return;
     }
     // Deep research page: three finished results and one still running (only for the fixture's own time window).
-    if (request.url?.startsWith("/rest/v1/active_places?") && request.url.includes("2026-11-21T10")) {
+    if (request.url?.startsWith("/rest/v1/active_places?") && request.url.includes("2020-01-01T")) {
       const base = { identity: "", city_name: "Cardiff", subdivision_name: "Wales", research_url: null, research_note: "",
         research_requested_at: "2026-11-21T10:05:00Z" };
       response.end(JSON.stringify([
@@ -83,7 +83,7 @@ test("the built app protects private routes and signs in the configured administ
       return;
     }
     // Deep research page: two saved leads researched from My leads.
-    if (request.url?.startsWith("/rest/v1/businesses?") && request.url.includes("research_requested_at") && request.url.includes("2026-11-21T10")) {
+    if (request.url?.startsWith("/rest/v1/businesses?") && request.url.includes("research_requested_at") && request.url.includes("2020-01-01T")) {
       const lead = { city: "Dover", region: "Delaware", research_requested_at: "2026-11-21T10:05:00Z", research_at: "2026-11-21T10:09:00Z" };
       response.end(JSON.stringify([
         { ...lead, id: "abcd1111-1111-4111-8111-111111111111", identity: "a".repeat(64), name: "Lead Without Site" },
@@ -98,7 +98,7 @@ test("the built app protects private routes and signs in the configured administ
       ]));
       return;
     }
-    if (request.url?.startsWith("/rest/v1/enrichment_runs?") && request.url.includes("2026-11-21T10")) {
+    if (request.url?.startsWith("/rest/v1/enrichment_runs?") && request.url.includes("2020-01-01T")) {
       response.end(JSON.stringify([{ status: "running", processed: 3, summary: {}, started_at: "2026-11-21T10:06:00Z", finished_at: null, error: null }]));
       return;
     }
@@ -162,7 +162,12 @@ test("the built app protects private routes and signs in the configured administ
     assert.match(html, /aria-current="page" href="\/dashboard"/);
     assert.match(html, />0<\/dd>/);
     const leads = await fetch(base + "/leads", { headers: { Cookie: cookie } });
-    assert.match(await leads.text(), /No leads match this view/);
+    const leadsHtml = (await leads.text()).replaceAll("<!-- -->", "");
+    assert.match(leadsHtml, /No leads match this view/);
+    assert.match(leadsHtml, /What&#x27;s left|What's left/, "the What's left box is shown");
+    assert.match(leadsHtml, /1\. Need deep research/);
+    assert.match(leadsHtml, />To do</);
+    assert.doesNotMatch(leadsHtml, />Saved today</, "Saved today moved into Search and filters");
     const exportResponse = await fetch(base + "/leads/export", { headers: { Cookie: cookie } });
     assert.equal(exportResponse.status, 200);
     const csv = await exportResponse.text();
@@ -188,7 +193,7 @@ test("the built app protects private routes and signs in the configured administ
     assert.match(done, /✉ Done/);
     assert.doesNotMatch(done, /value="ffff1111-1111-4111-8111-111111111111"/, "an emailed lead has no tick box");
     assert.doesNotMatch(done, /Draft emails for selected/, "no bulk actions in the Done view");
-    const research = await (await fetch(base + "/research?since=2026-11-21T10:00:00.000Z&back=%2Fdiscover", { headers: { Cookie: cookie } })).text();
+    const research = await (await fetch(base + "/research?since=2020-01-01T00:00:00.000Z&back=%2Fdiscover", { headers: { Cookie: cookie } })).text();
     const box = (id: string) => new RegExp(`<input[^>]*value="${id}"[^>]*>`).exec(research)?.[0] ?? "";
     assert.match(box("eeee1111-1111-4111-8111-111111111111"), /checked/, "no website found: ticked for you");
     assert.doesNotMatch(box("eeee3333-3333-4333-8333-333333333333"), /checked/, "possible website: left for you to decide");

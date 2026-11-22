@@ -33,7 +33,8 @@ class TermsAndDecisionTest(unittest.TestCase):
         other = {"url": "https://c.example/", "verdict": "unrelated", "reason": "", "claimed": True}
         self.assertEqual(dr.decide([other, owned], {})[0:2], ("website", "https://a.example/"))
         agree = {"https://c.example/": [("Cloudflare x", "own"), ("OpenRouter", "own"), ("Gemini", "unsure")]}
-        self.assertEqual(dr.decide([other], agree)[0], "website", "two judges agree and none disagrees")
+        self.assertNotEqual(dr.decide([other], agree)[0], "website", "AI votes alone do not confirm a page that never names the business")
+        self.assertEqual(dr.decide([{**other, "named": True}], agree)[0], "website", "two judges agree on a site named after the business")
         split = {"https://c.example/": [("Cloudflare x", "own"), ("OpenRouter", "own"), ("Gemini", "not_own")]}
         self.assertEqual(dr.decide([other], split)[0], "unsure", "a disagreement leaves it for a person")
         self.assertEqual(dr.decide([maybe], {})[0], "unsure")
@@ -107,11 +108,11 @@ class ResearchTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(models.calls), 2, "a second search from the contact-details angle")
         self.assertIn('"37hrd@matthewsnetmedia.co.uk"', models.calls[1])
 
-    async def test_judges_can_confirm_a_site_the_page_check_could_not(self):
-        pages = {"afan.example": "<title>Welcome</title><p>Real ales and food in the valley.</p>"}
-        votes = {"https://afan.example/": [("Cloudflare x", "own"), ("OpenRouter", "own"), ("Gemini", "own")]}
-        outcome = await dr.research(FakeModels([search("https://afan.example/"), search()], votes), FakeChecker(pages), BUSINESS)
-        self.assertEqual((outcome["status"], outcome["url"]), ("website", "https://afan.example/"))
+    async def test_judges_can_confirm_a_site_named_after_the_business_that_the_page_check_could_not(self):
+        pages = {"37hrd.example": "<title>Welcome</title><p>Photography in the valley.</p>"}
+        votes = {"https://37hrd.example/": [("Cloudflare x", "own"), ("OpenRouter", "own"), ("Gemini", "own")]}
+        outcome = await dr.research(FakeModels([search("https://37hrd.example/"), search()], votes), FakeChecker(pages), BUSINESS)
+        self.assertEqual((outcome["status"], outcome["url"]), ("website", "https://37hrd.example/"))
 
     async def test_without_google_knowledge_and_name_domains_are_checked(self):
         pages = {"37hrd.co.uk": "<title>37HRD Photography Cardiff</title><p>Call 029 2000 0000</p>"}
@@ -156,6 +157,8 @@ class SaveTest(unittest.TestCase):
             conn.execute("update public.businesses set website_verdict = 'no_website_found' where id = %s", (lead,))
             conn.execute("""insert into public.messages (owner_id, business_id, to_email, subject, body, generated_by, status)
                             values (%s, %s, 'x@example.org', 'Hi', 'Body text long enough', 'template', 'draft')""", (owner, lead))
+            afan = conn.execute("""insert into public.businesses (owner_id, identity, name, country, region, city, category, address, website_status)
+                values (%s, %s, 'Afan Tavern', 'GB', 'Wales', 'Cardiff', 'pub', '', 'unknown') returning id""", (owner, "b" * 64)).fetchone()[0]
 
             due = dr.due_businesses(conn, 10, False)
             self.assertEqual({row["identity"] for row in due}, {"a" * 64, "b" * 64})
@@ -169,10 +172,23 @@ class SaveTest(unittest.TestCase):
                                                   "models": ["m"], "queries": ["q"]})
             places = dict(conn.execute("select name, prospect_status from public.places").fetchall())
             self.assertEqual(places, {"37HRD": "has_website", "Afan Tavern": "likely_prospect"})
-            self.assertEqual(conn.execute("select website_verdict, verified_website from public.businesses").fetchone(), ("owned", "https://37hrd.co.uk/"))
-            self.assertEqual(conn.execute("select status from public.messages").fetchone()[0], "cancelled", "open drafts are cancelled")
-            self.assertEqual(conn.execute("select method, verdict from public.verification_checks").fetchone(), ("deep_research", "official_website"))
+            self.assertIsNone(conn.execute("select 1 from public.businesses where id = %s", (lead,)).fetchone(),
+                              "a lead found to have a website is removed automatically (its draft with it)")
+            self.assertEqual(conn.execute("select count(*) from public.messages").fetchone()[0], 0)
+            self.assertEqual(conn.execute("select review_status, research_at is not null from public.businesses where id = %s", (afan,)).fetchone(),
+                             ("qualified", True), "no website found: qualified automatically and marked researched")
+            self.assertEqual(conn.execute("select method, verdict from public.verification_checks").fetchone(), ("deep_research", "no_official_found"))
             self.assertEqual(conn.execute("select research_status from public.place_checks where identity = %s", ("a" * 64,)).fetchone()[0], "website")
+            emailed = conn.execute("""insert into public.businesses (owner_id, identity, name, country, region, city, category, address, website_status)
+                values (%s, %s, 'Emailed Shop', 'GB', 'Wales', 'Cardiff', 'shop', '', 'unknown') returning id""", (owner, "c" * 64)).fetchone()[0]
+            conn.execute("""insert into public.messages (owner_id, business_id, to_email, subject, body, generated_by, status)
+                            values (%s, %s, 'shop@example.org', 'Hi', 'Body text long enough', 'template', 'draft')""", (owner, emailed))
+            conn.execute("select set_config('leadhunter.send', 'on', false)")
+            conn.execute("update public.messages set status = 'sent', approved_at = now(), sent_at = now() where business_id = %s", (emailed,))
+            conn.execute("select set_config('leadhunter.send', 'off', false)")
+            dr.save(conn, {"identity": "c" * 64}, {"status": "website", "url": "https://shop.example/", "note": "x", "models": [], "queries": []})
+            self.assertEqual(conn.execute("select website_verdict from public.businesses where id = %s", (emailed,)).fetchone()[0], "owned",
+                             "a lead you already emailed is kept as a record")
             self.assertEqual(dr.due_businesses(conn, 10, False), [], "researched businesses are not repeated")
 
 
@@ -183,7 +199,9 @@ class RepairLeadsTest(unittest.TestCase):
 
         owner = "cccc9999-1111-4111-8111-111111111111"
         with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:
-            conn.execute("delete from public.businesses where name = 'Repair Cafe'")
+            conn.execute("delete from public.messages")
+            conn.execute("delete from public.verification_checks")
+            conn.execute("delete from public.businesses")
             conn.execute("delete from public.places where name = 'Repair Cafe'")
             conn.execute("delete from public.datasets where region = 'us-repair'")
             conn.execute("insert into auth.users (id) values (%s) on conflict do nothing", (owner,))
@@ -340,6 +358,10 @@ class DirectoryPagesTest(unittest.IsolatedAsyncioTestCase):
         business = {**BUSINESS, "name": "D&J Nails Salon", "city": "Seminole", "country": "US", "phone": "+1 432 555 0100", "email": None}
         outcome = await dr.research(FakeModels([], can_search=False), self.Checker(pages), business, self.Web([], panel=booking))
         self.assertEqual(outcome["status"], "none")
+
+    def test_ai_votes_alone_do_not_confirm_a_differently_named_site_that_never_names_the_business(self):
+        page = {"url": "https://seriouslyvegan.us/", "verdict": "unrelated", "reason": "No matching name.", "named": False, "claimed": True}
+        self.assertNotEqual(dr.decide([page], {page["url"]: [("Cloudflare x", "own"), ("Gemini", "own")]})[0], "website")
 
 
 if __name__ == "__main__":

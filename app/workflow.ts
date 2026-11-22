@@ -321,6 +321,8 @@ export async function createDraft(form: FormData) {
   const email = z.email().safeParse(field(form, "email").toLowerCase());
   if (!id.success) return go("/leads", "Invalid lead.", "error");
   if (!email.success) return go("/leads/" + id.data, "Choose a recorded email address first.", "error");
+  const { data: researched } = await db.from("businesses").select("research_at").eq("id", id.data).maybeSingle();
+  if (!researched?.research_at) return go("/leads/" + id.data, "Not drafted: run Deep research on this lead first, so you never email a business that already has a website.", "error");
   const confirmed = await confirmedWebsite(db, id.data);
   if (confirmed) return go("/leads/" + id.data, `Not drafted: you confirmed this business has an official website (${confirmed}), so the new-website offer does not apply.`, "error");
   const duplicate = await outreachConflict(db, id.data, email.data, "draft");
@@ -666,15 +668,17 @@ async function carryOverEvidence(db: Db, places: Place[]): Promise<boolean> {
   const contacts: Record<string, unknown>[] = [];
   const checks: Record<string, unknown>[] = [];
   // Collected and sent in one request at the end: Cloudflare allows only about 50 requests per page.
-  const changes: { id: string; verdict: string | null; url: string | null; checked_at: string | null; closed: boolean }[] = [];
+  const changes: { id: string; verdict: string | null; url: string | null; checked_at: string | null; closed: boolean;
+    research_at: string | null; research_status: string | null }[] = [];
   for (const place of places) {
     const lead = byIdentity.get(place.identity);
     if (!lead) continue;
     const verdict = prospectToVerdict[place.prospect_status];
     const closed = place.prospect_status === "closed" && lead.review_status === "new";
-    if ((verdict && lead.website_verdict === "unchecked") || closed) {
+    // The deep-research result comes along too: researched with no website found means qualified, ready to draft.
+    if ((verdict && lead.website_verdict === "unchecked") || closed || place.research_at) {
       changes.push({ id: lead.id, verdict: verdict && lead.website_verdict === "unchecked" ? verdict : null, url: place.web_url,
-        checked_at: place.web_checked_at, closed });
+        checked_at: place.web_checked_at, closed, research_at: place.research_at, research_status: place.research_status });
     }
     if (verdict && lead.website_verdict === "unchecked") {
       checks.push({ owner_id: owner(), business_id: lead.id, kind: "website", method: "bulk_check", url: place.web_url, verdict: verdict.slice(0, 40),
@@ -844,13 +848,14 @@ export async function draftBatch(ids: string[]): Promise<BatchResult> {
   const result: BatchResult = { done: 0, skipped: [] };
   for (const id of batchIds(ids, draftStepSize)) {
     const [{ data: lead }, { data: contacts }, { count: open }] = await Promise.all([
-      db.from("businesses").select("name,review_status,email").eq("id", id).maybeSingle(),
+      db.from("businesses").select("name,review_status,email,research_at").eq("id", id).maybeSingle(),
       db.from("business_contacts").select("value,status").eq("business_id", id).eq("kind", "email").neq("status", "rejected"),
       db.from("messages").select("id", { count: "exact", head: true }).eq("business_id", id).in("status", ["draft", "approved", "sending", "sent"]),
     ]);
     const name = lead?.name ?? "Unknown lead";
     if (!lead) { result.skipped.push({ name, reason: "not found" }); continue; }
     if (["poor_fit", "do_not_contact"].includes(lead.review_status)) { result.skipped.push({ name, reason: "marked " + lead.review_status.replaceAll("_", " ") }); continue; }
+    if (!lead.research_at) { result.skipped.push({ name, reason: "deep research it first" }); continue; }
     if (open) { result.skipped.push({ name, reason: "already has an email" }); continue; }
     const rank = (status: string) => ["confirmed", "corroborated", "source_listed"].indexOf(status);
     let email = (contacts ?? []).filter((contact) => rank(contact.status) >= 0).sort((a, b) => rank(a.status) - rank(b.status))[0]?.value;
@@ -1064,4 +1069,15 @@ export async function retryFailed() {
   return go("/outreach?status=approved", count
     ? `${count} failed email${count === 1 ? " is" : "s are"} back in the queue. Press "Send all approved" (one every 15 seconds; keep the page open).`
     : "No failed emails could be retried (their addresses already received an email or unsubscribed).");
+}
+
+// "Deep research all": every lead still to do that has never been deep-researched (up to 200 at a time).
+export async function researchUnresearched() {
+  const db = await requireAdmin(true);
+  const { data } = await db.from("businesses").select("id").is("research_at", null).eq("stage", "prospect")
+    .not("review_status", "in", "(poor_fit,do_not_contact)").limit(200);
+  const form = new FormData();
+  for (const row of data ?? []) form.append("ids", row.id);
+  form.set("return", "/leads");
+  return researchLeads(form);
 }
