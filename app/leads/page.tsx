@@ -9,7 +9,7 @@ import { reviewLabels, stageLabels } from "../labels";
 import { SelectAll } from "../components/select-all";
 import { PersistentSelection } from "../components/persistent-selection";
 import { Shell } from "../shell";
-import { bulkUpdate, clearLeads, draftBatch, researchLeads, researchUnresearched } from "../workflow";
+import { bulkUpdate, clearLeads, researchLeads, researchUnresearched } from "../workflow";
 import { ConfirmButton } from "../components/confirm-button";
 import { BatchRunner } from "../components/batch-runner";
 import { BackgroundWork } from "../components/background-work";
@@ -94,7 +94,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
           <form action={researchUnresearched}><button className="small">🔎 Deep research all {Math.min(needResearch.count ?? 0, 200)}</button></form>)}
         {(possible.count ?? 0) > 0 && row("Possible website: check yourself", possible.count ?? 0, "/leads?step=possible", null)}
         {row("2. Ready to draft", readyCount.count ?? 0, (readyCount.count ?? 0) > 0 ? "/leads?step=draft" : null, (readyCount.count ?? 0) > 0 &&
-          <BatchRunner label={`✉ Draft all ${(ready.data ?? []).length}`} busyLabel="Drafting" ids={(ready.data ?? []).map((lead) => lead.id)} run={draftBatch} size={3}
+          <BatchRunner label={`✉ Draft all ${(ready.data ?? []).length}`} busyLabel="Drafting" ids={(ready.data ?? []).map((lead) => lead.id)} job="draft" size={3}
             className="small" next={{ href: "/outreach?status=draft", label: "Review the drafts →" }} confirm="Write email drafts for {n} lead(s)?" />)}
         {row("3. Drafts waiting for your approval", drafts.count ?? 0, (drafts.count ?? 0) > 0 ? "/outreach?status=draft" : null, null)}
         {row("4. Approved, waiting to send", <>{approved.count ?? 0} <span className="font-normal">· {quotaText(quota)}</span></>,
@@ -139,7 +139,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
         </div>
         <div className="actions">
           <button formAction={researchLeads} className="secondary" title="AI models search Google for each lead's own website">🔎 Deep research</button>
-          <BatchRunner label="✉ Draft emails" busyLabel="Drafting" name="ids" run={draftBatch} size={3} next={{ href: "/outreach?status=draft", label: "Review the drafts →" }}
+          <BatchRunner label="✉ Draft emails" busyLabel="Drafting" name="ids" job="draft" size={3} next={{ href: "/outreach?status=draft", label: "Review the drafts →" }}
             confirm="Write email drafts for {n} lead(s)? Leads not yet deep-researched, without an email or with a website are skipped." />
           <ConfirmButton formAction={clearLeads} name="mode" value="selected" question="Remove the ticked leads from My leads? Leads you already emailed are kept.">Remove</ConfirmButton>
         </div>

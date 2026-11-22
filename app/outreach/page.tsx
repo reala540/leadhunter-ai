@@ -9,7 +9,7 @@ import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
 import { ConfirmButton } from "../components/confirm-button";
-import { approveBatch, approveMessage, cancelMessage, checkReplies, clearMessages, regenerateDraft, retryFailed, sendApproved, sendBatch, updateDraft } from "../workflow";
+import { approveMessage, cancelMessage, checkReplies, clearMessages, regenerateDraft, retryFailed, sendApproved, updateDraft } from "../workflow";
 import { BatchRunner } from "../components/batch-runner";
 import { SelectAll } from "../components/select-all";
 
@@ -47,8 +47,8 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     <section className="panel space-y-3">
       <p>Gmail: {settings.data?.gmail_address ? <strong>{settings.data.gmail_address}</strong> : <Link href="/settings">not connected</Link>} · {quotaText(quota)}</p>
       <div className="actions">
-      <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" run={sendBatch}
-        confirm="Send all approved emails now from your Gmail? They go out one every 15 seconds (so Gmail never blocks them); keep this page open. Sending stops at today's limit." />
+      <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" job="send"
+        confirm="Send all approved emails now from your Gmail? They go out one every 15 seconds (so Gmail never blocks them); keep this browser tab open (you can move to other pages). Sending stops at today's limit." />
       {(failed.count ?? 0) > 0 && <form action={retryFailed}><button className="secondary">Retry {failed.count} failed email{failed.count === 1 ? "" : "s"}</button></form>}
       <form action={checkReplies}><Submit label="Check for replies" pendingLabel="Checking…" /></form>
       </div>
@@ -106,7 +106,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       <form className="panel overflow-x-auto">
       {messages.data.some((row) => !["sent", "sending"].includes(row.status)) && <div className="mb-3 space-y-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div className="actions"><SelectAll name="msgs" />
-          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" run={approveBatch} size={4}
+          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" job="approve" size={4}
             confirm="Approve {n} draft(s)? Read them first — approved emails can be sent right away." />}</div>
         <div className="actions">
           <span className="text-sm font-semibold">Clear:</span>
