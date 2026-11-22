@@ -310,7 +310,8 @@ class DirectoryPagesTest(unittest.IsolatedAsyncioTestCase):
     async def test_google_panel_pointing_to_a_mall_page_is_not_a_website(self):
         mall = "https://discoverydistrictdallas.com/restaurant/cowboy-chow/"
         pages = {mall: "<title>Cowboy Chow | Discovery District</title><p>Call (214) 555-0100. Dallas</p>",
-                 "https://discoverydistrictdallas.com/": "<title>Discovery District Dallas</title><p>Shops and dining</p>"}
+                 # the mall's homepage lists its restaurants, Cowboy Chow included
+                 "https://discoverydistrictdallas.com/": "<title>Discovery District Dallas</title><p>Dining: Cowboy Chow, Taco Joint</p>"}
         business = {**BUSINESS, "name": "Cowboy Chow", "city": "Dallas", "country": "US", "phone": "+1 214 555 0100", "email": None}
         outcome = await dr.research(FakeModels([], can_search=False), self.Checker(pages), business, self.Web([], panel=mall))
         self.assertEqual(outcome["status"], "none")
@@ -320,6 +321,17 @@ class DirectoryPagesTest(unittest.IsolatedAsyncioTestCase):
         votes = {page["url"]: [("Cloudflare x", "own"), ("OpenRouter", "unsure")]}
         self.assertEqual(dr.decide([page], votes)[0], "website")
         self.assertEqual(dr.decide([page], {page["url"]: [("Cloudflare x", "own"), ("Gemini", "not_own")]})[0], "unsure")
+
+    def test_blocked_site_named_after_the_business_and_returned_by_google_is_a_website(self):
+        page = {"url": "https://www.coopersbbq.com/", "verdict": "unreachable", "reason": "HTTP 403", "named": True, "from_google": True, "claimed": False}
+        self.assertEqual(dr.decide([page], {})[0], "website")
+        guessed = {**page, "from_google": False, "claimed": True}
+        self.assertEqual(dr.decide([guessed], {})[0], "unsure", "only an AI guessed it: a person checks")
+
+    def test_named_site_with_little_text_counts_when_an_ai_agrees(self):
+        page = {"url": "https://www.cuantostacosaustin.com/", "verdict": "unrelated", "reason": "The domain contains the business name.", "named": True}
+        self.assertEqual(dr.decide([page], {page["url"]: [("Cloudflare x", "own"), ("OpenRouter", "unsure")]})[0], "website")
+        self.assertEqual(dr.decide([page], {page["url"]: [("OpenRouter", "unsure")]})[0], "none")
 
 
 if __name__ == "__main__":

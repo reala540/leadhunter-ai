@@ -428,10 +428,15 @@ def decide(pages: list[dict], votes: dict[str, list[tuple[str, str]]]) -> tuple[
     for page in pages:
         answers = [answer for _, answer in votes.get(page["url"], [])]
         own, against = answers.count("own"), answers.count("not_own")
-        # A web address made from the business name, a page that names it, and an AI check agreeing with none against.
-        if page.get("named") and page["verdict"] == "ambiguous" and own >= 1 and against == 0:
+        # A web address made from the business name that loads, with an AI check agreeing and none against.
+        if page.get("named") and page["verdict"] in ("ambiguous", "unrelated") and own >= 1 and against == 0:
             names = ", ".join(name for name, answer in votes[page["url"]] if answer == "own")
-            return "website", page["url"], f"The web address is the business's name and the page names it; an AI check agrees ({names}). " + page.get("reason", "")
+            return "website", page["url"], f"The web address is the business's name; an AI check agrees ({names}). " + page.get("reason", "")
+        # A web address made from the business name that Google returned for the business, but that blocks automated visits.
+        if page.get("named") and page.get("from_google") and page["verdict"] == "unreachable" and against == 0 \
+                and re.search(r"HTTP (401|403|406|429|503)|robots", page.get("reason", "")):
+            return "website", page["url"], "Google returns this web address for the business and it is made from the business's name " \
+                "(the site blocks automated visits, so its pages were not read)."
         if own >= 2 and against == 0:
             names = ", ".join(name for name, answer in votes[page["url"]] if answer == "own")
             return "website", page["url"], f"{own} AI checks agree it is the business's website ({names}). " + page.get("reason", "")
@@ -454,12 +459,19 @@ async def site_is_about(checker: webcheck.Checker, business: dict, page: dict) -
     front = homepage(page["url"])
     try:
         home = await asyncio.wait_for(checker.fetch(front, business.get("country", "US")), 30)
-        about = name_share(business["name"], home.title + " " + home.text[:1500]) >= 0.67
+        # The homepage's title must be about the business. Not its text: a mall or directory homepage lists many shops.
+        distinctive = "".join(token for token in webcheck.slug_tokens(business["name"]) if token not in webcheck.GENERIC_WORDS)
+        title = re.sub(r"[^a-z0-9]", "", home.title.lower())
+        about = name_share(business["name"], home.title) >= 0.67 or (len(distinctive) >= 4 and distinctive in title)
     except Exception:  # noqa: BLE001 - homepage unreadable: cannot show the site is the business's own
         about = False
     if not about:
         page["verdict"] = "listing"
         page["reason"] = "A page on another website that lists the business (its homepage is not about this business)."
+
+
+def panel_hosts(google: list[dict]) -> set[str]:
+    return {host_of(outcome["panel"]) for outcome in google if outcome.get("panel")}
 
 
 def homepage(url: str) -> str:
@@ -582,8 +594,10 @@ async def research(models: Models, checker: webcheck.Checker, business: dict, we
     # A page on a site whose address is not made from the business name only counts if that site's homepage is about
     # this business: rules out directories, blogs, malls and booking sites.
     # This applies to the website in Google's business panel too: some businesses list a mall, booking or directory page.
+    google_hosts = {host_of(r["url"]) for outcome in google for r in outcome["results"]} | panel_hosts(google)
     for page in pages:
         page["named"] = address_names_business(business["name"], page["url"])
+        page["from_google"] = host_of(page["url"]) in google_hosts
     await asyncio.gather(*(site_is_about(checker, business, page) for page in pages
                            if page["verdict"] in ("owned", "ambiguous") and not page["named"]))
     claimed_hosts = {host_of(url) for url in claimed}
@@ -593,7 +607,7 @@ async def research(models: Models, checker: webcheck.Checker, business: dict, we
     votes: dict[str, list[tuple[str, str]]] = {}
     if not any(page["verdict"] == "owned" for page in pages):
         to_judge = [page for page in pages if page["verdict"] == "ambiguous"
-                    or (page["claimed"] and page["verdict"] not in ("unreachable", "listing", "parked", "third_party"))][:3]
+                    or ((page["claimed"] or page.get("named")) and page["verdict"] not in ("unreachable", "listing", "parked", "third_party"))][:3]
         notes = " ".join(search["evidence"] for search in searches)
         results = await asyncio.gather(*(models.judges(business, page["url"], page["evidence"] + (" What Google search said: " + notes if notes else "") +
                                                        (" Google result for this site: " + snippets[host_of(page["url"])] if host_of(page["url"]) in snippets else ""))
@@ -748,7 +762,7 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
 
         await asyncio.gather(*(one(business) for business in businesses))
         summary = {**dict(stats), "models": {**dict(models.used), **{name + " (search)": count for name, count in web.used.items()}},
-                   "google_search": bool(models.searchers) or bool(web.used), "searches_reused": web.cache_hits}
+                   "google_search": bool(models.searchers) or bool(web.used) or bool(web.cache_hits), "searches_reused": web.cache_hits}
         if stop.is_set():
             summary["stopped"] = "Free Google searches used up for today"
         conn.execute("update public.enrichment_runs set status = 'completed', processed = %s, summary = %s, finished_at = now() where id = %s",
