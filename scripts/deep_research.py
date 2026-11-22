@@ -462,7 +462,11 @@ async def site_is_about(checker: webcheck.Checker, business: dict, page: dict) -
         # The homepage's title must be about the business. Not its text: a mall or directory homepage lists many shops.
         distinctive = "".join(token for token in webcheck.slug_tokens(business["name"]) if token not in webcheck.GENERIC_WORDS)
         title = re.sub(r"[^a-z0-9]", "", home.title.lower())
-        about = name_share(business["name"], home.title) >= 0.67 or (len(distinctive) >= 4 and distinctive in title)
+        # Common words (nails, salon, cafe...) prove nothing: a booking site's title is full of them.
+        words = [token for token in webcheck.name_tokens(business["name"]) if token not in webcheck.GENERIC_WORDS]
+        whole = re.sub(r"[^a-z0-9]", "", business["name"].lower())
+        about = (bool(words) and sum(1 for word in words if word in title) / len(words) >= 0.67) \
+            or (len(distinctive) >= 4 and distinctive in title) or (len(whole) >= 4 and whole in title)
     except Exception:  # noqa: BLE001 - homepage unreadable: cannot show the site is the business's own
         about = False
     if not about:

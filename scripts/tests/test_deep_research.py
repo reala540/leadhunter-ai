@@ -333,6 +333,14 @@ class DirectoryPagesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dr.decide([page], {page["url"]: [("Cloudflare x", "own"), ("OpenRouter", "unsure")]})[0], "website")
         self.assertEqual(dr.decide([page], {page["url"]: [("OpenRouter", "unsure")]})[0], "none")
 
+    async def test_booking_site_with_a_title_full_of_common_words_is_a_listing(self):
+        booking = "https://belliata.com/v/dj-nails-salon-seminole-tx-l8362-d128223"
+        pages = {booking: "<title>D&J Nails Salon - Seminole TX</title><p>Call (432) 555-0100. Seminole</p>",
+                 "https://belliata.com/": "<title>Belliata | Book Nails Salon and Spa Appointments</title><p>Find a salon</p>"}
+        business = {**BUSINESS, "name": "D&J Nails Salon", "city": "Seminole", "country": "US", "phone": "+1 432 555 0100", "email": None}
+        outcome = await dr.research(FakeModels([], can_search=False), self.Checker(pages), business, self.Web([], panel=booking))
+        self.assertEqual(outcome["status"], "none")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
