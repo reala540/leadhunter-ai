@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireAdmin } from "../../lib/auth";
 import { countryRules } from "../../lib/eligibility";
 import { closingLine, formatEmailBody } from "../../lib/outreach";
+import { quotaText, sendingQuota } from "../../lib/quota";
 import { Submit } from "../discover/submit";
 import { Flash } from "../flash";
 import { day } from "../labels";
@@ -14,7 +15,6 @@ import { SelectAll } from "../components/select-all";
 
 export const maxDuration = 60;
 const statusLabels = { draft: "Drafts", approved: "Ready to send", sent: "Sent", sending: "Sending", failed: "Failed", cancelled: "Cancelled" };
-const sinceYesterday = () => new Date(Date.now() - 86_400_000).toISOString();
 const statuses = ["draft", "approved", "sent", "sending", "failed", "cancelled"] as const;
 
 export default async function Outreach({ searchParams }: { searchParams: Promise<{ message?: string; status?: string; error?: string; notice?: string; page?: string }> }) {
@@ -27,14 +27,16 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const pageSize = 50;
   let list = db.from("messages").select("id,subject,to_email,status,generated_by,created_at,sent_at,replied_at,businesses(name)", { count: "exact" }).order("created_at", { ascending: false }).order("id").range((page - 1) * pageSize, page * pageSize - 1);
   if (status) list = list.eq("status", status);
-  const since = sinceYesterday();
-  const [messages, selected, settings, sentToday, failed] = await Promise.all([
+  const [messages, selected, settings, quota, failed, statusRows] = await Promise.all([
     list,
     selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
     db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address").maybeSingle(),
-    db.from("messages").select("id", { count: "exact", head: true }).in("status", ["sending", "sent"]).gte("sent_at", since),
+    sendingQuota(db),
     db.from("messages").select("id", { count: "exact", head: true }).eq("status", "failed"),
+    db.from("messages").select("status").limit(10000),
   ]);
+  const statusCounts: Record<string, number> = {};
+  for (const row of statusRows.data ?? []) statusCounts[row.status] = (statusCounts[row.status] ?? 0) + 1;
   const message = selected?.data;
   const business = message?.businesses as unknown as { name: string; country: keyof typeof countryRules; website_verdict?: string } | null;
   const eligibility = message?.eligibility as { blockers?: string[]; warnings?: string[]; checked_at?: string } | undefined;
@@ -42,12 +44,14 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   return <Shell>
     <h1>Emails</h1>
     <Flash error={params.error} notice={params.notice} />
-    <section className="panel flex flex-wrap items-center gap-4">
-      <p>Gmail: {settings.data?.gmail_address ? <strong>{settings.data.gmail_address}</strong> : <Link href="/settings">not connected</Link>} · {sentToday.count ?? "Unavailable"}/{limit} sent in the last 24 hours</p>
+    <section className="panel space-y-3">
+      <p>Gmail: {settings.data?.gmail_address ? <strong>{settings.data.gmail_address}</strong> : <Link href="/settings">not connected</Link>} · {quotaText(quota)}</p>
+      <div className="actions">
       <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" run={sendBatch}
         confirm="Send all approved emails now from your Gmail? They go out one every 15 seconds (so Gmail never blocks them); keep this page open. Sending stops at today's limit." />
       {(failed.count ?? 0) > 0 && <form action={retryFailed}><button className="secondary">Retry {failed.count} failed email{failed.count === 1 ? "" : "s"}</button></form>}
       <form action={checkReplies}><Submit label="Check for replies" pendingLabel="Checking…" /></form>
+      </div>
     </section>
 
     {selected?.error && <p role="alert" className="notice">The message could not be loaded. Refresh to retry.</p>}
@@ -96,7 +100,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     </section>}
 
     <nav aria-label="Message status" className="flex flex-wrap gap-4">
-      <Link href="/outreach" aria-current={!status ? "page" : undefined}>All</Link>{statuses.map((value) => <Link key={value} aria-current={status === value ? "page" : undefined} href={"/outreach?status=" + value}>{statusLabels[value]}</Link>)}
+      <Link href="/outreach" aria-current={!status ? "page" : undefined}>All</Link>{statuses.map((value) => <Link key={value} aria-current={status === value ? "page" : undefined} href={"/outreach?status=" + value}>{statusLabels[value]} ({statusCounts[value] ?? 0})</Link>)}
     </nav>
     {messages.error ? <p role="alert" className="notice">Messages could not be loaded.</p> : messages.data.length ?
       <form className="panel overflow-x-auto">
@@ -113,12 +117,14 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
         <p className="text-sm">Tip: open a draft to read or edit it before approving. Sent emails are never deleted — they are your record of who was contacted.</p>
       </div>}
       <p className="mb-3 text-sm">Showing {(page - 1) * pageSize + 1}–{(page - 1) * pageSize + messages.data.length} of {messages.count ?? "an unknown number of"} messages.</p><table className="w-full text-sm">
-        <thead><tr><th><span className="sr-only">Select</span></th><th>Subject</th><th>Business</th><th>Recipient</th><th>Status</th><th>Sent</th><th>Reply</th></tr></thead>
+        <thead><tr><th><span className="sr-only">Select</span></th><th>Subject</th><th>Business</th><th>Recipient</th><th>Status</th><th>Sent</th><th>Reply</th><th><span className="sr-only">Open</span></th></tr></thead>
         <tbody>{messages.data.map((row) => <tr key={row.id}>
           <td>{!["sent", "sending"].includes(row.status) && <input type="checkbox" name="msgs" value={row.id} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.subject} />}</td>
-          <th scope="row"><Link href={"/outreach?message=" + row.id}>{row.subject}</Link> <Link className="button small secondary ml-2" href={"/outreach?message=" + row.id}>Open</Link></th>
-          <td>{(row.businesses as unknown as { name: string } | null)?.name}</td><td>{row.to_email}</td><td>{row.status}</td>
+          <th scope="row"><Link href={"/outreach?message=" + row.id}>{row.subject}</Link></th>
+          <td>{(row.businesses as unknown as { name: string } | null)?.name}</td><td>{row.to_email}</td>
+          <td>{statusLabels[row.status as keyof typeof statusLabels]?.replace(/s$/, "") ?? row.status}</td>
           <td>{row.sent_at ? day(row.sent_at) : "—"}</td><td>{row.replied_at ? day(row.replied_at) : "—"}</td>
+          <td><Link className="button small" href={"/outreach?message=" + row.id}>Open</Link></td>
         </tr>)}</tbody></table></form> : <p className="panel">{status || page > 1 ? "No messages on this page." : <>No messages yet. Open a qualified lead and choose <strong>Draft an email</strong>.</>}</p>}
     {!messages.error && <nav aria-label="Message pages" className="flex gap-4">
       {page > 1 && <Link className="button secondary" href={"/outreach?" + new URLSearchParams({ status, page: String(page - 1) })}>Previous page</Link>}

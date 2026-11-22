@@ -3,6 +3,7 @@ import { requireAdmin } from "../../lib/auth";
 import { applyLeadFilters, applyStep, batchIds, isDone, orderLeads, parseLeadFilters } from "../../lib/lead-filters";
 import { websiteEvidenceLabels } from "../../lib/locations";
 import { verdictLabels } from "../../lib/verify";
+import { quotaText, sendingQuota } from "../../lib/quota";
 import { Flash } from "../flash";
 import { reviewLabels, stageLabels } from "../labels";
 import { SelectAll } from "../components/select-all";
@@ -13,7 +14,6 @@ import { BatchRunner } from "../components/batch-runner";
 
 const pageSize = 50;
 type Params = { done?: string; pick?: string; batch?: string; saved?: string; back?: string; region?: string; source?: string; q?: string; verdict?: string; review?: string; stage?: string; step?: string; page?: string; sort?: string; country?: string; city?: string; email?: string; error?: string; notice?: string };
-const dayAgo = () => new Date(Date.now() - 86_400_000).toISOString();
 const stepTitles: Record<string, string> = { research: "Need deep research", possible: "Possible website: check yourself", draft: "Ready to draft", call: "No email: call or message instead" };
 
 export default async function Leads({ searchParams }: { searchParams: Promise<Params> }) {
@@ -27,8 +27,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   // "What's left": the leads still to do (not emailed, not marked Not a fit / Do not contact), by step.
   const head = { count: "exact", head: true } as const;
   const todo = () => db.from("lead_list").select("id", head).eq("stage", "prospect").not("review_status", "in", "(poor_fit,do_not_contact)");
-  const since = dayAgo();
-  const [onlyIds, doneCount, needResearch, possible, readyCount, ready, byPhone, bySocial, drafts, approved, sentToday, settings] = await Promise.all([
+  const [onlyIds, doneCount, needResearch, possible, readyCount, ready, byPhone, bySocial, drafts, approved, quota] = await Promise.all([
     batchIds(db, filters.batch, filters.pick),
     db.from("lead_list").select("id", head).or("stage.neq.prospect,review_status.in.(poor_fit,do_not_contact)"),
     applyStep(todo(), "research"),
@@ -39,11 +38,8 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
     applyStep(todo(), "call").eq("has_phone", false).eq("has_social", true),
     db.from("messages").select("id", head).eq("status", "draft"),
     db.from("messages").select("id", head).eq("status", "approved"),
-    db.from("messages").select("id", head).in("status", ["sending", "sent"]).gte("sent_at", since),
-    db.from("owner_settings").select("daily_limit").maybeSingle(),
+    sendingQuota(db),
   ]);
-  const limit = settings.data?.daily_limit ?? 50;
-  const left = Math.max(0, limit - (sentToday.count ?? 0));
 
   const filtered = applyLeadFilters(db.from("lead_list").select("id,name,city,region,country,website_verdict,review_status,stage,email,phone,research_at", { count: "exact" }), filters);
   const query = onlyIds ? filtered.in("id", onlyIds) : filtered;
@@ -91,7 +87,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
             <BatchRunner label={`✉ Draft all ${(ready.data ?? []).length}`} busyLabel="Drafting" ids={(ready.data ?? []).map((lead) => lead.id)} run={draftBatch} size={3}
               className="small" next={{ href: "/outreach?status=draft", label: "Review the drafts →" }} confirm="Write email drafts for {n} lead(s)?" /></div>)}
         {row("3. Drafts waiting for your approval", drafts.count ?? 0, (drafts.count ?? 0) > 0 && <Link className="button small" href="/outreach?status=draft">Review</Link>)}
-        {row("4. Approved, waiting to send", <>{approved.count ?? 0} <span className="font-normal">· {left} of {limit} left today</span></>,
+        {row("4. Approved, waiting to send", <>{approved.count ?? 0} <span className="font-normal">· {quotaText(quota)}</span></>,
           (approved.count ?? 0) > 0 && <Link className="button small" href="/outreach">Send</Link>)}
         {((byPhone.count ?? 0) + (bySocial.count ?? 0)) > 0 && row("No email: call or message instead",
           `${byPhone.count ?? 0} by phone · ${bySocial.count ?? 0} on social media`, <Link className="button small secondary" href="/leads?step=call">See them</Link>)}
