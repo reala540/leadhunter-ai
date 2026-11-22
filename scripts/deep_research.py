@@ -43,6 +43,7 @@ import aiohttp
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import webcheck  # noqa: E402
+from web_search import WebSearch, prune_cache  # noqa: E402
 from notify import telegram  # noqa: E402
 
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
@@ -443,9 +444,51 @@ def decide(pages: list[dict], votes: dict[str, list[tuple[str, str]]]) -> tuple[
     return "none", None, f"No official website found in this search ({checked} site{'s' if checked != 1 else ''} checked)."
 
 
-async def research(models: Models, checker: webcheck.Checker, business: dict) -> dict | None:
+def name_share(name: str, text: str) -> float:
+    tokens = webcheck.name_tokens(name)
+    lowered = (text or "").lower()
+    return sum(1 for token in tokens if token in lowered) / len(tokens) if tokens else 0.0
+
+
+async def search_google(web: WebSearch | None, business: dict) -> list[dict]:
+    """Google search through the search services: the business name and town first; if that finds nothing of its own,
+    a second search for its phone number or email (which often turns up the website listing them). At most 2 searches."""
+    if not web or not web.available():
+        return []
+    name, city, region = business["name"], business.get("city") or "", business.get("region") or ""
+    queries = [" ".join(f'"{name}" {city} {region}'.split())]
+    follow = f'"{business["phone"]}"' if business.get("phone") else f'"{business["email"]}"' if business.get("email") else \
+        " ".join(f'{name} {city} {(business.get("category") or "").replace("_", " ")} website'.split())
+    def found_own(outcome: dict) -> bool:
+        return bool(outcome.get("panel")) or any(not webcheck.is_third_party(host_of(r["url"])) and name_share(name, r["title"] + " " + r["url"]) >= 0.5
+                                                 for r in outcome["results"])
+
+    outcomes = []
+    for query in queries + [follow]:
+        if any(found_own(outcome) for outcome in outcomes):
+            break  # the first search already found a likely site of its own: save the second
+        outcome = await web.search(query, business.get("country", "US"))
+        if outcome:
+            outcomes.append({**outcome, "query": query})
+    return outcomes
+
+
+async def research(models: Models, checker: webcheck.Checker, business: dict, web: WebSearch | None = None) -> dict | None:
     """Research one business. None means no AI model could help right now (nothing is recorded)."""
     first_terms, second_terms = search_terms(business)
+    google = await search_google(web, business)
+    # Google's business panel website, and search results whose title or address names the business, are leads to check.
+    found_claimed = [clean_url(outcome["panel"]) for outcome in google if outcome.get("panel")]
+    found_other: list[str] = []
+    snippets: dict[str, str] = {}
+    for outcome in google:
+        for result in outcome["results"]:
+            url = clean_url(result["url"])
+            if not url or webcheck.is_third_party(host_of(url)):
+                continue
+            snippets.setdefault(host_of(url), f'{result["title"]} — {result["snippet"]}')
+            (found_claimed if name_share(business["name"], result["title"] + " " + url) >= 0.5 else found_other).append(url)
+    found_claimed = [url for url in found_claimed if url]
     searches = []
     if models.searchers:
         try:
@@ -459,11 +502,11 @@ async def research(models: Models, checker: webcheck.Checker, business: dict) ->
                     searches.append(second)
         except OutOfSearches:
             pass
-    suggestions = [] if searches else await models.suggest(business)
-    if not searches and not suggestions and not models.thinkers():
+    suggestions = [] if searches or found_claimed else await models.suggest(business)
+    if not searches and not suggestions and not google and not models.thinkers():
         return None
-    claimed = [url for search in searches for url in [search["own"], *search["possible"]] if url] + [url for url, _ in suggestions]
-    candidates = list(dict.fromkeys(claimed + [url for search in searches for url in search["sources"]]))
+    claimed = [url for search in searches for url in [search["own"], *search["possible"]] if url] + [url for url, _ in suggestions] + found_claimed
+    candidates = list(dict.fromkeys(claimed + [url for search in searches for url in search["sources"]] + found_other[:4]))
     listed = [business.get("website"), *(business.get("overture_websites") or [])]
     candidates += [url for url in (clean_url(value) for value in listed if value) if url]
     domain = email_domain(business.get("email"))
@@ -488,14 +531,20 @@ async def research(models: Models, checker: webcheck.Checker, business: dict) ->
     if not any(page["verdict"] == "owned" for page in pages):
         to_judge = [page for page in pages if page["verdict"] == "ambiguous" or (page["claimed"] and page["verdict"] != "unreachable")][:3]
         notes = " ".join(search["evidence"] for search in searches)
-        results = await asyncio.gather(*(models.judges(business, page["url"], page["evidence"] + (" What Google search said: " + notes if notes else ""))
+        results = await asyncio.gather(*(models.judges(business, page["url"], page["evidence"] + (" What Google search said: " + notes if notes else "") +
+                                                       (" Google result for this site: " + snippets[host_of(page["url"])] if host_of(page["url"]) in snippets else ""))
                                          for page in to_judge))
         votes = {page["url"]: result for page, result in zip(to_judge, results)}
     status, url, note = decide(list(pages), votes)
-    how = "Google search" if searches else "AI knowledge and website checks (Google search unavailable)"
-    return {"status": status, "url": url, "note": (note + f" Method: {how}.")[:1000],
+    providers = {"serper": "Serper", "serpapi": "SerpApi", "tavily": "Tavily"}
+    how = "Google search" if searches else \
+        "Google search via " + " and ".join(sorted({providers.get(o["provider"], o["provider"]) for o in google})) + " plus website checks" if google else \
+        "AI knowledge and website checks (Google search unavailable)"
+    others = sorted({host_of(r["url"]) for o in google for r in o["results"] if webcheck.is_third_party(host_of(r["url"]))})[:5]
+    return {"status": status, "url": url,
+            "note": (note + (f" Other pages found: {', '.join(others)}." if others else "") + f" Method: {how}.")[:1000],
             "models": [search["model"] for search in searches] + sorted({name for _, name in suggestions}),
-            "queries": [query for search in searches for query in search["queries"]][:12]}
+            "queries": ([query for search in searches for query in search["queries"]] + [o["query"] for o in google])[:12]}
 
 
 def due_businesses(conn, limit: int, queued_only: bool) -> list[dict]:
@@ -599,7 +648,10 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
     async with aiohttp.ClientSession() as session, webcheck.Checker(concurrency=10, timeout=15) as checker:
         models = Models(session)
         await models.setup()
-        if not models.thinkers():
+        web = WebSearch(session, conn, log)
+        prune_cache(conn)
+        log(f"Search services: {', '.join(web.available()) or 'none configured'}")
+        if not models.thinkers() and not web.available():
             conn.execute("update public.enrichment_runs set status = 'failed', error = %s, finished_at = now() where id = %s",
                          ("No AI model is available. Add GEMINI_API_KEY (and optionally OpenRouter / Cloudflare keys) to the repository secrets.", run_id))
             log("No AI model is available: add GEMINI_API_KEY to the repository's Actions secrets.")
@@ -612,7 +664,7 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
                 if stop.is_set():
                     return
                 try:
-                    outcome = await asyncio.wait_for(research(models, checker, business), 600)
+                    outcome = await asyncio.wait_for(research(models, checker, business, web), 600)
                 except OutOfSearches:
                     stop.set()
                     return
@@ -631,7 +683,8 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
                     conn.execute("update public.enrichment_runs set processed = %s, summary = %s where id = %s", (done, Jsonb(dict(stats)), run_id))
 
         await asyncio.gather(*(one(business) for business in businesses))
-        summary = {**dict(stats), "models": dict(models.used), "google_search": bool(models.searchers)}
+        summary = {**dict(stats), "models": {**dict(models.used), **{name + " (search)": count for name, count in web.used.items()}},
+                   "google_search": bool(models.searchers) or bool(web.used), "searches_reused": web.cache_hits}
         if stop.is_set():
             summary["stopped"] = "Free Google searches used up for today"
         conn.execute("update public.enrichment_runs set status = 'completed', processed = %s, summary = %s, finished_at = now() where id = %s",
@@ -648,8 +701,17 @@ async def run(conn, limit: int, queued_only: bool, concurrency: int) -> dict:
 
 
 async def diagnose() -> None:
-    """Test each key without printing it: can it answer at all, and can it search Google? Prints Google's quota details."""
+    """Test each key without printing it: can it answer at all, and can it search Google? Prints Google's quota details.
+    Each search service is tested with one search (uses one of its free searches)."""
     async with aiohttp.ClientSession() as session:
+        web = WebSearch(session, None, log)
+        for name in list(web.keys):
+            web.disabled = {other: "testing one at a time" for other in web.keys if other != name}
+            outcome = await web.search("Eiffel Tower official website", "US")
+            log(f"Search service {name}: " + (f"working, {len(outcome['results'])} results, business panel: {outcome['panel'] or 'none'}"
+                                              if outcome else "NOT working (see the message above)"))
+        if not web.keys:
+            log("No search service key (SERPER_API_KEY, SERPAPI_API_KEY, TAVILY_API_KEY) is set.")
         models = Models(session)
         await models.setup()
         for index, key in enumerate(models.gemini_keys, start=1):

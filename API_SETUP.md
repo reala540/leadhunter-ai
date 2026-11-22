@@ -78,6 +78,9 @@ The keys live in GitHub, not in the app: GitHub → your repository → **Settin
 | `GEMINI_API_KEY` | **Required** | Searches Google (Grounding with Google Search, free tier). Same key as step 6 is fine. |
 | `GEMINI_API_KEYS` | Optional | More Gemini keys, comma-separated. Only keys from **different** Google projects add free searches. |
 | `OPENROUTER_API_KEY` (or `OPENROUTER_API_KEYS`) | Optional | A judge: confirms whether a site found really belongs to the business. |
+| `SERPER_API_KEY` | Recommended | Google results (serper.dev, free starting searches). |
+| `SERPAPI_API_KEY` | Recommended | Google results (serpapi.com, small free monthly allowance). |
+| `TAVILY_API_KEY` | Recommended | Web search for AI research (tavily.com, free monthly allowance). |
 | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_AI_TOKEN` | Optional | Another judge (Workers AI, free daily allowance). Token: Cloudflare dashboard → **My Profile → API Tokens → Create Token → Workers AI** template. Account ID: Workers & Pages overview, right side. |
 
 Keep every Google project **without billing**: over the free limit a request then fails instead of costing money, and the run stops for the day.

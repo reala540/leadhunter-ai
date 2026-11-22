@@ -3,7 +3,8 @@ name: Deep research
 # AI models search Google for each business's own website (scripts/deep_research.py). Runs every night after the
 # website check, and on request from the app (Deep research buttons) for just the businesses you asked about.
 # Keys are repository secrets: GEMINI_API_KEY (or several in GEMINI_API_KEYS, comma-separated), OPENROUTER_API_KEY,
-# CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN. Missing ones are skipped; Gemini is required (it does the Google searching).
+# CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN, and the search services SERPER_API_KEY, SERPAPI_API_KEY, TAVILY_API_KEY
+# (Google results). Missing ones are skipped.
 on:
   workflow_run:
     workflows: ["Check business websites"]
@@ -43,6 +44,9 @@ jobs:
       OPENROUTER_API_KEYS: ${{ secrets.OPENROUTER_API_KEYS }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_AI_TOKEN: ${{ secrets.CLOUDFLARE_AI_TOKEN }}
+      SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+      SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
+      TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

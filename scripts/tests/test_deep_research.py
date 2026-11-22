@@ -212,5 +212,56 @@ class RepairLeadsTest(unittest.TestCase):
             conn.execute("delete from public.datasets where region = 'us-repair'")
 
 
+class WebSearchTest(unittest.IsolatedAsyncioTestCase):
+    async def test_services_rotate_parse_google_results_and_skip_refused_keys(self):
+        import web_search
+
+        os.environ.update({"SERPER_API_KEY": "k1", "SERPAPI_API_KEY": "k2", "TAVILY_API_KEY": "k3"})
+        try:
+            web = web_search.WebSearch(None, None, log=lambda *_: None)
+        finally:
+            for key in ("SERPER_API_KEY", "SERPAPI_API_KEY", "TAVILY_API_KEY"):
+                os.environ.pop(key)
+
+        async def serper(query, country):
+            return {"results": [{"title": "37HRD Photography", "url": "https://37hrd.co.uk/", "snippet": "Cardiff photographer"}],
+                    "panel": "https://37hrd.co.uk/"}
+
+        async def serpapi(query, country):
+            raise web_search._Refused("the key was refused (HTTP 401)")
+
+        async def tavily(query, country):
+            return {"results": [{"title": "Yelp", "url": "https://www.yelp.com/biz/x", "snippet": ""}], "panel": None}
+
+        web._serper, web._serpapi, web._tavily = serper, serpapi, tavily
+        first = await web.search("q1")
+        self.assertEqual((first["provider"], first["panel"]), ("serper", "https://37hrd.co.uk/"))
+        later = [(await web.search(query))["provider"] for query in ("q2", "q3", "q4")]
+        self.assertIn("serpapi", web.disabled, "a refused key is skipped for the rest of the run")
+        self.assertEqual(set(later), {"serper", "tavily"}, "the working services share the searches")
+        self.assertEqual(web.available(), ["serper", "tavily"])
+
+    async def test_google_panel_website_is_checked_and_confirmed(self):
+        class FakeWeb:
+            def __init__(self):
+                self.queries = []
+
+            def available(self):
+                return ["serper"]
+
+            async def search(self, query, country="US"):
+                self.queries.append(query)
+                return {"provider": "serper", "panel": "https://37hrd-photo.example/",
+                        "results": [{"title": "37HRD on Facebook", "url": "https://www.facebook.com/37hrd", "snippet": ""}]}
+
+        pages = {"37hrd-photo.example": "<title>37HRD Photography Cardiff</title><p>Call 029 2000 0000</p>"}
+        web = FakeWeb()
+        outcome = await dr.research(FakeModels([], can_search=False), FakeChecker(pages), BUSINESS, web)
+        self.assertEqual((outcome["status"], outcome["url"]), ("website", "https://37hrd-photo.example/"))
+        self.assertEqual(len(web.queries), 1, "a business panel website on the first search saves the second search")
+        self.assertIn("Google search via Serper", outcome["note"])
+        self.assertIn("facebook.com", outcome["note"], "third-party pages found are listed as evidence")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
