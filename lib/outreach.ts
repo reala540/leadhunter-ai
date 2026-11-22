@@ -47,7 +47,7 @@ const systemPrompt = "You write short, honest, one-to-one cold emails offering w
   "Use only the facts provided. Never invent reviews, statistics, prices, deadlines, mutual connections or claims about the business. " +
   "Plain text, under 120 words, friendly and specific, one clear question at the end, no links, no emojis. " +
   "Lay the body out like a professional email, with a blank line (\\n\\n) between parts: the greeting on its own line " +
-  "(\"Hi <business> team,\"); a short paragraph on what you noticed about the business; a short paragraph with the offer; the closing " +
+  "(\"Hi <business> team,\"; the app may swap it for another greeting); a short paragraph on what you noticed about the business; a short paragraph with the offer; the closing " +
   "question on its own; then \"Best regards,\" with the sender name and business each on their own line below it. Never one long paragraph. " +
   "Do not add an unsubscribe line or postal address; those are appended automatically. " +
   "If verdict is \"upgrade\", the business already has a basic website: never say you couldn't find a website; mention one or two of " +
@@ -58,7 +58,7 @@ const systemPrompt = "You write short, honest, one-to-one cold emails offering w
 // line, short paragraphs of one or two sentences, the closing question on its own, then "Best regards," and the
 // signature lines. Text is never changed, only spacing. Bodies that are already laid out stay as they are.
 const closings = /^(best regards|kind regards|warm regards|regards|best|thanks|thank you|many thanks|cheers|sincerely|all the best)[,!.]?$/i;
-const greetingPattern = /^((?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b[^\n.!?]{0,80}?[,!])\s+(?=\S)/i;
+const greetingPattern = /^((?:hi|hello|hey|dear|good (?:morning|afternoon|evening|day))\b[^\n.!?]{0,80}?[,!])\s+(?=\S)/i;
 export function formatEmailBody(body: string) {
   const text = body.replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   if (!text) return text;
@@ -155,7 +155,60 @@ export const aiProviders: Provider[] = [
 // if every configured provider fails, the template is used.
 const missingWebsiteClaim = /couldn'?t find|could not find|can'?t find|no website|don'?t have a website|do not have a website|without a website|lack(s|ing)? a website/i;
 
-export async function generateDraft(facts: DraftFacts, request: typeof fetch = fetch, regenerate = false): Promise<{ subject: string; body: string; generatedBy: "template" | "ai" }> {
+// Subjects and greetings rotate: the app (not the AI) picks one of these professional versions for every draft, so
+// emails do not all start the same way. Regenerating always picks a different subject and greeting.
+const newWebsiteSubjects = [
+  (name: string) => `Website for ${name}`,
+  (name: string) => `Quick question about ${name}`,
+  (name: string) => `A simple website for ${name}`,
+  (name: string) => `Helping ${name} get found online`,
+  (name: string) => `An idea for ${name}`,
+];
+// Website-upgrade emails: the business has a site, so the subject is about improving it.
+const upgradeSubjects = [
+  (name: string) => `A few ideas for ${name}'s website`,
+  (name: string) => `Quick idea for ${name}'s website`,
+  (name: string) => `Improving ${name}'s website`,
+  (name: string) => `An idea for ${name}`,
+];
+const greetings = [
+  (name: string) => `Hi ${name} team,`,
+  (name: string) => `Hello ${name} team,`,
+  () => "Hello,",
+  () => "Good day,",
+  () => "Hi there,",
+];
+export const subjectOptions = (facts: Pick<DraftFacts, "name" | "verdict">) =>
+  (facts.verdict === "upgrade" ? upgradeSubjects : newWebsiteSubjects).map((make) => make(facts.name).slice(0, 200));
+export const greetingOptions = (name: string) => greetings.map((make) => make(name));
+const leadingGreeting = /^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening|day))\b[^\n]{0,100}[,!]$/i;
+export const greetingOf = (body: string) => { const first = body.trim().split("\n")[0]?.trim() ?? ""; return leadingGreeting.test(first) ? first : ""; };
+
+// One of the options, never the one used before (when regenerating).
+function pick(options: string[], previous: string | undefined, random: () => number) {
+  const fresh = options.filter((option) => option.toLowerCase() !== previous?.trim().toLowerCase());
+  const pool = fresh.length ? fresh : options;
+  return pool[Math.floor(random() * pool.length) % pool.length];
+}
+
+// Puts the chosen subject and greeting on a draft, replacing whatever greeting the writer (AI or template) used.
+export function withOpening(draft: { subject: string; body: string }, facts: Pick<DraftFacts, "name" | "verdict">,
+  previous?: { subject: string; body: string }, random: () => number = Math.random) {
+  const subject = pick(subjectOptions(facts), previous?.subject, random);
+  const greeting = pick(greetingOptions(facts.name), previous ? greetingOf(previous.body) : undefined, random);
+  const parts = draft.body.trim().split(/\n{2,}/);
+  if (parts.length && leadingGreeting.test(parts[0].trim())) parts.shift();
+  else if (parts.length) {
+    // A greeting run into the first sentence ("Hi team, I noticed..."): drop just the greeting.
+    const inline = /^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening|day))\b[^\n.!?]{0,80}?[,!]\s+(?=\S)/i.exec(parts[0]);
+    if (inline) parts[0] = parts[0].slice(inline[0].length);
+  }
+  return { subject, body: [greeting, ...parts].join("\n\n") };
+}
+
+// previous: the draft being regenerated (its subject and greeting are not reused).
+export async function generateDraft(facts: DraftFacts, request: typeof fetch = fetch, regenerate = false,
+  previous?: { subject: string; body: string }, random: () => number = Math.random): Promise<{ subject: string; body: string; generatedBy: "template" | "ai" }> {
   const prompt = "Facts (JSON):\n" + JSON.stringify(facts) + (regenerate ? "\nWrite a fresh take with a different opening and closing question." : "");
   for (const provider of aiProviders.filter((candidate) => candidate.configured())) {
     try {
@@ -164,13 +217,13 @@ export async function generateDraft(facts: DraftFacts, request: typeof fetch = f
         console.error(JSON.stringify({ event: "ai_draft_rejected", provider: provider.name, reason: "upgrade lead described as having no website" }));
         continue;
       }
-      if (draft) return { ...draft, body: formatEmailBody(draft.body), generatedBy: "ai" };
+      if (draft) { const opened = withOpening(draft, facts, previous, random); return { ...opened, body: formatEmailBody(opened.body), generatedBy: "ai" }; }
       console.error(JSON.stringify({ event: "ai_draft_invalid", provider: provider.name }));
     } catch (error) {
       console.error(JSON.stringify({ event: "ai_draft_failed", provider: provider.name, message: error instanceof Error ? error.message.slice(0, 120) : "unknown" }));
     }
   }
-  const template = templateDraft(facts);
+  const template = withOpening(templateDraft(facts), facts, previous, random);
   return { ...template, body: formatEmailBody(template.body), generatedBy: "template" };
 }
 

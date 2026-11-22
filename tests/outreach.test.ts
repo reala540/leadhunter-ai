@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { decrypt, encrypt } from "../lib/crypto";
 import { checkEligibility, type EligibilityInput } from "../lib/eligibility";
 import { buildMime } from "../lib/gmail";
-import { complianceFooter, generateDraft, templateDraft } from "../lib/outreach";
+import { complianceFooter, generateDraft, greetingOf, greetingOptions, subjectOptions, templateDraft, withOpening } from "../lib/outreach";
 
 const base: EligibilityInput = {
   country: "US", reviewStatus: "qualified", websiteVerdict: "no_website_found", entityType: "unknown",
@@ -188,4 +188,35 @@ test("upgrade leads get an upgrade email that names specific improvements, never
   delete process.env.GEMINI_API_KEY;
   assert.equal(result.generatedBy, "template", "an AI draft claiming there is no website is thrown away");
   assert.doesNotMatch(result.body, /couldn't find/i);
+});
+
+test("subjects and greetings rotate, and regenerating always picks new ones", async () => {
+  const facts = { name: "Chauncy's Automotive", city: "Dover", category: "car repair", verdict: "no_website_found", website: null,
+    listedWebsite: null, checkedAt: null, senderName: "Chris", senderBusiness: "Realtech Labs", offer: "" };
+  const subjects = new Set<string>(); const openings = new Set<string>();
+  for (let index = 0; index < 40; index++) {
+    const draft = await generateDraft(facts, undefined, false, undefined, () => (index * 0.137) % 1);
+    subjects.add(draft.subject); openings.add(greetingOf(draft.body));
+    assert.equal(draft.body.match(/^(Hi|Hello|Good day)/gm)?.length, 1, "exactly one greeting");
+    assert.ok(greetingOptions(facts.name).includes(draft.body.split("\n\n")[0]), "the greeting is on its own line");
+  }
+  assert.equal(subjects.size, subjectOptions(facts).length, "every subject is used");
+  assert.equal(openings.size, greetingOptions(facts.name).length, "every greeting is used");
+
+  // Regenerating: never the same subject or greeting as the draft before it.
+  let previous = await generateDraft(facts);
+  for (let round = 0; round < 25; round++) {
+    const next = await generateDraft(facts, undefined, true, previous);
+    assert.notEqual(next.subject, previous.subject);
+    assert.notEqual(greetingOf(next.body), greetingOf(previous.body));
+    previous = next;
+  }
+
+  // An AI body's own greeting is replaced, whether on its own line or run into the first sentence.
+  for (const body of ["Hi Chauncy's Automotive team,\n\nI noticed you have no website.", "Hello there, I noticed you have no website."]) {
+    const opened = withOpening({ subject: "x", body }, facts, undefined, () => 0.99);
+    assert.equal(opened.body, "Hi there,\n\nI noticed you have no website.");
+  }
+  // Website-upgrade emails keep subjects about improving their site.
+  for (const subject of subjectOptions({ name: "Ace", verdict: "upgrade" })) assert.doesNotMatch(subject, /^(Website for|A simple website)/);
 });

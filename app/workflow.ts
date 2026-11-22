@@ -289,7 +289,8 @@ async function eligibilityFor(db: Db, businessId: string, email: string, confirm
   return result;
 }
 
-async function draftForLead(db: Db, businessId: string, regenerate = false) {
+// previous: the draft being regenerated, so the new one gets a different subject and greeting.
+async function draftForLead(db: Db, businessId: string, previous?: { subject: string; body: string }) {
   const [{ data: lead }, settings] = await Promise.all([
     db.from("businesses").select("name,city,category,website_verdict,verified_website,website,verified_at").eq("id", businessId).single(),
     senderSettings(db),
@@ -305,7 +306,7 @@ async function draftForLead(db: Db, businessId: string, regenerate = false) {
     name: lead.name, city: lead.city, category: lead.category, verdict: lead.website_verdict, website: lead.verified_website,
     listedWebsite: lead.website, checkedAt: lead.verified_at, senderName: settings.sender_name, senderBusiness: settings.business_name, offer: settings.offer,
     improvements,
-  }, undefined, regenerate);
+  }, undefined, Boolean(previous), previous);
 }
 
 async function upgradeImprovements(db: Db, businessId: string): Promise<string[]> {
@@ -342,11 +343,11 @@ export async function regenerateDraft(form: FormData) {
   if (!id.success) return go("/outreach", "Invalid message.", "error");
   const back = "/outreach?message=" + id.data;
   const { data: message, error: readError } = await db.from("messages")
-    .select("business_id,status").eq("id", id.data).maybeSingle();
+    .select("business_id,status,subject,body").eq("id", id.data).maybeSingle();
   if (readError) return go(back, "Could not load the draft.", "error");
   if (message?.status !== "draft") return go(back, "Only drafts can be regenerated.", "error");
 
-  const draft = await draftForLead(db, message.business_id, true);
+  const draft = await draftForLead(db, message.business_id, { subject: message.subject, body: message.body });
   if (!draft) return go(back, "Could not load the lead for this draft.", "error");
   if ("blocked" in draft) return go(back, "Not regenerated: " + draft.blocked + ".", "error");
   const { data: saved, error } = await db.from("messages")
@@ -355,7 +356,7 @@ export async function regenerateDraft(form: FormData) {
   if (error) return go(back, "Could not save the regenerated draft.", "error");
   if (!saved) return go(back, "Only drafts can be regenerated.", "error");
   return go(back, draft.generatedBy === "ai" ? "Draft regenerated. Review it before approving." :
-    "Draft regenerated from the template. With the same lead and settings, the template may produce the same wording.");
+    "Draft regenerated from the template: new subject and greeting; the rest of the template wording stays the same.");
 }
 
 export async function updateDraft(form: FormData) {
