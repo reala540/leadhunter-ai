@@ -57,6 +57,7 @@ async def run_webcheck(conn, limit: int, max_age_days: int, concurrency: int, re
         from public.places p join public.datasets d on d.id = p.dataset_id
         where d.status = 'active' and (%s::text is null or d.region = %s) and p.prospect_status <> 'closed'
           and p.research_status is distinct from 'website'  -- deep research already confirmed its website
+          and p.web_status is distinct from 'owned' and p.web_status is distinct from 'exists'  -- a website, once found, is final
           and (p.web_checked_at is null
                or (p.web_status is distinct from 'incomplete' and p.web_checked_at < now() - make_interval(days => %s))
                or (p.web_status = 'incomplete' and p.web_attempts < %s and p.web_checked_at < now() - interval '6 hours'))

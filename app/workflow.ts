@@ -643,13 +643,25 @@ export async function saveStoredPlaces(form: FormData) {
   // Backup: fills in anything the step above missed (one request), so saved leads always have their contacts.
   const { error: repairError } = await db.rpc("repair_lead_evidence");
   if (!repairError) evidenceSaved = true;
+  // Saved leads not researched yet are deep-researched automatically, straight away (no button to press).
+  let researching = 0;
+  if (identities.length) {
+    const { data: unresearched } = await db.from("businesses").select("id").in("identity", identities).is("research_at", null)
+      .eq("stage", "prospect").limit(200);
+    if (unresearched?.length) {
+      const { data: queued } = await db.rpc("request_research", { place_ids: [], business_ids: unresearched.map((row) => row.id) });
+      researching = Number(queued ?? 0);
+      if (researching) await startResearchRun();
+    }
+  }
   if (form.get("verify") === "on" && identities.length) {
     const { data: saved } = await db.from("businesses").select("id").in("identity", identities).eq("website_verdict", "unchecked");
     if (saved?.length) return createVerifyJob(db, saved.map((row) => row.id));
   }
   const message = `Saved ${imported} new lead${imported === 1 ? "" : "s"}` + (duplicates ? `; ${duplicates} were already saved` : "") +
     (skipped ? `; ${skipped} skipped (missing location or name)` : "") + (withWebsite ? `; ${withWebsite} skipped because they have a website` : "") +
-    ". Here they are, all selected." + (evidenceSaved ? "" : " Warning: their emails and phone numbers could not be stored, so drafting will skip them.");
+    ". Here they are, all selected." + (researching ? ` Deep research started automatically for ${researching} not yet researched — they are sorted in a few minutes (refresh).` : "") +
+    (evidenceSaved ? "" : " Warning: their emails and phone numbers could not be stored, so drafting will skip them.");
   // Take the user straight to the businesses they just saved, with a way back to the search.
   if (jobIds.length) return go("/leads?" + new URLSearchParams({ batch: jobIds.join(","), back, ...(pickedLeads.length ? { pick: pickedLeads.join(",") } : {}) }), message);
   if (pickedLeads.length) return go("/leads?" + new URLSearchParams({ pick: pickedLeads.join(","), back }), message);

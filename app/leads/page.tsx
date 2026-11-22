@@ -7,6 +7,7 @@ import { quotaText, sendingQuota } from "../../lib/quota";
 import { Flash } from "../flash";
 import { reviewLabels, stageLabels } from "../labels";
 import { SelectAll } from "../components/select-all";
+import { PersistentSelection } from "../components/persistent-selection";
 import { Shell } from "../shell";
 import { bulkUpdate, clearLeads, draftBatch, researchLeads, researchUnresearched } from "../workflow";
 import { ConfirmButton } from "../components/confirm-button";
@@ -124,6 +125,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
         <input type="hidden" name="return" value={returnPath} />
         <div className="actions">
           <SelectAll name="ids" /><span className="text-sm">{count} lead{count === 1 ? "" : "s"}</span>
+          <PersistentSelection key={returnPath} name="ids" storageKey="leads-selection" />
           <button formAction={researchLeads} className="secondary" title="AI models search Google for each lead's own website">🔎 Deep research</button>
           <BatchRunner label="✉ Draft emails" busyLabel="Drafting" name="ids" run={draftBatch} size={3} next={{ href: "/outreach?status=draft", label: "Review the drafts →" }}
             confirm="Write email drafts for {n} lead(s)? Leads not yet deep-researched, without an email or with a website are skipped." />

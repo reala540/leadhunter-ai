@@ -28,8 +28,10 @@ export function BatchRunner({ label, busyLabel, name, ids: fixedIds, run, confir
       if (!ids.length) { setStatus("Nothing to do."); return; }
     } else if (name) {
       const form = button.current?.form;
-      ids = form ? [...form.elements].filter((element): element is HTMLInputElement =>
-        element instanceof HTMLInputElement && element.type === "checkbox" && element.name === name && element.checked).map((box) => box.value) : [];
+      // Ticked boxes on this page, plus ticks kept from other pages (hidden inputs of the same name).
+      ids = form ? [...new Set([...form.elements].filter((element): element is HTMLInputElement =>
+        element instanceof HTMLInputElement && element.name === name && ((element.type === "checkbox" && element.checked) || element.type === "hidden"))
+        .map((box) => box.value))] : [];
       if (!ids.length) { setStatus("Tick at least one first."); return; }
     }
     if (question && !window.confirm(question.replace("{n}", String(ids.length || "all")))) return;

@@ -364,5 +364,23 @@ class DirectoryPagesTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(dr.decide([page], {page["url"]: [("Cloudflare x", "own"), ("Gemini", "own")]})[0], "website")
 
 
+class WebsitesNeverReturnTest(unittest.TestCase):
+    def test_the_memory_of_a_website_is_kept_for_good(self):
+        import psycopg
+
+        with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:
+            old, researched, plain = "1" * 63 + "f", "2" * 63 + "f", "3" * 63 + "f"
+            conn.execute("delete from public.place_checks where identity in (%s, %s, %s)", (old, researched, plain))
+            conn.execute("""insert into public.place_checks (identity, web_status, web_checked_at) values
+                            (%s, 'owned', now() - interval '400 days'), (%s, 'no_site_found', now()), (%s, 'no_site_found', now())""",
+                         (old, researched, plain))
+            conn.execute("update public.place_checks set research_status = 'website', research_at = now() where identity = %s", (researched,))
+            conn.execute("select public.prune_place_checks()")
+            kept = {row[0] for row in conn.execute("select identity from public.place_checks where identity in (%s, %s, %s)",
+                                                    (old, researched, plain)).fetchall()}
+            self.assertEqual(kept, {old, researched}, "website findings stay forever; others are cleaned up")
+            conn.execute("delete from public.place_checks where identity in (%s, %s)", (old, researched))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

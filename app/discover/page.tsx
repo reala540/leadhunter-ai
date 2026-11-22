@@ -8,6 +8,7 @@ import { importCsv } from "../actions";
 import { Flash } from "../flash";
 import { day } from "../labels";
 import { SelectAll } from "../components/select-all";
+import { PersistentSelection } from "../components/persistent-selection";
 import { Shell } from "../shell";
 import { researchPlaces, saveStoredPlaces } from "../workflow";
 import { researchLabels } from "../../lib/research";
@@ -17,6 +18,8 @@ import { Submit } from "./submit";
 export const maxDuration = 60;
 type Params = Record<string, string | undefined>;
 
+// "Nov 21" in US Eastern time.
+const shortDate = (value: string | null) => value ? new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" }).format(new Date(value)) : "";
 const text = (value: unknown) => typeof value === "string" ? value.slice(0, 120) : "";
 
 export default async function Discover({ searchParams }: { searchParams: Promise<Params> }) {
@@ -158,6 +161,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
               .map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
             <div className="panel flex flex-wrap items-center gap-3">
               <SelectAll name="ids" />
+              <PersistentSelection key={returnPath + filters.page} name="ids" storageKey="discover-selection" />
               <button name="mode" value="selected">Save selected as leads</button>
               <button name="mode" value="all" className="secondary">Save first 200 matches</button>
               <button formAction={researchPlaces} className="secondary" title="AI models search Google for each ticked business's own website">🔎 Deep research selected</button>
@@ -188,7 +192,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
                         {prospectLabels[place.prospect_status as keyof typeof prospectLabels] ?? place.prospect_status}</span>
                       {queued ? <span className="badge block w-fit">🔎 Deep research queued…</span>
                         : place.research_status && <span className={"badge block w-fit " + (place.research_status === "website" ? "" : place.research_status === "unsure" ? "warn" : "good")}
-                          title={place.research_note ?? ""}>{researchLabels[place.research_status]}</span>}
+                          title={place.research_note ?? ""}>{researchLabels[place.research_status].replace("Deep research:", `Deep research (${shortDate(place.research_at)}):`)}</span>}
                       {place.research_status && place.research_status !== "none" && place.research_url &&
                         <a className="block text-xs" href={publicLink(place.research_url) ?? "#"} target="_blank" rel="noreferrer">{place.research_url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40)} ↗</a>}
                       <details className="text-xs"><summary className="cursor-pointer">Why?</summary>

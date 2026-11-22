@@ -654,7 +654,9 @@ def due_businesses(conn, limit: int, queued_only: bool) -> list[dict]:
             order="b.discovered_at desc"), (limit,))]
         rows += [{"kind": "place", **row} for row in fetch(conn, place_sql.format(
             where="p.research_at is null and p.has_email and p.prospect_status in ('likely_prospect', 'social_only')",
-            order="p.prospect_rank, p.contact_rank, p.id"), (limit,))]
+            # The towns you are working on (businesses you saved in the last 30 days) first, then the best candidates.
+            order="""(p.subdivision_name, coalesce(p.city_name, p.county_name)) in (select region, city from public.businesses
+                       where discovered_at > now() - interval '30 days') desc, p.prospect_rank, p.contact_rank, p.id"""), (limit,))]
     unique, seen = [], set()
     for row in rows:
         if row["identity"] not in seen:

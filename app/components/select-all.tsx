@@ -24,7 +24,12 @@ export function SelectAll({ name }: { name: string }) {
   }, [anchor, name]);
   return <label className="flex-row items-center gap-2 font-semibold">
     <input ref={setAnchor} type="checkbox" className="h-5 w-5" checked={total > 0 && count === total}
-      onChange={(event) => { for (const box of boxes()) box.checked = event.target.checked; setCount(event.target.checked ? total : 0); }} />
+      onChange={(event) => {
+        for (const box of boxes()) box.checked = event.target.checked;
+        setCount(event.target.checked ? total : 0);
+        // Let others that follow the ticks (e.g. the selection kept across pages) know they changed.
+        anchor?.form?.dispatchEvent(new Event("change", { bubbles: true }));
+      }} />
     Select all on this page <span className="font-normal" aria-live="polite">({count} selected)</span>
   </label>;
 }
