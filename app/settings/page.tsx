@@ -11,7 +11,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const flash = await searchParams;
   const [settings, suppressions, runs] = await Promise.all([
     db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address").maybeSingle(),
-    db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(200),
+    db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(1000),
     db.from("enrichment_runs").select("kind,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(30),
   ]);
   const lastRun = (kind: string) => (runs.data ?? []).find((run) => run.kind === kind);
@@ -79,10 +79,20 @@ export default async function Settings({ searchParams }: { searchParams: Promise
       <form action={addSuppression} className="flex flex-wrap items-end gap-4">
         <label>Email address<input name="email" type="email" required maxLength={320} /></label><button className="secondary">Suppress</button>
       </form>
-      {suppressions.error ? <p role="alert" className="notice">The suppression list could not be loaded. Refresh to retry.</p> : suppressions.data?.length ? <ul className="space-y-1 text-sm">{suppressions.data.map((row) => <li key={row.email} className="flex flex-wrap items-center gap-3">
-        {row.email} <span className="badge">{row.reason}</span> {day(row.created_at)}
-        {row.reason === "manual" && <form action={removeSuppression}><input type="hidden" name="email" value={row.email} /><button className="secondary">Remove</button></form>}
-      </li>)}</ul> : <p>No suppressed addresses.</p>}
+      <p className="text-sm">Addresses the app will never email (bounced, unsubscribed or added by you). This happens automatically.</p>
+      {suppressions.error ? <p role="alert" className="notice">The suppression list could not be loaded. Refresh to retry.</p> : suppressions.data?.length ? (() => {
+        const counts: Record<string, number> = {};
+        for (const row of suppressions.data) counts[row.reason] = (counts[row.reason] ?? 0) + 1;
+        const summary = Object.entries(counts).map(([reason, n]) => `${n} ${reason}`).join(" · ");
+        // Folded away by default so a long list does not fill the page; scrolls inside when open.
+        return <details className="text-sm">
+          <summary className="cursor-pointer font-semibold">Show {suppressions.data.length} blocked address{suppressions.data.length === 1 ? "" : "es"} ({summary})</summary>
+          <ul className="mt-2 max-h-96 space-y-1 overflow-y-auto pr-2">{suppressions.data.map((row) => <li key={row.email} className="flex flex-wrap items-center gap-3">
+            {row.email} <span className="badge">{row.reason}</span> {day(row.created_at)}
+            {row.reason === "manual" && <form action={removeSuppression}><input type="hidden" name="email" value={row.email} /><button className="secondary">Remove</button></form>}
+          </li>)}</ul>
+        </details>;
+      })() : <p>No suppressed addresses.</p>}
     </section>
   </Shell>;
 }
