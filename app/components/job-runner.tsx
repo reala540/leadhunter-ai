@@ -2,15 +2,15 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { approveBatch, draftBatch, sendBatch, type BatchResult } from "../workflow";
+import { approveBatch, draftBatch, regenerateBatch, sendBatch, type BatchResult } from "../workflow";
 
-// Bulk jobs (drafting, approving, sending) run here, in the app's frame, which stays loaded while you move between
+// Bulk jobs (drafting, approving, regenerating, sending) run here, in the app's frame, which stays loaded while you move between
 // pages: a job keeps going when you open another page, shows its progress at the bottom of every page and can be
 // cancelled. Its progress is also kept in the browser tab, so a reload carries on where it was. Closing the tab
 // stops it (what is already done stays done).
 
-export type JobKind = "draft" | "approve" | "send";
-const actions: Record<JobKind, (ids: string[]) => Promise<BatchResult>> = { draft: draftBatch, approve: approveBatch, send: sendBatch };
+export type JobKind = "draft" | "approve" | "regenerate" | "send";
+const actions: Record<JobKind, (ids: string[]) => Promise<BatchResult>> = { draft: draftBatch, approve: approveBatch, regenerate: regenerateBatch, send: sendBatch };
 
 type Skip = { name: string; reason: string };
 export type JobSpec = {

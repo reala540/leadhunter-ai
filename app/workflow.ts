@@ -337,25 +337,31 @@ export async function createDraft(form: FormData) {
   return go("/outreach?message=" + data.id, (draft.generatedBy === "ai" ? "AI draft created. Review it before approving." : "Draft created from the template. Review it before approving."));
 }
 
+// Rewrites one draft (new subject, greeting and wording); the recipient and everything else stay the same. Only drafts
+// change: a draft approved or deleted meanwhile is left alone.
+async function regenerateOne(db: Db, id: string): Promise<{ ok: true; generatedBy: "ai" | "template" } | { ok: false; reason: string }> {
+  const { data: message, error: readError } = await db.from("messages").select("business_id,status,subject,body").eq("id", id).maybeSingle();
+  if (readError) return { ok: false, reason: "could not load the draft" };
+  if (message?.status !== "draft") return { ok: false, reason: "only drafts can be regenerated" };
+  const draft = await draftForLead(db, message.business_id, { subject: message.subject, body: message.body });
+  if (!draft) return { ok: false, reason: "could not load the lead for this draft" };
+  if ("blocked" in draft) return { ok: false, reason: "not regenerated: " + draft.blocked };
+  const { data: saved, error } = await db.from("messages")
+    .update({ subject: draft.subject, body: draft.body, generated_by: draft.generatedBy })
+    .eq("id", id).eq("status", "draft").select("id").maybeSingle();
+  if (error) return { ok: false, reason: "could not save the regenerated draft" };
+  if (!saved) return { ok: false, reason: "only drafts can be regenerated" };
+  return { ok: true, generatedBy: draft.generatedBy };
+}
+
 export async function regenerateDraft(form: FormData) {
   const db = await requireAdmin(true);
   const id = uuid.safeParse(field(form, "id"));
   if (!id.success) return go("/outreach", "Invalid message.", "error");
   const back = "/outreach?message=" + id.data;
-  const { data: message, error: readError } = await db.from("messages")
-    .select("business_id,status,subject,body").eq("id", id.data).maybeSingle();
-  if (readError) return go(back, "Could not load the draft.", "error");
-  if (message?.status !== "draft") return go(back, "Only drafts can be regenerated.", "error");
-
-  const draft = await draftForLead(db, message.business_id, { subject: message.subject, body: message.body });
-  if (!draft) return go(back, "Could not load the lead for this draft.", "error");
-  if ("blocked" in draft) return go(back, "Not regenerated: " + draft.blocked + ".", "error");
-  const { data: saved, error } = await db.from("messages")
-    .update({ subject: draft.subject, body: draft.body, generated_by: draft.generatedBy })
-    .eq("id", id.data).eq("status", "draft").select("id").maybeSingle();
-  if (error) return go(back, "Could not save the regenerated draft.", "error");
-  if (!saved) return go(back, "Only drafts can be regenerated.", "error");
-  return go(back, draft.generatedBy === "ai" ? "Draft regenerated. Review it before approving." :
+  const result = await regenerateOne(db, id.data);
+  if (!result.ok) return go(back, result.reason.charAt(0).toUpperCase() + result.reason.slice(1) + ".", "error");
+  return go(back, result.generatedBy === "ai" ? "Draft regenerated. Review it before approving." :
     "Draft regenerated from the template: new subject and greeting; the rest of the template wording stays the same.");
 }
 
@@ -911,6 +917,20 @@ export async function approveBatch(ids: string[]): Promise<BatchResult> {
       .eq("id", id).eq("status", "draft");
     if (error) result.skipped.push({ name, reason: "could not approve" });
     else result.done++;
+  }
+  return result;
+}
+
+// Regenerating in bulk: each step handles as many drafts as drafting does (an AI call each).
+export async function regenerateBatch(ids: string[]): Promise<BatchResult> {
+  const db = await requireAdmin(true);
+  const result: BatchResult = { done: 0, skipped: [] };
+  for (const id of batchIds(ids, draftStepSize)) {
+    const outcome = await regenerateOne(db, id);
+    if (outcome.ok) { result.done++; continue; }
+    const { data } = await db.from("messages").select("to_email,businesses(name)").eq("id", id).maybeSingle();
+    const name = (data?.businesses as unknown as { name: string } | null)?.name ?? data?.to_email ?? "Unknown message";
+    result.skipped.push({ name, reason: outcome.reason });
   }
   return result;
 }

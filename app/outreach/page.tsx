@@ -27,14 +27,17 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const pageSize = 50;
   let list = db.from("messages").select("id,subject,to_email,status,generated_by,created_at,sent_at,replied_at,businesses(name)", { count: "exact" }).order("created_at", { ascending: false }).order("id").range((page - 1) * pageSize, page * pageSize - 1);
   if (status) list = list.eq("status", status);
-  const [messages, selected, settings, quota, failed, statusRows] = await Promise.all([
+  const [messages, selected, settings, quota, failed, statusRows, allDrafts] = await Promise.all([
     list,
     selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
     db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address").maybeSingle(),
     sendingQuota(db),
     db.from("messages").select("id", { count: "exact", head: true }).eq("status", "failed"),
     db.from("messages").select("status").limit(10000),
+    // Every draft (all pages), for "Regenerate all drafts".
+    db.from("messages").select("id").eq("status", "draft").order("created_at", { ascending: false }).limit(1000),
   ]);
+  const draftIds = (allDrafts.data ?? []).map((row) => row.id);
   const statusCounts: Record<string, number> = {};
   for (const row of statusRows.data ?? []) statusCounts[row.status] = (statusCounts[row.status] ?? 0) + 1;
   const message = selected?.data;
@@ -107,7 +110,11 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       {messages.data.some((row) => !["sent", "sending"].includes(row.status)) && <div className="mb-3 space-y-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div className="actions"><SelectAll name="msgs" />
           {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" job="approve" size={4}
-            confirm="Approve {n} draft(s)? Read them first — approved emails can be sent right away." />}</div>
+            confirm="Approve {n} draft(s)? Read them first — approved emails can be sent right away." />}
+          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="↻ Regenerate selected" busyLabel="Regenerating" name="msgs" job="regenerate" size={3} className="secondary"
+            confirm="Rewrite {n} ticked draft(s)? Each gets a new subject, greeting and wording; the recipient stays the same. Only drafts change." />}
+          {draftIds.length > 0 && <BatchRunner label={`↻ Regenerate all ${draftIds.length} drafts`} busyLabel="Regenerating" ids={draftIds} job="regenerate" size={3} className="secondary"
+            confirm="Rewrite all {n} drafts? Each gets a new subject, greeting and wording; the recipient stays the same. Approved and sent emails are not touched." />}</div>
         <div className="actions">
           <span className="text-sm font-semibold">Clear:</span>
           <ConfirmButton formAction={clearMessages} name="mode" value="selected" question="Delete the ticked emails? Sent emails are always kept.">Delete selected</ConfirmButton>
