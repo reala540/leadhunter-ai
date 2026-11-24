@@ -12,3 +12,14 @@ test("times show US Eastern first and Kenyan time below, across daylight saving"
   assert.equal(dualTime("not a date"), null);
   assert.equal(dualTimeText(null), "—");
 });
+
+test("while sending, the inbox is checked for unsubscribes at most every 10 minutes", async () => {
+  const { unsubscribeCheckDue } = await import("../lib/quota");
+  const now = Date.parse("2026-11-24T12:00:00Z");
+  assert.equal(unsubscribeCheckDue(null, now), true, "never checked: check now (start of the first run)");
+  assert.equal(unsubscribeCheckDue("2026-11-24T11:55:00Z", now), false, "5 minutes ago: not yet");
+  assert.equal(unsubscribeCheckDue("2026-11-24T11:50:00Z", now), true, "10 minutes ago: check");
+  assert.equal(unsubscribeCheckDue("2026-11-24T08:00:00Z", now), true, "a new run hours later checks first");
+  assert.equal(unsubscribeCheckDue("not a date", now), true, "unreadable: check");
+  assert.equal(unsubscribeCheckDue("2026-11-25T12:00:00Z", now), true, "a time in the future (clock error): check");
+});

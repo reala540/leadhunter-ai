@@ -19,7 +19,7 @@ import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, place
 import { isHostedSite, isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
 import { startResearchRun } from "../lib/research";
-import { defaultDailyLimit, maxDailyLimit } from "../lib/quota";
+import { defaultDailyLimit, maxDailyLimit, unsubscribeCheckDue } from "../lib/quota";
 import { schedulerKeyHash } from "../lib/scheduler";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
@@ -453,11 +453,19 @@ async function gmailSession(db: Db) {
   }
 }
 
+// While sending, the inbox is checked for "Unsubscribe" replies at most every 10 minutes (and at the start of a run when
+// the last check is older than that). A check that could not read Gmail does not count, so the next email tries again.
+async function checkUnsubscribesWhileSending(db: Db, token: string) {
+  const { data } = await db.from("owner_settings").select("unsubscribes_checked_at").eq("owner_id", owner()).maybeSingle();
+  if (!unsubscribeCheckDue(data?.unsubscribes_checked_at)) return 0;
+  return (await processUnsubscribes(db, token, 2)) ?? 0;
+}
+
 export async function sendApproved(form: FormData) {
   const db = await requireAdmin(true);
   const single = uuid.safeParse(field(form, "id"));
   const { settings, token } = await gmailSession(db);
-  await processUnsubscribes(db, token, 2);  // never email someone who just unsubscribed
+  await checkUnsubscribesWhileSending(db, token);  // never email someone who just unsubscribed
   // One email at a time: sending several in a row is what makes Gmail ask to slow down. "Send all approved" paces itself.
   let query = db.from("messages").select("id").eq("status", "approved").order("approved_at").limit(1);
   if (single.success) query = query.eq("id", single.data);
@@ -511,7 +519,7 @@ export async function checkReplies() {
       bounces++;
     }
   }
-  unsubscribed += await processUnsubscribes(db, token, 3);
+  unsubscribed += (await processUnsubscribes(db, token, 3)) ?? 0;
   return go("/outreach", `Checked ${data?.length ?? 0} conversations: ${replies} new repl${replies === 1 ? "y" : "ies"}, ${bounces} bounce${bounces === 1 ? "" : "s"}, ` +
     `${unsubscribed} unsubscribe${unsubscribed === 1 ? "" : "s"} recorded.`);
 }
@@ -980,7 +988,7 @@ export async function sendBatch(): Promise<BatchResult> {
   const db = await requireAdmin(true);
   const { settings, token } = await gmailSession(db);
   const result: BatchResult = { done: 0, skipped: [] };
-  const stopped = await processUnsubscribes(db, token, 2);  // never email someone who just unsubscribed
+  const stopped = await checkUnsubscribesWhileSending(db, token);  // never email someone who just unsubscribed
   if (stopped) result.skipped.push({ name: `${stopped} address${stopped === 1 ? "" : "es"}`, reason: "unsubscribed by email; their emails were cancelled" });
   // One email per step; the page waits between steps so Gmail never sees a burst (bursts get HTTP 403 "slow down").
   const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").order("approved_at").limit(1);
@@ -1072,14 +1080,16 @@ async function stopEmailing(db: Db, email: string) {
   await db.from("messages").update({ status: "cancelled" }).eq("to_email", address).in("status", ["draft", "approved"]);
 }
 
-async function processUnsubscribes(db: Db, token: string, pages: number) {
+// Returns how many addresses were newly stopped, or null when Gmail could not be read (nothing is assumed then).
+async function processUnsubscribes(db: Db, token: string, pages: number): Promise<number | null> {
   let requests: string[];
   try {
     requests = await inboxUnsubscribes(token, Date.now() - 60 * 86_400_000, pages);
   } catch (error) {
     console.error(JSON.stringify({ event: "unsubscribe_scan_failed", message: error instanceof Error ? error.message.slice(0, 120) : "unknown" }));
-    return 0;
+    return null;
   }
+  await db.from("owner_settings").update({ unsubscribes_checked_at: new Date().toISOString() }).eq("owner_id", owner());
   if (!requests.length) return 0;
   // Only people you emailed, and only once each.
   const [{ data: emailed }, { data: done }] = await Promise.all([

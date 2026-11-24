@@ -21,3 +21,12 @@ export async function sendingQuota(db: Db) {
 
 export const quotaText = (quota: { sent: number; limit: number; left: number }) =>
   `${quota.sent} of ${quota.limit} sent today · ${quota.left} left`;
+
+// While sending, the inbox is checked for "Unsubscribe" replies at most every 10 minutes: due when it was never
+// checked, when the last check is 10 minutes old, or when the stored time is unreadable or in the future.
+export const unsubscribeCheckMinutes = 10;
+export function unsubscribeCheckDue(lastChecked: string | null | undefined, now = Date.now()) {
+  const last = lastChecked ? Date.parse(lastChecked) : NaN;
+  if (!Number.isFinite(last) || last > now) return true;
+  return now - last >= unsubscribeCheckMinutes * 60_000;
+}
