@@ -134,7 +134,8 @@ test("the built app protects private routes and signs in the configured administ
     assert.match(await unsubscribe.text(), /Confirm that you no longer want/);
     const badToken = await fetch(base + "/api/unsubscribe", { method: "POST", body: new URLSearchParams({ token: "not-a-token" }), redirect: "manual" });
     assert.equal(badToken.headers.get("location") && new URL(badToken.headers.get("location")!, base).search, "?status=invalid");
-    for (const route of ["/dashboard", "/discover", "/leads", "/leads/export", "/jobs", "/outreach", "/pipeline", "/settings", "/api/gmail/connect"]) {
+    for (const route of ["/", "/dashboard", "/discover", "/discover/accuracy", "/discover/export", "/leads", "/leads/export", "/jobs", "/outreach", "/pipeline",
+      "/research", "/settings", "/api/gmail/connect", "/api/gmail/callback"]) {
       const result: Response = await fetch(base + route, { redirect: "manual" });
       assert.ok([303, 307].includes(result.status), route + " returned " + result.status);
       assert.equal(new URL(result.headers.get("location") ?? "", base).pathname, "/login");

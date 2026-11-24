@@ -30,4 +30,8 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ["/dashboard", "/discover/:path*", "/leads/:path*", "/jobs/:path*", "/outreach", "/pipeline", "/settings", "/api/gmail/:path*"] };
+// Every private page and route goes through here, so an expired sign-in is renewed once, before the page runs, and the
+// renewed sign-in is saved in the browser. Pages are listed by what is public (sign-in, unsubscribe, Next.js files),
+// so a new page can never be missed: a page that renewed the sign-in without saving it (as /research did) makes the
+// next request reuse the old token, and Supabase then ends the session ("logged out").
+export const config = { matcher: ["/((?!login|unsubscribe|api/unsubscribe|_next/static|_next/image|favicon\\.ico|.*\\.(?:png|jpg|jpeg|svg|ico|webp|txt|xml)$).*)"] };
