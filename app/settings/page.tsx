@@ -4,16 +4,22 @@ import { integrationStatus } from "../../lib/config";
 import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
-import { addSuppression, disconnectGmail, removeSuppression, saveSettings, testTelegram } from "../workflow";
+import { addSuppression, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveSettings, testTelegram } from "../workflow";
+import { dualTimeText } from "../../lib/time";
 
 export default async function Settings({ searchParams }: { searchParams: Promise<{ error?: string; notice?: string }> }) {
   const db = await requireAdmin();
   const flash = await searchParams;
-  const [settings, suppressions, runs] = await Promise.all([
+  const [settings, suppressions, runs, beats, tests] = await Promise.all([
     db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address").maybeSingle(),
     db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(1000),
     db.from("enrichment_runs").select("kind,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(30),
+    db.from("scheduler_heartbeats").select("source,cron,version,ran_at").order("ran_at", { ascending: false }).limit(1),
+    db.from("scheduler_tests").select("status,requested_at,finished_at,result").order("requested_at", { ascending: false }).limit(1),
   ]);
+  const beat = beats.data?.[0];
+  const gmailTest = tests.data?.[0];
+  const gmailSteps = Object.entries((gmailTest?.result ?? {}) as Record<string, unknown>);
   const lastRun = (kind: string) => (runs.data ?? []).find((run) => run.kind === kind);
   const research = lastRun("research");
   const researchSummary = (research?.summary ?? {}) as Record<string, unknown>;
@@ -49,6 +55,16 @@ export default async function Settings({ searchParams }: { searchParams: Promise
         </> : "not run yet."} <Link href="/research">Open research progress</Link></li>
         <li><strong>🌐 Website check:</strong> {webcheck ? <>{webcheck.status === "failed" ? <span className="badge warn">Failed</span> : <span className="badge good">Working</span>}{" "}
           last run {day(webcheck.started_at)}: {webcheck.processed.toLocaleString()} businesses checked</> : "not run yet."}</li>
+        <li className="space-y-2"><strong>⏱ Scheduler (Cloudflare, every 15 minutes):</strong>{" "}
+          {beat ? <>last run {dualTimeText(beat.ran_at)}{beat.version ? ` · version ${beat.version}` : ""}</> : "no heartbeat yet."}
+          <span className="block text-xs">Tests only for now: it records that it ran and carries out the Gmail test you ask for. It sends nothing else.</span>
+          {gmailTest && <span className="block">Gmail test: <span className={"badge " + (gmailTest.status === "passed" ? "good" : gmailTest.status === "failed" ? "warn" : "")}>{gmailTest.status}</span>{" "}
+            {dualTimeText(gmailTest.finished_at ?? gmailTest.requested_at)}
+            {gmailSteps.length > 0 && <span className="block text-xs">{gmailSteps.map(([step, value]) => `${step}: ${typeof value === "object" && value ? JSON.stringify(value) : String(value)}`).join(" · ")}</span>}</span>}
+          <span className="actions">
+            <form action={connectScheduler}><button className="small secondary">{beat ? "Reconnect scheduler" : "Connect scheduler"}</button></form>
+            <form action={requestGmailTest}><button className="small secondary">Run Gmail test (1 email to yourself)</button></form>
+          </span></li>
       </ul>
     </section>
     <form action={saveSettings} className="panel grid gap-4 sm:grid-cols-2">

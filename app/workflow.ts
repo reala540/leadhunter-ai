@@ -19,6 +19,7 @@ import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, place
 import { isHostedSite, isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
 import { startResearchRun } from "../lib/research";
+import { schedulerKeyHash } from "../lib/scheduler";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
 const owner = () => adminId();
@@ -539,6 +540,29 @@ export async function testTelegram() {
   await requireAdmin(true);
   const result = await sendTelegram("👋 LeadHunter AI test notification.");
   return go("/settings", result.ok ? "Telegram test message sent. Check your Telegram." : result.reason, result.ok ? "notice" : "error");
+}
+
+// The scheduled job (Cloudflare's timer, every 15 minutes) proves itself before follow-ups are built: connecting stores
+// the hash of its key so it can record heartbeats; the Gmail test is carried out by its next run.
+export async function connectScheduler() {
+  const db = await requireAdmin(true);
+  let hash: string;
+  try {
+    hash = schedulerKeyHash();
+  } catch {
+    return go("/settings", "LEADHUNTER_SECRET is not set in Cloudflare, so the scheduler cannot be connected.", "error");
+  }
+  const { error } = await db.rpc("scheduler_register", { key_hash: hash });
+  if (error) return go("/settings", "Could not connect the scheduler: " + error.message.slice(0, 120), "error");
+  return go("/settings", "Scheduler connected. Its first heartbeat appears within 15 minutes.");
+}
+
+export async function requestGmailTest() {
+  const db = await requireAdmin(true);
+  const { data, error } = await db.rpc("request_gmail_test");
+  if (error) return go("/settings", "Could not ask for the Gmail test: " + error.message.slice(0, 120), "error");
+  return go("/settings", data ? "Gmail test requested. The scheduled job runs it within 15 minutes and sends one email to your own address."
+    : "A Gmail test is already waiting or running.");
 }
 
 export async function addSuppression(form: FormData) {

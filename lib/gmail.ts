@@ -71,7 +71,10 @@ const headerValue = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
 const encodeHeader = (value: string) => /^[\x20-\x7e]*$/.test(value) ? headerValue(value) :
   "=?UTF-8?B?" + Buffer.from(headerValue(value), "utf8").toString("base64") + "?=";
 
-export interface OutgoingEmail { from: string; fromName: string; to: string; subject: string; body: string; html?: string }
+export interface OutgoingEmail { from: string; fromName: string; to: string; subject: string; body: string; html?: string;
+  // Extra headers (for example a Message-ID the app chooses, so it can find the email in Gmail later). Optional:
+  // emails without them are built exactly as before.
+  headers?: Record<string, string> }
 
 const base64Lines = (text: string) => Buffer.from(text.replace(/\r?\n/g, "\r\n"), "utf8").toString("base64").replace(/.{76}/g, "$&\r\n");
 export function buildMime(email: OutgoingEmail) {
@@ -88,9 +91,23 @@ export function buildMime(email: OutgoingEmail) {
     "MIME-Version: 1.0",
     // Mail apps show an "Unsubscribe" button that emails you with this subject; the app watches for it.
     `List-Unsubscribe: <mailto:${headerValue(email.from)}?subject=unsubscribe>`,
+    ...Object.entries(email.headers ?? {}).filter(([name]) => /^[A-Za-z][A-Za-z0-9-]{0,60}$/.test(name))
+      .map(([name, value]) => `${name}: ${headerValue(value)}`),
     ...content,
   ];
   return Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
+}
+
+// Read-only lookups used to confirm what Gmail did with an email.
+export async function messageHeaders(token: string, id: string, names: string[], request: typeof fetch = fetch) {
+  const query = names.map((name) => "metadataHeaders=" + encodeURIComponent(name)).join("&");
+  const message = await gmailApi("messages/" + encodeURIComponent(id) + "?format=metadata&" + query, token, request) as GmailMessage;
+  return Object.fromEntries(names.map((name) => [name, header(message.payload?.headers, name.toLowerCase())]));
+}
+export async function findByMessageId(token: string, messageId: string, request: typeof fetch = fetch) {
+  const id = messageId.replace(/^<|>$/g, "");
+  const found = await gmailApi("messages?maxResults=5&includeSpamTrash=true&q=" + encodeURIComponent("rfc822msgid:" + id), token, request) as { messages?: { id: string }[] };
+  return (found.messages ?? []).map((message) => message.id);
 }
 
 export async function sendEmail(token: string, email: OutgoingEmail, request: typeof fetch = fetch) {

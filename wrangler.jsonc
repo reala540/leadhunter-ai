@@ -1,12 +1,17 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "leadhunter-ai",
-	"main": ".open-next/worker.js",
+	// The OpenNext app plus the scheduled job (custom-worker.ts).
+	"main": "custom-worker.ts",
 	"compatibility_date": "2026-11-01",
 	// global_fetch_strictly_public: outbound fetch() can only reach the public internet (SSRF protection).
 	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
 	"assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
 	"observability": { "enabled": true },
+	// Every 15 minutes (UTC). Stage 1 of follow-ups: the job only records a heartbeat and runs a Gmail test you ask for.
+	"triggers": { "crons": ["*/15 * * * *"] },
+	// Lets the scheduled job report which deployed version is running.
+	"version_metadata": { "binding": "CF_VERSION_METADATA" },
 	// Serve the app at leadhunter-ai.<account>.workers.dev; no public preview URLs.
 	"workers_dev": true,
 	// Keep variables added in the Cloudflare dashboard when deploying from Git.
