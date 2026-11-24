@@ -10,7 +10,7 @@ process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
 delete process.env.TELEGRAM_BOT_TOKEN;
 
 // A stand-in for Supabase and Gmail: records every call; nothing leaves this process.
-function fakeServices(options: { waiting: boolean; sendFails?: boolean; keepMessageId?: boolean }) {
+function fakeServices(options: { waiting: boolean; sendFails?: boolean; dropLabel?: boolean }) {
   const calls: { url: string; body: unknown }[] = [];
   let sentRaw = "";
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -30,13 +30,14 @@ function fakeServices(options: { waiting: boolean; sendFails?: boolean; keepMess
       sentRaw = Buffer.from((body as { raw: string }).raw, "base64url").toString("utf8");
       return json({ id: "m-1", threadId: "x-1" });
     }
+    // Like the real Gmail (seen in the first live test): the Message-ID is replaced, the app's own label is kept.
     if (url.includes("/messages/m-1?format=metadata")) {
-      const messageId = /^Message-ID: (.+)$/m.exec(sentRaw)?.[1] ?? "";
-      const test = /^X-LeadHunter-Test: (.+)$/m.exec(sentRaw)?.[1] ?? "";
-      return json({ payload: { headers: [{ name: "Message-ID", value: options.keepMessageId === false ? "<other@mail.gmail.com>" : messageId.trim() },
-        { name: "X-LeadHunter-Test", value: test.trim() }] } });
+      const label = /^X-LeadHunter-Id: (.+)$/m.exec(sentRaw)?.[1]?.trim() ?? "";
+      return json({ payload: { headers: [{ name: "Message-ID", value: "<CAGmail123@mail.gmail.com>" },
+        ...(options.dropLabel ? [] : [{ name: "X-LeadHunter-Id", value: label }])] } });
     }
-    if (url.includes("/messages?") && url.includes("rfc822msgid")) return json({ messages: options.keepMessageId === false ? [] : [{ id: "m-1" }] });
+    if (url.includes("/messages/other-1?format=metadata")) return json({ payload: { headers: [{ name: "X-LeadHunter-Id", value: "someone-else" }] } });
+    if (url.includes("/messages?") && url.includes("in%3Asent")) return json({ messages: [{ id: "other-1" }, { id: "m-1" }] });
     return json({ error: "unexpected " + url }, 404);
   }) as typeof fetch;
   return { fake, calls, sent: () => sentRaw };
@@ -65,21 +66,23 @@ test("a run without a waiting test only records a heartbeat", async () => {
   assert.match(beat.version, /^abcdef12 deployed 2026-11-24/);
 });
 
-test("the Gmail test sends one email to yourself only, with the app's Message-ID, and reports each step", async () => {
+test("the Gmail test sends one email to yourself only and finds it again in Sent by the app's label", async () => {
   const services = fakeServices({ waiting: true });
   await withFetch(services.fake, () => runScheduledJob("*/15 * * * *", undefined));
   const sent = services.sent();
   assert.match(sent, /^To: <me@example\.org>$/m, "sent only to your own address");
-  assert.match(sent, /^Message-ID: <lh-test-[0-9a-f-]+@leadhunter\.app>$/m);
+  assert.match(sent, /^X-LeadHunter-Id: test-[0-9a-f-]+$/m);
   assert.equal(services.calls.filter((call) => call.url.endsWith("/messages/send")).length, 1, "exactly one email");
+  const search = services.calls.find((call) => call.url.includes("in%3Asent"))!.url;
+  assert.match(decodeURIComponent(search), /in:sent to:me@example\.org after:\d+/);
   const finish = services.calls.find((call) => call.url.endsWith("/rpc/scheduler_gmail_test_finish"))!.body as { passed: boolean; result: Record<string, unknown> };
   assert.equal(finish.passed, true);
-  assert.equal(finish.result.message_id_kept, true);
-  assert.equal(finish.result.found_by_message_id, true);
+  assert.equal(finish.result.label_kept, true);
+  assert.equal(finish.result.found_in_sent_by_label, true, "the unrelated sent email is not mistaken for it");
   assert.equal(finish.result.read_state, "no_reply");
 });
 
-test("a failed send or a Message-ID Gmail replaced is reported as a failed test, never retried", async () => {
+test("a failed send or a missing label is reported as a failed test, never retried", async () => {
   const failing = fakeServices({ waiting: true, sendFails: true });
   await withFetch(failing.fake, () => runScheduledJob("*/15 * * * *", undefined));
   const failed = failing.calls.find((call) => call.url.endsWith("/rpc/scheduler_gmail_test_finish"))!.body as { passed: boolean; result: Record<string, { ok?: boolean; error?: string }> };
@@ -88,11 +91,12 @@ test("a failed send or a Message-ID Gmail replaced is reported as a failed test,
   assert.match(failed.result.send_to_yourself.error ?? "", /Insufficient Permission/);
   assert.equal(failing.calls.filter((call) => call.url.endsWith("/messages/send")).length, 1, "no retry");
 
-  const replaced = fakeServices({ waiting: true, keepMessageId: false });
-  await withFetch(replaced.fake, () => runScheduledJob("*/15 * * * *", undefined));
-  const result = replaced.calls.find((call) => call.url.endsWith("/rpc/scheduler_gmail_test_finish"))!.body as { passed: boolean; result: Record<string, unknown> };
+  const unlabelled = fakeServices({ waiting: true, dropLabel: true });
+  await withFetch(unlabelled.fake, () => runScheduledJob("*/15 * * * *", undefined));
+  const result = unlabelled.calls.find((call) => call.url.endsWith("/rpc/scheduler_gmail_test_finish"))!.body as { passed: boolean; result: Record<string, unknown> };
   assert.equal(result.passed, false);
-  assert.equal(result.result.message_id_kept, false);
+  assert.equal(result.result.label_kept, false);
+  assert.equal(result.result.found_in_sent_by_label, false);
 });
 
 test("emails without extra headers are built exactly as before", () => {

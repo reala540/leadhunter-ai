@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { decrypt } from "./crypto";
-import { accessToken, findByMessageId, messageHeaders, sendEmail, threadState } from "./gmail";
+import { accessToken, appIdHeader, findSentWithId, messageHeaders, sendEmail, threadState } from "./gmail";
 import { supabaseKey, supabaseUrl } from "./env";
 import { sendTelegram } from "./telegram";
 
@@ -43,8 +43,9 @@ export async function runScheduledJob(cron: string, version: Version, source: "c
 }
 
 // The Gmail test, run from the scheduled job: refresh the Gmail login, read one conversation (read-only), send one
-// email to your own address, and confirm Gmail kept the Message-ID the app chose (needed later to check, without
-// resending, whether an email whose result was not recorded actually went out).
+// email to your own address, and confirm the app can find that email again in your Sent folder by its own label
+// (needed later to check, without resending, whether an email whose result was not recorded actually went out).
+// The first test (Nov 24) showed Gmail replaces the Message-ID the app chooses, so the label is what is relied on.
 async function gmailTest(db: ReturnType<typeof jobClient>, key: string) {
   const { data, error } = await db.rpc("scheduler_gmail_test_start", { scheduler_key: key });
   const test = (data as { test_id: string; gmail_address: string | null; gmail_token: string | null; sample_thread: string | null }[] | null)?.[0];
@@ -71,19 +72,26 @@ async function gmailTest(db: ReturnType<typeof jobClient>, key: string) {
     } else {
       steps.read_conversation = { ok: true, skipped: "no sent email to read yet" };
     }
-    const messageId = `<lh-test-${randomUUID()}@leadhunter.app>`;
+    const appId = "test-" + randomUUID();
+    const before = Date.now();
     const sent = await timed("send_to_yourself", () => sendEmail(token, {
       from: test.gmail_address!, fromName: "LeadHunter test", to: test.gmail_address!,
       subject: "LeadHunter scheduler test (please ignore)",
       body: "This is an automatic test from LeadHunter's scheduled job. It was sent only to you. You can delete it.",
-      headers: { "Message-ID": messageId, "X-LeadHunter-Test": test.test_id },
+      headers: { [appIdHeader]: appId },
     }));
-    const kept = await timed("read_back_headers", () => messageHeaders(token, sent.id, ["Message-ID", "X-LeadHunter-Test"]));
-    const found = await timed("search_by_message_id", () => findByMessageId(token, messageId));
-    steps.message_id_kept = kept["Message-ID"] === messageId;
-    steps.custom_header_kept = kept["X-LeadHunter-Test"] === test.test_id;
-    steps.found_by_message_id = found.includes(sent.id);
-    passed = steps.message_id_kept === true && steps.found_by_message_id === true;
+    const kept = await timed("read_back_label", () => messageHeaders(token, sent.id, [appIdHeader]));
+    // Gmail's search can take a few seconds to include a brand-new email: look up to three times.
+    const found = await timed("find_in_sent_by_label", async () => {
+      for (let attempt = 0; ; attempt++) {
+        const ids = await findSentWithId(token, test.gmail_address!, before, appId);
+        if (ids.length || attempt === 2) return ids;
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+      }
+    });
+    steps.label_kept = kept[appIdHeader] === appId;
+    steps.found_in_sent_by_label = found.length === 1 && found[0] === sent.id;
+    passed = steps.label_kept === true && steps.found_in_sent_by_label === true;
   } catch {
     passed = false;
   }

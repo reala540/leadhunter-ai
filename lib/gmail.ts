@@ -72,7 +72,7 @@ const encodeHeader = (value: string) => /^[\x20-\x7e]*$/.test(value) ? headerVal
   "=?UTF-8?B?" + Buffer.from(headerValue(value), "utf8").toString("base64") + "?=";
 
 export interface OutgoingEmail { from: string; fromName: string; to: string; subject: string; body: string; html?: string;
-  // Extra headers (for example a Message-ID the app chooses, so it can find the email in Gmail later). Optional:
+  // Extra headers (for example the app's own X-LeadHunter-Id label, so it can find the email in Gmail later). Optional:
   // emails without them are built exactly as before.
   headers?: Record<string, string> }
 
@@ -104,10 +104,20 @@ export async function messageHeaders(token: string, id: string, names: string[],
   const message = await gmailApi("messages/" + encodeURIComponent(id) + "?format=metadata&" + query, token, request) as GmailMessage;
   return Object.fromEntries(names.map((name) => [name, header(message.payload?.headers, name.toLowerCase())]));
 }
-export async function findByMessageId(token: string, messageId: string, request: typeof fetch = fetch) {
-  const id = messageId.replace(/^<|>$/g, "");
-  const found = await gmailApi("messages?maxResults=5&includeSpamTrash=true&q=" + encodeURIComponent("rfc822msgid:" + id), token, request) as { messages?: { id: string }[] };
-  return (found.messages ?? []).map((message) => message.id);
+// Finds emails in your Sent folder carrying the app's own label (an "X-LeadHunter-Id" header with a value only the app
+// knows). Gmail replaces the Message-ID the app chooses but keeps this label, so it is how the app can tell, without
+// resending, whether an email it could not record actually went out: it looks at what was sent to that address since
+// just before the attempt and reads each one's label.
+export const appIdHeader = "X-LeadHunter-Id";
+export async function findSentWithId(token: string, to: string, sinceMs: number, appId: string, request: typeof fetch = fetch) {
+  const query = `in:sent to:${to} after:${Math.floor(sinceMs / 1000) - 60}`;
+  const found = await gmailApi("messages?maxResults=20&q=" + encodeURIComponent(query), token, request) as { messages?: { id: string }[] };
+  const matches: string[] = [];
+  for (const message of found.messages ?? []) {
+    const headers = await messageHeaders(token, message.id, [appIdHeader], request);
+    if (headers[appIdHeader] === appId) matches.push(message.id);
+  }
+  return matches;
 }
 
 export async function sendEmail(token: string, email: OutgoingEmail, request: typeof fetch = fetch) {
