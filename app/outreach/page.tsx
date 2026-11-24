@@ -9,11 +9,12 @@ import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
 import { ConfirmButton } from "../components/confirm-button";
-import { approveMessage, cancelMessage, checkReplies, clearMessages, regenerateDraft, retryFailed, sendApproved, updateDraft } from "../workflow";
+import { approveMessage, cancelMessage, clearMessages, regenerateDraft, retryFailed, sendApproved, updateDraft } from "../workflow";
 import { BatchRunner } from "../components/batch-runner";
 import { SelectAll } from "../components/select-all";
 
 export const maxDuration = 60;
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 const statusLabels = { draft: "Drafts", approved: "Ready to send", sent: "Sent", sending: "Sending", failed: "Failed", cancelled: "Cancelled" };
 const statuses = ["draft", "approved", "sent", "sending", "failed", "cancelled"] as const;
 
@@ -27,7 +28,8 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const pageSize = 50;
   let list = db.from("messages").select("id,subject,to_email,status,generated_by,created_at,sent_at,replied_at,businesses(name)", { count: "exact" }).order("created_at", { ascending: false }).order("id").range((page - 1) * pageSize, page * pageSize - 1);
   if (status) list = list.eq("status", status);
-  const [messages, selected, settings, quota, failed, statusRows, allDrafts] = await Promise.all([
+  const sixtyDaysAgo = daysAgo(60);
+  const [messages, selected, settings, quota, failed, statusRows, allDrafts, sentRecently] = await Promise.all([
     list,
     selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
     db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address").maybeSingle(),
@@ -37,8 +39,12 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     Promise.all(statuses.map((value) => db.from("messages").select("id", { count: "exact", head: true }).eq("status", value))),
     // Every draft (all pages), for "Regenerate all drafts".
     db.from("messages").select("id").eq("status", "draft").order("created_at", { ascending: false }).limit(1000),
+    // Every conversation from the last 60 days, for "Check for replies" (a later reply may still ask to stop).
+    db.from("messages").select("id").eq("status", "sent").gte("sent_at", sixtyDaysAgo).not("gmail_thread_id", "is", null)
+      .order("sent_at", { ascending: false }).limit(1000),
   ]);
   const draftIds = (allDrafts.data ?? []).map((row) => row.id);
+  const replyIds = (sentRecently.data ?? []).map((row) => row.id);
   const statusCounts: Record<string, number> = {};
   statuses.forEach((value, index) => { statusCounts[value] = statusRows[index].count ?? 0; });
   const message = selected?.data;
@@ -53,7 +59,8 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       <div className="actions">
       <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" job="send" />
       {(failed.count ?? 0) > 0 && <form action={retryFailed}><button className="secondary">Retry {failed.count} failed email{failed.count === 1 ? "" : "s"}</button></form>}
-      <form action={checkReplies}><Submit label="Check for replies" pendingLabel="Checking…" /></form>
+      {/* A background task, 20 conversations per step: one big check went over Cloudflare's free-plan limit. */}
+      <BatchRunner label="Check for replies" busyLabel="Checking replies" job="replies" ids={["inbox", ...replyIds]} size={20} className="secondary" />
       </div>
     </section>
 

@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { approveBatch, draftBatch, regenerateBatch, sendBatch, type BatchResult } from "../workflow";
+import { approveBatch, draftBatch, regenerateBatch, replyBatch, sendBatch, type BatchResult } from "../workflow";
 
 // Bulk jobs (drafting, approving, regenerating, sending) run here, in the app's frame, which stays loaded while you
 // move between pages: a job keeps going when you open another page, shows its progress at the bottom of every page and
@@ -13,9 +13,11 @@ import { approveBatch, draftBatch, regenerateBatch, sendBatch, type BatchResult 
 // Other tabs of the app show the same panels (with a working Cancel): the tab doing the work shares its progress
 // through the browser's storage for this site, every 3 seconds while it works.
 
-export type JobKind = "draft" | "approve" | "regenerate" | "send";
-const kinds: JobKind[] = ["draft", "approve", "regenerate", "send"];
-const actions: Record<JobKind, (ids: string[]) => Promise<BatchResult>> = { draft: draftBatch, approve: approveBatch, regenerate: regenerateBatch, send: sendBatch };
+export type JobKind = "draft" | "approve" | "regenerate" | "send" | "replies";
+const kinds: JobKind[] = ["draft", "approve", "regenerate", "send", "replies"];
+const actions: Record<JobKind, (ids: string[]) => Promise<BatchResult>> = {
+  draft: draftBatch, approve: approveBatch, regenerate: regenerateBatch, send: sendBatch, replies: replyBatch,
+};
 
 type Skip = { name: string; reason: string };
 export type JobSpec = {
@@ -26,7 +28,7 @@ export type JobSpec = {
 };
 type Job = JobSpec & {
   state: "running" | "cancelling" | "finished" | "cancelled" | "failed";
-  position: number; done: number; skipped: Skip[]; remaining?: number; waitUntil?: number; note?: string; idle: number; rounds: number;
+  position: number; done: number; skipped: Skip[]; found?: Skip[]; remaining?: number; waitUntil?: number; note?: string; idle: number; rounds: number;
 };
 type Jobs = Partial<Record<JobKind, Job>>;
 
@@ -125,11 +127,20 @@ export function JobProvider({ children }: { children: React.ReactNode }) {
           update(kind, { ...(mine() ?? job), state: "failed", waitUntil: undefined });
           break;
         }
+        if (!result) {
+          // The server sent the page elsewhere instead of answering (for example "reconnect Gmail"): stop cleanly.
+          update(kind, { ...(mine() ?? job), state: "failed", waitUntil: undefined });
+          break;
+        }
         const latest = mine() ?? job;  // Cancel may have been pressed while this step was running
         const next: Job = { ...latest, position: job.position + step.length, done: job.done + result.done, skipped: [...job.skipped, ...result.skipped],
+          found: [...(job.found ?? []), ...(result.found ?? [])],
           remaining: result.remaining, note: result.note, rounds: job.rounds + 1, waitUntil: undefined };
         if (latest.state === "cancelling") next.state = "cancelled";
-        else if (job.ids) { if (next.position >= job.ids.length) next.state = "finished"; }
+        else if (job.ids) {
+          if (result.stop) { next.skipped.push({ name: "Stopped", reason: result.stop }); next.state = "finished"; }
+          else if (next.position >= job.ids.length) next.state = "finished";
+        }
         else {
           if (result.stop) { next.skipped.push({ name: "Stopped", reason: result.stop }); next.state = "finished"; }
           else if (!result.remaining || next.rounds >= 400) next.state = "finished";
@@ -308,6 +319,8 @@ function JobPanel({ job, now, onCancel, onClose, elsewhere = false, gone = false
     {gone ? <p className="text-xs">The tab doing this task was closed, so it stopped. Everything done so far is kept; start it again for the rest.</p>
       : job.state === "failed" && <p className="text-xs">Everything done so far is kept. Refresh the page and start again for the rest.</p>}
     {job.state === "finished" && job.done > 0 && job.next && <a className="button small" href={job.next.href}>{job.next.label}</a>}
+    {(job.found?.length ?? 0) > 0 && <details open><summary className="cursor-pointer">Found ({job.found!.length})</summary>
+      <ul className="max-h-40 list-disc overflow-y-auto pl-5">{job.found!.map((item, index) => <li key={index}>{item.name}: {item.reason}</li>)}</ul></details>}
     {job.skipped.length > 0 && <details><summary className="cursor-pointer">Skipped ({job.skipped.length})</summary>
       <ul className="max-h-40 list-disc overflow-y-auto pl-5">{job.skipped.map((item, index) => <li key={index}>{item.name}: {item.reason}</li>)}</ul></details>}
   </aside>;

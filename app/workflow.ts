@@ -482,46 +482,56 @@ export async function sendApproved(form: FormData) {
   return go("/outreach", `Sent ${sent} message${sent === 1 ? "" : "s"}.` + (failures.length ? " Issues: " + [...new Set(failures)].join("; ") : ""), failures.length && !sent ? "error" : "notice");
 }
 
-export async function checkReplies() {
+// "Check for replies" as a background task: 20 conversations per step (plus the inbox's unsubscribe requests in the
+// first step, marked "inbox"), so each request stays small however many emails were sent. Reading 200 conversations
+// in one request went over Cloudflare's free-plan processing limit (Error 1102). Same rules as before.
+const replyStepSize = 20;
+export async function replyBatch(ids: string[]): Promise<BatchResult> {
   const db = await requireAdmin(true);
   const { settings, token } = await gmailSession(db);
-  const since = new Date(Date.now() - 60 * 86_400_000).toISOString();
-  // Every conversation from the last 60 days, including ones that already have a reply: a later reply may ask to stop.
-  const { data } = await db.from("messages").select("id,to_email,gmail_thread_id,replied_at,businesses(name)").eq("status", "sent")
-    .gte("sent_at", since).not("gmail_thread_id", "is", null).order("sent_at", { ascending: false }).limit(200);
-  const { data: suppressed } = await db.from("suppressions").select("email");
-  const blocked = new Set((suppressed ?? []).map((row) => row.email));
-  let replies = 0;
-  let bounces = 0;
-  let unsubscribed = 0;
-  let states = new Map<string, string>();
-  try {
-    states = await threadStates(token, (data ?? []).map((message) => message.gmail_thread_id!), settings.gmail_address!);
-  } catch (error) {
-    return go("/outreach", "Could not read Gmail: " + (error instanceof Error ? error.message : "unknown error").slice(0, 120) + ". Try again in a minute.", "error");
-  }
-  for (const message of data ?? []) {
-    const state = states.get(message.gmail_thread_id!);
-    const name = (message.businesses as unknown as { name: string } | null)?.name ?? message.to_email;
-    if (state === "unsubscribed" && !blocked.has(message.to_email)) {
-      if (!message.replied_at) await db.rpc("record_reply", { message_id: message.id });
-      await stopEmailing(db, message.to_email);
-      blocked.add(message.to_email);
-      unsubscribed++;
-      await notify(`🚫 ${name} asked to unsubscribe. They will not be emailed again.`);
-    } else if (state === "replied" && !message.replied_at) {
-      await db.rpc("record_reply", { message_id: message.id });
-      replies++;
-      await notify(`💬 Reply received from ${name}. Open LeadHunter to follow up.`);
-    } else if (state === "bounced" && !blocked.has(message.to_email)) {
-      await db.from("suppressions").upsert({ owner_id: owner(), email: message.to_email, reason: "bounced" }, { onConflict: "owner_id,email", ignoreDuplicates: true });
-      blocked.add(message.to_email);
-      bounces++;
+  const result: BatchResult = { done: 0, skipped: [], found: [] };
+  const messageIds = batchIds(ids.filter((id) => id !== "inbox"), replyStepSize);
+  if (messageIds.length) {
+    const { data } = await db.from("messages").select("id,to_email,gmail_thread_id,replied_at,businesses(name)").in("id", messageIds)
+      .eq("status", "sent").not("gmail_thread_id", "is", null);
+    const rows = data ?? [];
+    let states = new Map<string, string>();
+    try {
+      states = await threadStates(token, rows.map((message) => message.gmail_thread_id!), settings.gmail_address!);
+    } catch (error) {
+      // Never assume "no reply": stop, so nothing is recorded from a failed read.
+      result.stop = "Could not read Gmail (" + (error instanceof Error ? error.message : "unknown error").slice(0, 100) + "). Try again in a minute.";
+      return result;
     }
+    const { data: suppressed } = rows.length ? await db.from("suppressions").select("email").in("email", rows.map((row) => row.to_email)) : { data: [] };
+    const blocked = new Set((suppressed ?? []).map((row) => row.email));
+    for (const message of rows) {
+      const state = states.get(message.gmail_thread_id!);
+      const name = (message.businesses as unknown as { name: string } | null)?.name ?? message.to_email;
+      if (state === "unsubscribed" && !blocked.has(message.to_email)) {
+        if (!message.replied_at) await db.rpc("record_reply", { message_id: message.id });
+        await stopEmailing(db, message.to_email);
+        blocked.add(message.to_email);
+        result.found!.push({ name, reason: "asked to unsubscribe (will not be emailed again)" });
+        await notify(`🚫 ${name} asked to unsubscribe. They will not be emailed again.`);
+      } else if (state === "replied" && !message.replied_at) {
+        await db.rpc("record_reply", { message_id: message.id });
+        result.found!.push({ name, reason: "replied" });
+        await notify(`💬 Reply received from ${name}. Open LeadHunter to follow up.`);
+      } else if (state === "bounced" && !blocked.has(message.to_email)) {
+        await db.from("suppressions").upsert({ owner_id: owner(), email: message.to_email, reason: "bounced" }, { onConflict: "owner_id,email", ignoreDuplicates: true });
+        blocked.add(message.to_email);
+        result.found!.push({ name, reason: "bounced (address added to the suppression list)" });
+      }
+    }
+    result.done += rows.length;
   }
-  unsubscribed += (await processUnsubscribes(db, token, 3)) ?? 0;
-  return go("/outreach", `Checked ${data?.length ?? 0} conversations: ${replies} new repl${replies === 1 ? "y" : "ies"}, ${bounces} bounce${bounces === 1 ? "" : "s"}, ` +
-    `${unsubscribed} unsubscribe${unsubscribed === 1 ? "" : "s"} recorded.`);
+  if (ids.includes("inbox")) {
+    const stopped = await processUnsubscribes(db, token, 3);
+    if (stopped === null) result.skipped.push({ name: "Inbox", reason: "could not read Gmail for unsubscribe requests this time; they are checked again before sending" });
+    else if (stopped) result.found!.push({ name: `${stopped} address${stopped === 1 ? "" : "es"}`, reason: "unsubscribed by email" });
+  }
+  return result;
 }
 
 // ---------- Settings ----------
@@ -901,7 +911,9 @@ export async function quickReview(form: FormData) {
 // ---- Bulk email: draft, approve and send in small batches. The page calls these repeatedly so each request
 // stays inside Cloudflare's per-request limits; the daily sending limit is enforced by the database.
 // waitSeconds: the page pauses this long before the next step; note: shown while it waits.
-export interface BatchResult { done: number; skipped: { name: string; reason: string }[]; remaining?: number; stop?: string; waitSeconds?: number; note?: string }
+export interface BatchResult { done: number; skipped: { name: string; reason: string }[]; remaining?: number; stop?: string; waitSeconds?: number; note?: string;
+  // What a step found (for example replies), listed in the progress panel.
+  found?: { name: string; reason: string }[] }
 // Seconds between two emails when sending in bulk: slow enough that Gmail never asks to slow down.
 const sendGapSeconds = 15;
 // Cloudflare's free plan allows about 50 outbound requests per page load, so each step of a bulk action handles only
