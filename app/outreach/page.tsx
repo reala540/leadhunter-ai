@@ -111,9 +111,13 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
         <div className="actions"><SelectAll name="msgs" />
           {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" job="approve" size={4}
             confirm="Approve {n} draft(s)? Read them first — approved emails can be sent right away." />}
+          {draftIds.length > 0 && <BatchRunner label={`✓ Approve all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Approving" ids={draftIds} job="approve" size={4}
+            confirm="Approve all {n} drafts? Make sure you have read them — approved emails can be sent right away. Each one is still checked (duplicates, unsubscribes, Do Not Contact) and any that fail are skipped with the reason." />}
+        </div>
+        <div className="actions">
           {messages.data.some((row) => row.status === "draft") && <BatchRunner label="↻ Regenerate selected" busyLabel="Regenerating" name="msgs" job="regenerate" size={3} className="secondary"
             confirm="Rewrite {n} ticked draft(s)? Each gets a new subject, greeting and wording; the recipient stays the same. Only drafts change." />}
-          {draftIds.length > 0 && <BatchRunner label={`↻ Regenerate all ${draftIds.length} drafts`} busyLabel="Regenerating" ids={draftIds} job="regenerate" size={3} className="secondary"
+          {draftIds.length > 0 && <BatchRunner label={`↻ Regenerate all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Regenerating" ids={draftIds} job="regenerate" size={3} className="secondary"
             confirm="Rewrite all {n} drafts? Each gets a new subject, greeting and wording; the recipient stays the same. Approved and sent emails are not touched." />}</div>
         <div className="actions">
           <span className="text-sm font-semibold">Clear:</span>
