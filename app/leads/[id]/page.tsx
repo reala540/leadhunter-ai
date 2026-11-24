@@ -9,6 +9,7 @@ import { Submit } from "../../discover/submit";
 import { Flash } from "../../flash";
 import { contactStatusLabels, day, findingLabels, money, reviewLabels, stageLabels } from "../../labels";
 import { Shell } from "../../shell";
+import { Folded } from "../../components/folded";
 import { ContactPanel } from "./contact-panel";
 import { ConfirmButton } from "../../components/confirm-button";
 import { addContact, clearLeads, createDeal, createDraft, googleCheckNow, quickReview, recordFinding, researchLeads, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
@@ -239,27 +240,27 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     </section>
     <section className="space-y-3">
       <h2 id="history">Verification history</h2>
-      {checks.data?.length ? checks.data.map((check) => {
+      {checks.data?.length ? <Folded count={checks.data.length} label="checks" openUpTo={3}><div className="space-y-3">{checks.data.map((check) => {
         const link = check.url ? publicLink(check.url) : null;
         return <article key={check.id} className="panel space-y-1 break-words text-sm">
           <p><strong>{check.verdict.replaceAll("_", " ")}</strong> · {check.method.replaceAll("_", " ")} · {day(check.checked_at)}</p>
           {link && <p><a href={link} rel="noreferrer">{link}</a></p>}
           <p>{check.reasoning}</p>
         </article>;
-      }) : <p className="panel">No checks yet.</p>}
+      })}</div></Folded> : <p className="panel">No checks yet.</p>}
     </section>
 
     <section className="space-y-3">
       <h2>Activity</h2>
-      {events.data?.length ? <ul className="panel list-disc space-y-1 pl-8 text-sm">{events.data.map((event) => <li key={event.id}>
+      {events.data?.length ? <Folded count={events.data.length} label="activity entries" openUpTo={5}><ul className="panel list-disc space-y-1 pl-8 text-sm">{events.data.map((event) => <li key={event.id}>
         {day(event.created_at)} · {event.kind} {Object.entries(event.detail as Record<string, unknown>).filter(([, value]) => value !== null && value !== "")
-          .map(([key, value]) => key + ": " + String(value)).join(", ")}</li>)}</ul> : <p className="panel">No activity yet.</p>}
+          .map(([key, value]) => key + ": " + String(value)).join(", ")}</li>)}</ul></Folded> : <p className="panel">No activity yet.</p>}
     </section>
 
     <section className="space-y-3">
       <h2 id="sources">Source evidence</h2>
       {sources.error && <p role="alert" className="notice">Source evidence could not be loaded. Refresh to retry.</p>}
-      {sources.data?.map((source) => {
+      <Folded count={sources.data?.length ?? 0} label="sources" openUpTo={2}><div className="space-y-3">{sources.data?.map((source) => {
         const url = publicLink(source.source_url);
         const job = source.discovery_jobs as unknown as { source_license: string } | null;
         return <article key={source.id} className="panel space-y-2 break-words">
@@ -271,7 +272,7 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
             .filter(([, value]) => typeof value === "string" && value.length)
             .map(([key, value]) => <div key={key}><dt className="font-semibold capitalize">{key.replaceAll("_", " ")}</dt><dd>{String(value)}</dd></div>)}</dl>
         </article>;
-      })}
+      })}</div></Folded>
     </section>
       </div>
     </details>

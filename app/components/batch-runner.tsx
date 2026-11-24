@@ -15,10 +15,9 @@ export function BatchRunner({ label, busyLabel, name, ids: fixedIds, job: kind, 
   // Items per step: must match what the server action handles per call (see draftStepSize in workflow.ts).
   size?: number;
 }) {
-  const { job, start: startJob } = useJob();
+  const { busy, start: startJob } = useJob();
   const button = useRef<HTMLButtonElement>(null);
   const [status, setStatus] = useState("");
-  const busy = job?.state === "running" || job?.state === "cancelling";
 
   const start = () => {
     setStatus("");
@@ -36,7 +35,7 @@ export function BatchRunner({ label, busyLabel, name, ids: fixedIds, job: kind, 
     }
     if (question && !window.confirm(question.replace("{n}", String(ids?.length || "all")))) return;
     if (!startJob({ kind, busyLabel, ids, size: ids ? size : 1, next })) {
-      setStatus("Another task is still running (see the bottom of the page). Wait for it or cancel it first.");
+      setStatus("Another task is still running (see the bottom of the page, or your other tab). Wait for it or cancel it first.");
       return;
     }
     // The ticked boxes now belong to this task: start a fresh selection.

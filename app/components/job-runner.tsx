@@ -8,6 +8,8 @@ import { approveBatch, draftBatch, regenerateBatch, sendBatch, type BatchResult 
 // pages: a job keeps going when you open another page, shows its progress at the bottom of every page and can be
 // cancelled. Its progress is also kept in the browser tab, so a reload carries on where it was. Closing the tab
 // stops it (what is already done stays done).
+// Other tabs of the app show the same progress panel (with a working Cancel): the tab doing the work shares its
+// progress through the browser's storage for this site, a few times a second at most and every 3 seconds while waiting.
 
 export type JobKind = "draft" | "approve" | "regenerate" | "send";
 const actions: Record<JobKind, (ids: string[]) => Promise<BatchResult>> = { draft: draftBatch, approve: approveBatch, regenerate: regenerateBatch, send: sendBatch };
@@ -32,27 +34,52 @@ const save = (job: Job | null) => {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const active = (job: Job | null) => job?.state === "running" || job?.state === "cancelling";
 
-const JobContext = createContext<{ job: Job | null; start: (spec: JobSpec) => boolean }>({ job: null, start: () => false });
+// Shared between tabs: which tab is working on the job, when it last said so, and the job's progress.
+const LIVE = "leadhunter:job-live";
+const CANCEL = "leadhunter:job-cancel";
+type Live = { owner: string; at: number; job: Job | null };
+const FRESH_MS = 12_000;  // a working tab writes at least every 3 seconds; silent for longer means it was closed
+const readLive = (): Live | null => { try { return JSON.parse(localStorage.getItem(LIVE) ?? "null") as Live | null; } catch { return null; } };
+const writeLive = (live: Live | null) => {
+  try { if (live) localStorage.setItem(LIVE, JSON.stringify(live)); else localStorage.removeItem(LIVE); } catch { /* storage blocked */ }
+};
+const isFresh = (live: Live | null) => Boolean(live && Date.now() - live.at < FRESH_MS);
+
+const JobContext = createContext<{ job: Job | null; busy: boolean; start: (spec: JobSpec) => boolean }>({ job: null, busy: false, start: () => false });
 export const useJob = () => useContext(JobContext);
 
 export function JobProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [job, setJob] = useState<Job | null>(null);
+  // A job another tab is working on (shown here read-only, with Cancel).
+  const [remote, setRemote] = useState<Live | null>(null);
   const [now, setNow] = useState(0);
   const current = useRef<Job | null>(null);
   const driving = useRef(false);
+  const tabId = useRef("");
+  const seenProgress = useRef("");
   // While the page reloads or closes, the step in flight is cut off: that is not a failure, and the saved job
   // (still "running") carries on after a reload. A step cut off this way may run once more; drafting, approving
   // and sending all skip what is already done.
   const leaving = useRef(false);
   useEffect(() => {
-    const onLeave = () => { leaving.current = true; };
+    const onLeave = () => {
+      leaving.current = true;
+      // Let a reload of this tab take the job straight back (another tab is not left waiting for it).
+      const live = readLive();
+      if (live && live.owner === tabId.current) writeLive({ ...live, at: 0 });
+    };
     window.addEventListener("pagehide", onLeave);
     window.addEventListener("beforeunload", onLeave);
     return () => { window.removeEventListener("pagehide", onLeave); window.removeEventListener("beforeunload", onLeave); };
   }, []);
 
-  const update = useCallback((next: Job | null) => { current.current = next; save(next); setJob(next); }, []);
+  const share = useCallback((next: Job | null) => {
+    if (!tabId.current) return;
+    if (next) writeLive({ owner: tabId.current, at: Date.now(), job: next });
+    else if (readLive()?.owner === tabId.current) writeLive(null);
+  }, []);
+  const update = useCallback((next: Job | null) => { current.current = next; save(next); setJob(next); share(next); }, [share]);
 
   const drive = useCallback(async () => {
     if (driving.current) return;
@@ -106,15 +133,55 @@ export function JobProvider({ children }: { children: React.ReactNode }) {
   // Pick up a job that was running before a reload.
   useEffect(() => {
     const timer = setTimeout(() => {
+      tabId.current = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      const live = readLive();
       const saved = load();
-      if (!saved) return;
+      // A copy of a tab (duplicated) must not run the same job twice: another tab is already working on it.
+      if (saved && active(saved) && isFresh(live) && live!.owner !== tabId.current) {
+        save(null);
+        setRemote(live);
+        return;
+      }
+      if (!saved) { if (isFresh(live) && live?.job) setRemote(live); return; }
       if (saved.state === "cancelling") saved.state = "cancelled";
       current.current = saved;
       setJob(saved);
+      share(saved);
       if (saved.state === "running") void drive();
     }, 0);
     return () => clearTimeout(timer);
-  }, [drive]);
+  }, [drive, share]);
+
+  // Hear about other tabs' jobs, and Cancel pressed in another tab for the job this tab is working on.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === LIVE) {
+        const live = readLive();
+        const theirs = live && live.owner !== tabId.current && live.job ? live : null;
+        setRemote(theirs);
+        // Refresh this tab's page only when the work moved on (not on every "still working" signal).
+        const progress = theirs?.job ? `${theirs.job.state}:${theirs.job.position}:${theirs.job.done}` : "";
+        if (progress && progress !== seenProgress.current) { seenProgress.current = progress; router.refresh(); }
+      } else if (event.key === CANCEL) {
+        const request = (() => { try { return JSON.parse(event.newValue ?? "null") as { owner?: string } | null; } catch { return null; } })();
+        const mine = current.current;
+        if (request?.owner === tabId.current && mine && active(mine)) update({ ...mine, state: "cancelling", waitUntil: undefined });
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [router, update]);
+
+  // While this tab works, tell the other tabs every 3 seconds that it is still at it; elsewhere, notice when the
+  // tab doing the work has gone quiet (closed).
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const mine = current.current;
+      if (mine && active(mine)) share(mine);
+      setRemote((shown) => shown && active(shown.job) && !isFresh(readLive()) ? { ...shown, at: 0 } : shown);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [share]);
 
   // A one-second clock for the countdown while a job waits between steps.
   useEffect(() => {
@@ -125,6 +192,8 @@ export function JobProvider({ children }: { children: React.ReactNode }) {
 
   const start = useCallback((spec: JobSpec) => {
     if (active(current.current)) return false;
+    const live = readLive();
+    if (live && live.owner !== tabId.current && isFresh(live) && active(live.job)) return false;  // running in another tab
     update({ ...spec, state: "running", position: 0, done: 0, skipped: [], idle: 0, rounds: 0 });
     void drive();
     return true;
@@ -137,20 +206,33 @@ export function JobProvider({ children }: { children: React.ReactNode }) {
     update({ ...job, state: "cancelling", waitUntil: undefined });
   };
 
-  return <JobContext.Provider value={{ job, start }}>
+  const cancelRemote = () => {
+    if (!remote) return;
+    try { localStorage.setItem(CANCEL, JSON.stringify({ owner: remote.owner, at: Date.now() })); } catch { /* storage blocked */ }
+  };
+  // This tab's own job first; otherwise one running in another tab.
+  const remoteJob = !job && remote?.job ? remote.job : null;
+  const remoteGone = Boolean(remoteJob && active(remoteJob) && remote && remote.at === 0);
+  const busy = active(job) || Boolean(remoteJob && active(remoteJob) && !remoteGone);
+
+  return <JobContext.Provider value={{ job, busy, start }}>
     {children}
     {/* Room at the bottom so the panel never hides the end of a list. */}
-    {job && <div aria-hidden className="h-48" />}
+    {(job || remoteJob) && <div aria-hidden className="h-48" />}
     {job && <JobPanel job={job} now={now} onCancel={cancel} onClose={() => update(null)} />}
+    {remoteJob && <JobPanel job={remoteGone ? { ...remoteJob, state: "failed" } : remoteJob} now={now} elsewhere gone={remoteGone}
+      onCancel={cancelRemote} onClose={() => setRemote(null)} />}
   </JobContext.Provider>;
 }
 
-function JobPanel({ job, now, onCancel, onClose }: { job: Job; now: number; onCancel: () => void; onClose: () => void }) {
+function JobPanel({ job, now, onCancel, onClose, elsewhere = false, gone = false }: { job: Job; now: number; onCancel: () => void; onClose: () => void;
+  // Shown in a tab other than the one doing the work.
+  elsewhere?: boolean; gone?: boolean }) {
   const total = job.ids ? job.ids.length : job.done + (job.remaining ?? 0);
   const progress = job.ids ? job.position : job.done;
   const wait = job.waitUntil && now ? Math.min(60, Math.max(0, Math.ceil((job.waitUntil - now) / 1000))) : 0;
   const running = active(job);
-  const heading = job.state === "running" ? `⏳ ${job.busyLabel}…` : job.state === "cancelling" ? "⏳ Stopping…"
+  const heading = gone ? "⏹ Stopped: the tab doing it was closed" : job.state === "running" ? `⏳ ${job.busyLabel}…` : job.state === "cancelling" ? "⏳ Stopping…"
     : job.state === "finished" ? "✅ Finished" : job.state === "cancelled" ? "⏹ Cancelled" : "⚠️ Stopped: something went wrong";
   const counts = job.ids ? `${Math.min(job.position, total)} of ${total} handled · ${job.done} done`
     : `${job.done} done${job.remaining ? ` · ${job.remaining} left` : ""}`;
@@ -165,8 +247,10 @@ function JobPanel({ job, now, onCancel, onClose }: { job: Job; now: number; onCa
     <p>{counts}{job.skipped.length ? ` · ${job.skipped.length} skipped` : ""}</p>
     {total > 0 && <progress className="h-2 w-full accent-emerald-600" max={total} value={Math.min(progress, total)}>{progress} of {total}</progress>}
     {running && <p className="text-xs">{wait ? `${job.note ? job.note + " " : ""}Next in ${wait}s. ` : ""}
-      {job.state === "cancelling" ? "Finishing the current step, then stopping." : "You can open other pages; keep this tab open."}</p>}
-    {job.state === "failed" && <p className="text-xs">Everything done so far is kept. Refresh the page and start again for the rest.</p>}
+      {job.state === "cancelling" ? "Finishing the current step, then stopping."
+        : elsewhere ? "Running in another tab of this app; keep that tab open." : "You can open other pages; keep this tab open."}</p>}
+    {gone ? <p className="text-xs">The tab doing this task was closed, so it stopped. Everything done so far is kept; start it again for the rest.</p>
+      : job.state === "failed" && <p className="text-xs">Everything done so far is kept. Refresh the page and start again for the rest.</p>}
     {job.state === "finished" && job.done > 0 && job.next && <a className="button small" href={job.next.href}>{job.next.label}</a>}
     {job.skipped.length > 0 && <details><summary className="cursor-pointer">Skipped ({job.skipped.length})</summary>
       <ul className="max-h-40 list-disc overflow-y-auto pl-5">{job.skipped.map((item, index) => <li key={index}>{item.name}: {item.reason}</li>)}</ul></details>}

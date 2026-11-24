@@ -6,6 +6,7 @@ import { Shell } from "../shell";
 import { clearDeals, updateDeal } from "../workflow";
 import { ConfirmButton } from "../components/confirm-button";
 import { SelectAll } from "../components/select-all";
+import { Folded, tally } from "../components/folded";
 
 export default async function Pipeline({ searchParams }: { searchParams: Promise<{ error?: string; notice?: string }> }) {
   const db = await requireAdmin();
@@ -28,13 +29,21 @@ export default async function Pipeline({ searchParams }: { searchParams: Promise
       {active.map((stage) => <section key={stage} className="panel space-y-2">
         <h2>{stageLabels[stage]}</h2>
         <Link className="button small secondary" href={"/leads?stage=" + stage}>View all {stageLabels[stage].toLowerCase()} leads</Link>
-        {(leads.data ?? []).filter((lead) => lead.stage === stage).slice(0, 30).map((lead) =>
-          <p key={lead.id} className="text-sm"><Link href={"/leads/" + lead.id}>{lead.name}</Link><br />{lead.city}, {lead.country}</p>)}
+        {(() => {
+          const inStage = (leads.data ?? []).filter((lead) => lead.stage === stage).slice(0, 30);
+          return <Folded count={inStage.length} label={inStage.length === 1 ? "lead" : "leads"} openUpTo={5}
+            detail={(counts[Object.keys(stageLabels).indexOf(stage)].count ?? 0) > inStage.length
+              ? `the latest of ${counts[Object.keys(stageLabels).indexOf(stage)].count}` : undefined}>
+            <div className="space-y-2">{inStage.map((lead) =>
+              <p key={lead.id} className="text-sm"><Link href={"/leads/" + lead.id}>{lead.name}</Link><br />{lead.city}, {lead.country}</p>)}</div>
+          </Folded>;
+        })()}
       </section>)}
     </div>
     <section className="space-y-3">
       <h2>Deals</h2>
       {deals.error ? <p role="alert" className="notice">Deals could not be loaded. Refresh to retry.</p> : deals.data?.length ? <div className="panel overflow-x-auto">
+        <Folded count={deals.data.length} label={deals.data.length === 1 ? "deal" : "deals"} openUpTo={10} detail={tally(deals.data.map((deal) => deal.status))}>
         <form id="deals-form" className="actions mb-3">
           <SelectAll name="deals" />
           <span className="text-sm font-semibold">Clear:</span>
@@ -51,7 +60,7 @@ export default async function Pipeline({ searchParams }: { searchParams: Promise
           <td className="flex gap-2">{(["open", "won", "lost"] as const).filter((next) => next !== deal.status).map((next) => <form key={next} action={updateDeal}>
             <input type="hidden" name="id" value={deal.id} /><input type="hidden" name="status" value={next} /><input type="hidden" name="return" value="/pipeline" />
             <button className="secondary">{next === "open" ? "Reopen" : "Mark " + next}</button></form>)}</td>
-        </tr>)}</tbody></table></div> : <p className="panel">No deals yet. Add a deal from a lead&apos;s page once a prospect is interested.</p>}
+        </tr>)}</tbody></table></Folded></div> : <p className="panel">No deals yet. Add a deal from a lead&apos;s page once a prospect is interested.</p>}
     </section>
   </Shell>;
 }
