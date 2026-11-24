@@ -19,6 +19,7 @@ import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, place
 import { isHostedSite, isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
 import { startResearchRun } from "../lib/research";
+import { defaultDailyLimit, maxDailyLimit } from "../lib/quota";
 import { schedulerKeyHash } from "../lib/scheduler";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
@@ -521,13 +522,29 @@ export async function saveSettings(form: FormData) {
   const db = await requireAdmin(true);
   const parsed = z.object({
     sender_name: z.string().max(120), business_name: z.string().max(160), postal_address: z.string().max(400),
-    offer: z.string().max(1000), daily_limit: z.number().int().min(1).max(200),
+    offer: z.string().max(1000),
   }).safeParse({ sender_name: field(form, "sender_name"), business_name: field(form, "business_name"), postal_address: field(form, "postal_address"),
-    offer: field(form, "offer"), daily_limit: Number(field(form, "daily_limit")) });
-  if (!parsed.success) return go("/settings", "Check the settings values. The daily limit must be 1–200.", "error");
+    offer: field(form, "offer") });
+  // The daily sending limit has its own section (saveDailyLimit), so saving these never changes it.
+  if (!parsed.success) return go("/settings", "Check the settings values.", "error");
   const { error } = await db.from("owner_settings").upsert({ owner_id: owner(), ...parsed.data, updated_at: new Date().toISOString() }, { onConflict: "owner_id" });
   if (error) return go("/settings", "Could not save settings.", "error");
   return go("/settings", "Settings saved.");
+}
+
+// The daily sending limit: your own number (1–500) or back to 50. It is read back after saving, so "saved" means the
+// database really holds it.
+export async function saveDailyLimit(form: FormData) {
+  const db = await requireAdmin(true);
+  const wanted = field(form, "mode") === "default" ? defaultDailyLimit : Number(field(form, "daily_limit"));
+  if (!Number.isInteger(wanted) || wanted < 1 || wanted > maxDailyLimit) {
+    return go("/settings", `Enter a whole number from 1 to ${maxDailyLimit} for the daily limit.`, "error");
+  }
+  const { error } = await db.from("owner_settings").upsert({ owner_id: owner(), daily_limit: wanted, updated_at: new Date().toISOString() }, { onConflict: "owner_id" });
+  if (error) return go("/settings", "Could not save the daily limit. Nothing was changed; try again.", "error");
+  const { data: stored } = await db.from("owner_settings").select("daily_limit").eq("owner_id", owner()).maybeSingle();
+  if (stored?.daily_limit !== wanted) return go("/settings", "The daily limit could not be confirmed as saved. Refresh the page to see the current value.", "error");
+  return go("/settings", `Daily sending limit saved: ${wanted} email${wanted === 1 ? "" : "s"} a day${wanted === defaultDailyLimit ? " (the default)" : ""}.`);
 }
 
 export async function disconnectGmail() {

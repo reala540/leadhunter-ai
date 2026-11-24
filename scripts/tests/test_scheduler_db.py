@@ -145,5 +145,51 @@ class DuplicateSendTest(unittest.TestCase):
             self.assertEqual(wins_total, 15)
 
 
+
+class DailyLimitTest(unittest.TestCase):
+    """The daily sending limit: 50 by default, any whole number from 1 to 500, and the send step obeys it."""
+
+    def test_limits_from_1_to_500_are_kept_and_others_refused(self):
+        import psycopg
+        with connect() as conn:
+            reset(conn)
+            conn.execute("insert into public.owner_settings (owner_id) values (%s)", (OWNER,))
+            self.assertEqual(conn.execute("select daily_limit from public.owner_settings where owner_id = %s", (OWNER,)).fetchone()[0], 50)
+            for value in (1, 120, 200, 201, 500):
+                conn.execute("update public.owner_settings set daily_limit = %s where owner_id = %s", (value, OWNER))
+                self.assertEqual(conn.execute("select daily_limit from public.owner_settings where owner_id = %s", (OWNER,)).fetchone()[0], value)
+            for value in (0, -5, 501, 10000):
+                with self.assertRaises(psycopg.Error, msg=value):
+                    conn.execute("update public.owner_settings set daily_limit = %s where owner_id = %s", (value, OWNER))
+            self.assertEqual(conn.execute("select daily_limit from public.owner_settings where owner_id = %s", (OWNER,)).fetchone()[0], 500,
+                             "a refused value leaves the saved limit unchanged")
+
+    def test_the_send_step_stops_at_a_custom_limit(self):
+        with connect() as conn:
+            reset(conn)
+            conn.execute("insert into public.owner_settings (owner_id, daily_limit) values (%s, 2)", (OWNER,))
+            claimed, refusals = 0, []
+            for index in range(3):
+                business = conn.execute("""insert into public.businesses (owner_id, identity, name, country, region, city, category, address, website_status)
+                    values (%s, %s, %s, 'US', 'Texas', 'Dallas', 'barber', '', 'unknown') returning id""",
+                    (OWNER, str(index) * 64, f"Shop {index}")).fetchone()[0]
+                message = conn.execute("""insert into public.messages (owner_id, business_id, to_email, subject, body, generated_by)
+                    values (%s, %s, %s, 'Hi', 'Body text long enough', 'template') returning id""", (OWNER, business, f"shop{index}@example{index}.org")).fetchone()[0]
+                conn.execute("update public.messages set status = 'approved' where id = %s", (message,))
+                as_owner(conn)
+                try:
+                    conn.execute("select * from public.claim_message(%s)", (message,)).fetchall()
+                    conn.execute("select set_config('leadhunter.send', 'on', false)")
+                    conn.execute("update public.messages set status = 'sent', sent_at = now() where id = %s", (message,))
+                    conn.execute("select set_config('leadhunter.send', '', false)")
+                    claimed += 1
+                except Exception as error:  # noqa: BLE001
+                    refusals.append(str(error).splitlines()[0])
+                conn.execute("select set_config('request.jwt.claim.sub', '', false)")
+            self.assertEqual(claimed, 2)
+            self.assertEqual(len(refusals), 1)
+            self.assertIn("Daily sending limit reached", refusals[0])
+
+
 if __name__ == "__main__":
     unittest.main()
