@@ -297,7 +297,7 @@ function JobPanel({ job, now, onCancel, onClose, elsewhere = false, gone = false
     <div className="flex items-start justify-between gap-2">
       <strong>{heading}</strong>
       {running ? <button type="button" className="small secondary" disabled={job.state === "cancelling"}
-        onClick={() => { if (window.confirm(`Cancel ${name.toLowerCase()}? What is already done stays done.`)) onCancel(); }}>Cancel</button>
+        title="Stops after the current step; what is already done stays done" onClick={onCancel}>Cancel</button>
         : <button type="button" className="small secondary" onClick={onClose} aria-label={"Close " + name.toLowerCase()}>Close</button>}
     </div>
     <p>{counts}{job.skipped.length ? ` · ${job.skipped.length} skipped` : ""}</p>

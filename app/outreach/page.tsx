@@ -51,8 +51,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     <section className="panel space-y-3">
       <p>Gmail: {settings.data?.gmail_address ? <strong>{settings.data.gmail_address}</strong> : <Link href="/settings">not connected</Link>} · {quotaText(quota)}</p>
       <div className="actions">
-      <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" job="send"
-        confirm="Send all approved emails now from your Gmail? They go out one every 15 seconds (so Gmail never blocks them); keep this browser tab open (you can move to other pages). Sending stops at today's limit." />
+      <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" job="send" />
       {(failed.count ?? 0) > 0 && <form action={retryFailed}><button className="secondary">Retry {failed.count} failed email{failed.count === 1 ? "" : "s"}</button></form>}
       <form action={checkReplies}><Submit label="Check for replies" pendingLabel="Checking…" /></form>
       </div>
@@ -110,16 +109,12 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       <form className="panel overflow-x-auto">
       {messages.data.some((row) => !["sent", "sending"].includes(row.status)) && <div className="mb-3 space-y-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div className="actions"><SelectAll name="msgs" />
-          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" job="approve" size={4}
-            confirm="Approve {n} draft(s)? Read them first — approved emails can be sent right away." />}
-          {draftIds.length > 0 && <BatchRunner label={`✓ Approve all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Approving" ids={draftIds} job="approve" size={4}
-            confirm="Approve all {n} drafts? Make sure you have read them — approved emails can be sent right away. Each one is still checked (duplicates, unsubscribes, Do Not Contact) and any that fail are skipped with the reason." />}
+          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" job="approve" size={4} />}
+          {draftIds.length > 0 && <BatchRunner label={`✓ Approve all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Approving" ids={draftIds} job="approve" size={4} />}
         </div>
         <div className="actions">
-          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="↻ Regenerate selected" busyLabel="Regenerating" name="msgs" job="regenerate" size={3} className="secondary"
-            confirm="Rewrite {n} ticked draft(s)? Each gets a new subject, greeting and wording; the recipient stays the same. Only drafts change." />}
-          {draftIds.length > 0 && <BatchRunner label={`↻ Regenerate all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Regenerating" ids={draftIds} job="regenerate" size={3} className="secondary"
-            confirm="Rewrite all {n} drafts? Each gets a new subject, greeting and wording; the recipient stays the same. Approved and sent emails are not touched." />}</div>
+          {messages.data.some((row) => row.status === "draft") && <BatchRunner label="↻ Regenerate selected" busyLabel="Regenerating" name="msgs" job="regenerate" size={3} className="secondary" />}
+          {draftIds.length > 0 && <BatchRunner label={`↻ Regenerate all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Regenerating" ids={draftIds} job="regenerate" size={3} className="secondary" />}</div>
         <div className="actions">
           <span className="text-sm font-semibold">Clear:</span>
           <ConfirmButton formAction={clearMessages} name="mode" value="selected" question="Delete the ticked emails? Sent emails are always kept.">Delete selected</ConfirmButton>
