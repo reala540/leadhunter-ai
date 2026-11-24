@@ -33,13 +33,14 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address").maybeSingle(),
     sendingQuota(db),
     db.from("messages").select("id", { count: "exact", head: true }).eq("status", "failed"),
-    db.from("messages").select("status").limit(10000),
+    // Counted by the database (one small request per status) instead of downloading every email's status.
+    Promise.all(statuses.map((value) => db.from("messages").select("id", { count: "exact", head: true }).eq("status", value))),
     // Every draft (all pages), for "Regenerate all drafts".
     db.from("messages").select("id").eq("status", "draft").order("created_at", { ascending: false }).limit(1000),
   ]);
   const draftIds = (allDrafts.data ?? []).map((row) => row.id);
   const statusCounts: Record<string, number> = {};
-  for (const row of statusRows.data ?? []) statusCounts[row.status] = (statusCounts[row.status] ?? 0) + 1;
+  statuses.forEach((value, index) => { statusCounts[value] = statusRows[index].count ?? 0; });
   const message = selected?.data;
   const business = message?.businesses as unknown as { name: string; country: keyof typeof countryRules; website_verdict?: string } | null;
   const eligibility = message?.eligibility as { blockers?: string[]; warnings?: string[]; checked_at?: string } | undefined;

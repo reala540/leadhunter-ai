@@ -191,7 +191,10 @@ export async function inboxUnsubscribes(token: string, sinceMs: number, pages = 
   const found = new Set<string>();
   let pageToken = "";
   for (let page = 0; page < pages; page++) {
-    const list = await gmailApi("messages?" + new URLSearchParams({ labelIds: "INBOX", maxResults: "100", ...(pageToken ? { pageToken } : {}) }), token, request) as
+    // Gmail's own search narrows the inbox to emails containing an opt-out word (usually none or a handful), so the
+    // app does not have to read every recent email before each send; each match is still checked word for word below.
+    const query = `in:inbox after:${Math.floor(sinceMs / 1000)} {unsubscribe stop "remove me" "opt out" optout}`;
+    const list = await gmailApi("messages?" + new URLSearchParams({ q: query, maxResults: "100", ...(pageToken ? { pageToken } : {}) }), token, request) as
       { messages?: { id: string }[]; nextPageToken?: string };
     const ids = (list.messages ?? []).map((message) => message.id);
     if (!ids.length) break;

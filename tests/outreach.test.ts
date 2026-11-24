@@ -163,8 +163,10 @@ test("opt-outs by email are recognised in replies and in the inbox", async () =>
   const part = (id: string, from: string, subject: string, date: number) => `--batch_x\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n` +
     JSON.stringify({ id, internalDate: String(date), payload: { headers: [{ name: "From", value: from }, { name: "Subject", value: subject }] } }) + "\r\n";
   const calls: string[] = [];
+  const queries: string[] = [];
   const inbox = (async (url: string) => {
     calls.push(url.split("?")[0]);
+    if (url.includes("/messages?")) queries.push(new URL(url).searchParams.get("q") ?? "");
     if (url.includes("/messages?")) return new Response(JSON.stringify({ messages: [{ id: "1" }, { id: "2" }, { id: "3" }], nextPageToken: "more" }));
     return new Response(part("1", "Shop Owner <Owner@Shop.example>", "unsubscribe", now - 1000) + part("2", "friend@example.org", "Lunch?", now - 2000) +
       part("3", "old@example.org", "unsubscribe", now - 90 * 86_400_000) + "--batch_x--");
@@ -172,6 +174,8 @@ test("opt-outs by email are recognised in replies and in the inbox", async () =>
   assert.deepEqual(await inboxUnsubscribes("t", now - 60 * 86_400_000, 3, inbox), ["owner@shop.example"], "only recent opt-outs, address normalised");
   assert.deepEqual(calls, ["https://gmail.googleapis.com/gmail/v1/users/me/messages", "https://gmail.googleapis.com/batch/gmail/v1"],
     "stops paging once messages are older than the window; one batch request per page");
+  assert.match(queries[0], /^in:inbox after:\d+ \{unsubscribe stop "remove me" "opt out" optout\}$/,
+    "Gmail search narrows the inbox to opt-out words first, so a big inbox stays cheap to check");
 });
 
 test("upgrade leads get an upgrade email that names specific improvements, never 'no website'", async () => {
