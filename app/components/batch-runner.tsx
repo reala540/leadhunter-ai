@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { useJob, type JobKind } from "./job-runner";
 
-// Starts a bulk action (drafting, approving, sending). The work itself runs in the app's frame (see job-runner.tsx),
+// Starts a bulk action (drafting, approving, regenerating, sending). The work itself runs in the app's frame (see job-runner.tsx),
 // so it keeps going on other pages and shows its progress, with Cancel, at the bottom of every page.
 // With `name`, it works on the ticked boxes of that name in its form (inside it, or linked with the form attribute)
 // plus ticks kept from other pages; with `ids`, on that fixed list; with neither, it repeats until nothing is left.
@@ -15,7 +15,9 @@ export function BatchRunner({ label, busyLabel, name, ids: fixedIds, job: kind, 
   // Items per step: must match what the server action handles per call (see draftStepSize in workflow.ts).
   size?: number;
 }) {
-  const { busy, start: startJob } = useJob();
+  const { busy: isBusy, start: startJob } = useJob();
+  // Only a task of the same kind blocks this button: drafting and sending (for example) can run at the same time.
+  const busy = isBusy(kind);
   const button = useRef<HTMLButtonElement>(null);
   const [status, setStatus] = useState("");
 
@@ -35,7 +37,7 @@ export function BatchRunner({ label, busyLabel, name, ids: fixedIds, job: kind, 
     }
     if (question && !window.confirm(question.replace("{n}", String(ids?.length || "all")))) return;
     if (!startJob({ kind, busyLabel, ids, size: ids ? size : 1, next })) {
-      setStatus("Another task is still running (see the bottom of the page, or your other tab). Wait for it or cancel it first.");
+      setStatus(`${busyLabel} is already running (see the bottom of the page, or your other tab). Wait for it or cancel it first.`);
       return;
     }
     // The ticked boxes now belong to this task: start a fresh selection.
@@ -44,7 +46,7 @@ export function BatchRunner({ label, busyLabel, name, ids: fixedIds, job: kind, 
 
   return <div className="space-y-1">
     <button ref={button} type="button" className={className} disabled={busy} onClick={start}
-      title={busy ? "Another task is running — see the bottom of the page" : undefined}>{label}</button>
+      title={busy ? busyLabel + " is already running — see the bottom of the page" : undefined}>{label}</button>
     {status && <p role="status" className="text-sm">{status}</p>}
   </div>;
 }

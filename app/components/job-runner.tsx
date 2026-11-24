@@ -4,14 +4,17 @@ import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { approveBatch, draftBatch, regenerateBatch, sendBatch, type BatchResult } from "../workflow";
 
-// Bulk jobs (drafting, approving, regenerating, sending) run here, in the app's frame, which stays loaded while you move between
-// pages: a job keeps going when you open another page, shows its progress at the bottom of every page and can be
-// cancelled. Its progress is also kept in the browser tab, so a reload carries on where it was. Closing the tab
+// Bulk jobs (drafting, approving, regenerating, sending) run here, in the app's frame, which stays loaded while you
+// move between pages: a job keeps going when you open another page, shows its progress at the bottom of every page and
+// can be cancelled. Its progress is also kept in the browser tab, so a reload carries on where it was. Closing the tab
 // stops it (what is already done stays done).
-// Other tabs of the app show the same progress panel (with a working Cancel): the tab doing the work shares its
-// progress through the browser's storage for this site, a few times a second at most and every 3 seconds while waiting.
+// Different kinds run at the same time (for example drafting while sending), each with its own panel and Cancel; two
+// jobs of the same kind never do (two drafting runs could draft the same lead twice).
+// Other tabs of the app show the same panels (with a working Cancel): the tab doing the work shares its progress
+// through the browser's storage for this site, every 3 seconds while it works.
 
 export type JobKind = "draft" | "approve" | "regenerate" | "send";
+const kinds: JobKind[] = ["draft", "approve", "regenerate", "send"];
 const actions: Record<JobKind, (ids: string[]) => Promise<BatchResult>> = { draft: draftBatch, approve: approveBatch, regenerate: regenerateBatch, send: sendBatch };
 
 type Skip = { name: string; reason: string };
@@ -25,86 +28,104 @@ type Job = JobSpec & {
   state: "running" | "cancelling" | "finished" | "cancelled" | "failed";
   position: number; done: number; skipped: Skip[]; remaining?: number; waitUntil?: number; note?: string; idle: number; rounds: number;
 };
+type Jobs = Partial<Record<JobKind, Job>>;
 
-const KEY = "leadhunter:job";
-const load = (): Job | null => { try { return JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Job | null; } catch { return null; } };
-const save = (job: Job | null) => {
-  try { if (job) sessionStorage.setItem(KEY, JSON.stringify(job)); else sessionStorage.removeItem(KEY); } catch { /* private mode */ }
+// This tab's jobs, one key per kind (kept across reloads of the tab).
+const jobKey = (kind: JobKind) => "leadhunter:job:" + kind;
+const OLD_KEY = "leadhunter:job";  // before several jobs could run at once
+const load = (kind: JobKind): Job | null => { try { return JSON.parse(sessionStorage.getItem(jobKey(kind)) ?? "null") as Job | null; } catch { return null; } };
+const save = (kind: JobKind, job: Job | null) => {
+  try { if (job) sessionStorage.setItem(jobKey(kind), JSON.stringify(job)); else sessionStorage.removeItem(jobKey(kind)); } catch { /* private mode */ }
 };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const active = (job: Job | null) => job?.state === "running" || job?.state === "cancelling";
+const active = (job: Job | null | undefined) => job?.state === "running" || job?.state === "cancelling";
 
-// Shared between tabs: which tab is working on the job, when it last said so, and the job's progress.
-const LIVE = "leadhunter:job-live";
-const CANCEL = "leadhunter:job-cancel";
+// Shared between tabs, per kind: which tab is working on the job, when it last said so, and the job's progress.
+const liveKey = (kind: JobKind) => "leadhunter:job-live:" + kind;
+const cancelKey = (kind: JobKind) => "leadhunter:job-cancel:" + kind;
 type Live = { owner: string; at: number; job: Job | null };
 const FRESH_MS = 12_000;  // a working tab writes at least every 3 seconds; silent for longer means it was closed
-const readLive = (): Live | null => { try { return JSON.parse(localStorage.getItem(LIVE) ?? "null") as Live | null; } catch { return null; } };
-const writeLive = (live: Live | null) => {
-  try { if (live) localStorage.setItem(LIVE, JSON.stringify(live)); else localStorage.removeItem(LIVE); } catch { /* storage blocked */ }
+const readLive = (kind: JobKind): Live | null => { try { return JSON.parse(localStorage.getItem(liveKey(kind)) ?? "null") as Live | null; } catch { return null; } };
+const writeLive = (kind: JobKind, live: Live | null) => {
+  try { if (live) localStorage.setItem(liveKey(kind), JSON.stringify(live)); else localStorage.removeItem(liveKey(kind)); } catch { /* storage blocked */ }
 };
-const isFresh = (live: Live | null) => Boolean(live && Date.now() - live.at < FRESH_MS);
+const isFresh = (live: Live | null | undefined) => Boolean(live && Date.now() - live.at < FRESH_MS);
+// Asks the tab working on a job to cancel it (it hears this through the browser's storage event).
+const requestCancel = (kind: JobKind, owner: string) => {
+  try { localStorage.setItem(cancelKey(kind), JSON.stringify({ owner, at: Date.now() })); } catch { /* storage blocked */ }
+};
+const kindOf = (key: string | null, prefix: string) => key?.startsWith(prefix) ? kinds.find((kind) => key === prefix + kind) : undefined;
 
-const JobContext = createContext<{ job: Job | null; busy: boolean; start: (spec: JobSpec) => boolean }>({ job: null, busy: false, start: () => false });
+const JobContext = createContext<{ busy: (kind: JobKind) => boolean; start: (spec: JobSpec) => boolean }>({ busy: () => false, start: () => false });
 export const useJob = () => useContext(JobContext);
 
 export function JobProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const [job, setJob] = useState<Job | null>(null);
-  // A job another tab is working on (shown here read-only, with Cancel).
-  const [remote, setRemote] = useState<Live | null>(null);
+  const [jobs, setJobs] = useState<Jobs>({});
+  // Jobs other tabs are working on (shown here, with Cancel).
+  const [remote, setRemote] = useState<Partial<Record<JobKind, Live>>>({});
   const [now, setNow] = useState(0);
-  const current = useRef<Job | null>(null);
-  const driving = useRef(false);
+  const current = useRef<Jobs>({});
+  const driving = useRef(new Set<JobKind>());
   const tabId = useRef("");
-  const seenProgress = useRef("");
+  const seenProgress = useRef<Partial<Record<JobKind, string>>>({});
   // While the page reloads or closes, the step in flight is cut off: that is not a failure, and the saved job
-  // (still "running") carries on after a reload. A step cut off this way may run once more; drafting, approving
-  // and sending all skip what is already done.
+  // (still "running") carries on after a reload. A step cut off this way may run once more; drafting, approving,
+  // regenerating and sending all skip what is already done.
   const leaving = useRef(false);
   useEffect(() => {
     const onLeave = () => {
       leaving.current = true;
-      // Let a reload of this tab take the job straight back (another tab is not left waiting for it).
-      const live = readLive();
-      if (live && live.owner === tabId.current) writeLive({ ...live, at: 0 });
+      // Let a reload of this tab take its jobs straight back (another tab is not left waiting for them).
+      for (const kind of kinds) {
+        const live = readLive(kind);
+        if (live && live.owner === tabId.current) writeLive(kind, { ...live, at: 0 });
+      }
     };
     window.addEventListener("pagehide", onLeave);
     window.addEventListener("beforeunload", onLeave);
     return () => { window.removeEventListener("pagehide", onLeave); window.removeEventListener("beforeunload", onLeave); };
   }, []);
 
-  const share = useCallback((next: Job | null) => {
+  const share = useCallback((kind: JobKind, next: Job | null) => {
     if (!tabId.current) return;
-    if (next) writeLive({ owner: tabId.current, at: Date.now(), job: next });
-    else if (readLive()?.owner === tabId.current) writeLive(null);
+    if (next) writeLive(kind, { owner: tabId.current, at: Date.now(), job: next });
+    else if (readLive(kind)?.owner === tabId.current) writeLive(kind, null);
   }, []);
-  const update = useCallback((next: Job | null) => { current.current = next; save(next); setJob(next); share(next); }, [share]);
+  const update = useCallback((kind: JobKind, next: Job | null) => {
+    const all = { ...current.current };
+    if (next) all[kind] = next; else delete all[kind];
+    current.current = all;
+    save(kind, next);
+    setJobs(all);
+    share(kind, next);
+  }, [share]);
 
-  const drive = useCallback(async () => {
-    if (driving.current) return;
-    driving.current = true;
+  const drive = useCallback(async (kind: JobKind) => {
+    if (driving.current.has(kind)) return;
+    driving.current.add(kind);
+    const mine = () => current.current[kind];
     try {
-      while (current.current && current.current.state === "running") {
-        const job = current.current;
+      while (mine()?.state === "running") {
+        const job = mine()!;
         // Paced work (sending): wait for the gap between steps, still listening for Cancel.
         while (job.waitUntil && Date.now() < job.waitUntil) {
           await sleep(500);
-          if (current.current?.state !== "running") break;
+          if (mine()?.state !== "running") break;
         }
-        if (current.current?.state !== "running") break;
+        if (mine()?.state !== "running") break;
         const step = job.ids ? job.ids.slice(job.position, job.position + job.size) : [];
-        if (job.ids && !step.length) { update({ ...job, state: "finished", waitUntil: undefined }); break; }
+        if (job.ids && !step.length) { update(kind, { ...job, state: "finished", waitUntil: undefined }); break; }
         let result: BatchResult;
         try {
-          result = await actions[job.kind](step);
+          result = await actions[kind](step);
         } catch (error) {
           if (leaving.current) return;
           console.error("Bulk task step failed", error);
-          update({ ...(current.current ?? job), state: "failed", waitUntil: undefined });
+          update(kind, { ...(mine() ?? job), state: "failed", waitUntil: undefined });
           break;
         }
-        const latest = current.current ?? job;  // Cancel may have been pressed while this step was running
+        const latest = mine() ?? job;  // Cancel may have been pressed while this step was running
         const next: Job = { ...latest, position: job.position + step.length, done: job.done + result.done, skipped: [...job.skipped, ...result.skipped],
           remaining: result.remaining, note: result.note, rounds: job.rounds + 1, waitUntil: undefined };
         if (latest.state === "cancelling") next.state = "cancelled";
@@ -119,53 +140,68 @@ export function JobProvider({ children }: { children: React.ReactNode }) {
             else if (result.waitSeconds) next.waitUntil = Date.now() + result.waitSeconds * 1000;
           }
         }
-        update(next);
+        update(kind, next);
         router.refresh();
       }
       // Cancelled while waiting between steps.
-      if (current.current?.state === "cancelling") update({ ...current.current, state: "cancelled", waitUntil: undefined });
+      const left = mine();
+      if (left?.state === "cancelling") update(kind, { ...left, state: "cancelled", waitUntil: undefined });
     } finally {
-      driving.current = false;
+      driving.current.delete(kind);
       router.refresh();
     }
   }, [router, update]);
 
-  // Pick up a job that was running before a reload.
+  // Pick up jobs that were running before a reload.
   useEffect(() => {
     const timer = setTimeout(() => {
       tabId.current = Math.random().toString(36).slice(2) + Date.now().toString(36);
-      const live = readLive();
-      const saved = load();
-      // A copy of a tab (duplicated) must not run the same job twice: another tab is already working on it.
-      if (saved && active(saved) && isFresh(live) && live!.owner !== tabId.current) {
-        save(null);
-        setRemote(live);
-        return;
+      // A job saved before several jobs could run at once moves to its own kind's place.
+      try {
+        const old = JSON.parse(sessionStorage.getItem(OLD_KEY) ?? "null") as Job | null;
+        if (old?.kind && !sessionStorage.getItem(jobKey(old.kind))) sessionStorage.setItem(jobKey(old.kind), JSON.stringify(old));
+        sessionStorage.removeItem(OLD_KEY);
+      } catch { /* private mode */ }
+      const others: Partial<Record<JobKind, Live>> = {};
+      for (const kind of kinds) {
+        const live = readLive(kind);
+        const saved = load(kind);
+        // A copy of a tab (duplicated) must not run the same job twice: another tab is already working on it.
+        if (saved && active(saved) && isFresh(live) && live!.owner !== tabId.current) { save(kind, null); others[kind] = live!; continue; }
+        if (!saved) { if (isFresh(live) && live?.job) others[kind] = live; continue; }
+        if (saved.state === "cancelling") saved.state = "cancelled";
+        current.current = { ...current.current, [kind]: saved };
+        share(kind, saved);
+        if (saved.state === "running") void drive(kind);
       }
-      if (!saved) { if (isFresh(live) && live?.job) setRemote(live); return; }
-      if (saved.state === "cancelling") saved.state = "cancelled";
-      current.current = saved;
-      setJob(saved);
-      share(saved);
-      if (saved.state === "running") void drive();
+      setJobs({ ...current.current });
+      setRemote(others);
     }, 0);
     return () => clearTimeout(timer);
   }, [drive, share]);
 
-  // Hear about other tabs' jobs, and Cancel pressed in another tab for the job this tab is working on.
+  // Hear about other tabs' jobs, and Cancel pressed in another tab for a job this tab is working on.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === LIVE) {
-        const live = readLive();
+      const liveKind = kindOf(event.key, "leadhunter:job-live:");
+      if (liveKind) {
+        const live = readLive(liveKind);
         const theirs = live && live.owner !== tabId.current && live.job ? live : null;
-        setRemote(theirs);
+        setRemote((shown) => {
+          const next = { ...shown };
+          if (theirs) next[liveKind] = theirs; else delete next[liveKind];
+          return next;
+        });
         // Refresh this tab's page only when the work moved on (not on every "still working" signal).
         const progress = theirs?.job ? `${theirs.job.state}:${theirs.job.position}:${theirs.job.done}` : "";
-        if (progress && progress !== seenProgress.current) { seenProgress.current = progress; router.refresh(); }
-      } else if (event.key === CANCEL) {
+        if (progress && progress !== seenProgress.current[liveKind]) { seenProgress.current[liveKind] = progress; router.refresh(); }
+        return;
+      }
+      const cancelKind = kindOf(event.key, "leadhunter:job-cancel:");
+      if (cancelKind) {
         const request = (() => { try { return JSON.parse(event.newValue ?? "null") as { owner?: string } | null; } catch { return null; } })();
-        const mine = current.current;
-        if (request?.owner === tabId.current && mine && active(mine)) update({ ...mine, state: "cancelling", waitUntil: undefined });
+        const mine = current.current[cancelKind];
+        if (request?.owner === tabId.current && mine && active(mine)) update(cancelKind, { ...mine, state: "cancelling", waitUntil: undefined });
       }
     };
     window.addEventListener("storage", onStorage);
@@ -173,55 +209,74 @@ export function JobProvider({ children }: { children: React.ReactNode }) {
   }, [router, update]);
 
   // While this tab works, tell the other tabs every 3 seconds that it is still at it; elsewhere, notice when the
-  // tab doing the work has gone quiet (closed).
+  // tab doing a job has gone quiet (closed).
   useEffect(() => {
     const timer = setInterval(() => {
-      const mine = current.current;
-      if (mine && active(mine)) share(mine);
-      setRemote((shown) => shown && active(shown.job) && !isFresh(readLive()) ? { ...shown, at: 0 } : shown);
+      for (const kind of kinds) { const mine = current.current[kind]; if (mine && active(mine)) share(kind, mine); }
+      setRemote((shown) => {
+        let changed = false;
+        const next = { ...shown };
+        for (const kind of kinds) {
+          const live = next[kind];
+          if (live && live.at !== 0 && active(live.job) && !isFresh(readLive(kind))) { next[kind] = { ...live, at: 0 }; changed = true; }
+        }
+        return changed ? next : shown;
+      });
     }, 3000);
     return () => clearInterval(timer);
   }, [share]);
 
   // A one-second clock for the countdown while a job waits between steps.
+  const waiting = kinds.some((kind) => jobs[kind]?.waitUntil || remote[kind]?.job?.waitUntil);
   useEffect(() => {
-    if (!job?.waitUntil) return;
+    if (!waiting) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [job?.waitUntil]);
+  }, [waiting]);
 
   const start = useCallback((spec: JobSpec) => {
-    if (active(current.current)) return false;
-    const live = readLive();
-    if (live && live.owner !== tabId.current && isFresh(live) && active(live.job)) return false;  // running in another tab
-    update({ ...spec, state: "running", position: 0, done: 0, skipped: [], idle: 0, rounds: 0 });
-    void drive();
+    if (active(current.current[spec.kind])) return false;
+    const live = readLive(spec.kind);
+    if (live && live.owner !== tabId.current && isFresh(live) && active(live.job)) return false;  // the same kind is running in another tab
+    update(spec.kind, { ...spec, state: "running", position: 0, done: 0, skipped: [], idle: 0, rounds: 0 });
+    void drive(spec.kind);
     return true;
   }, [drive, update]);
 
-  const cancel = () => {
-    const job = current.current;
+  const cancel = (kind: JobKind) => {
+    const job = current.current[kind];
     if (!job || !active(job)) return;
     // A step already sent to the server finishes; nothing after it starts.
-    update({ ...job, state: "cancelling", waitUntil: undefined });
+    update(kind, { ...job, state: "cancelling", waitUntil: undefined });
   };
-
-  const cancelRemote = () => {
-    if (!remote) return;
-    try { localStorage.setItem(CANCEL, JSON.stringify({ owner: remote.owner, at: Date.now() })); } catch { /* storage blocked */ }
+  const cancelRemote = (kind: JobKind) => {
+    const live = remote[kind];
+    if (!live) return;
+    requestCancel(kind, live.owner);
   };
-  // This tab's own job first; otherwise one running in another tab.
-  const remoteJob = !job && remote?.job ? remote.job : null;
-  const remoteGone = Boolean(remoteJob && active(remoteJob) && remote && remote.at === 0);
-  const busy = active(job) || Boolean(remoteJob && active(remoteJob) && !remoteGone);
+  const closeRemote = (kind: JobKind) => setRemote((shown) => { const next = { ...shown }; delete next[kind]; return next; });
 
-  return <JobContext.Provider value={{ job, busy, start }}>
+  const busy = useCallback((kind: JobKind) => active(jobs[kind]) || (Boolean(remote[kind]?.job) && active(remote[kind]?.job) && remote[kind]!.at !== 0),
+    [jobs, remote]);
+
+  // This tab's own jobs, then jobs other tabs are working on (kinds this tab is not running itself).
+  const panels = kinds.flatMap((kind) => {
+    const own = jobs[kind];
+    if (own) return [<JobPanel key={kind} job={own} now={now} onCancel={() => cancel(kind)} onClose={() => update(kind, null)} />];
+    const live = remote[kind];
+    if (!live?.job) return [];
+    const gone = active(live.job) && live.at === 0;
+    return [<JobPanel key={kind} job={gone ? { ...live.job, state: "failed" } : live.job} now={now} elsewhere gone={gone}
+      onCancel={() => cancelRemote(kind)} onClose={() => closeRemote(kind)} />];
+  });
+
+  return <JobContext.Provider value={{ busy, start }}>
     {children}
-    {/* Room at the bottom so the panel never hides the end of a list. */}
-    {(job || remoteJob) && <div aria-hidden className="h-48" />}
-    {job && <JobPanel job={job} now={now} onCancel={cancel} onClose={() => update(null)} />}
-    {remoteJob && <JobPanel job={remoteGone ? { ...remoteJob, state: "failed" } : remoteJob} now={now} elsewhere gone={remoteGone}
-      onCancel={cancelRemote} onClose={() => setRemote(null)} />}
+    {/* Room at the bottom so the panels never hide the end of a list. */}
+    {panels.length > 0 && <div aria-hidden style={{ height: `${Math.min(panels.length, 3) * 11 + 1}rem` }} />}
+    {panels.length > 0 && <div className="fixed bottom-4 right-4 z-50 flex max-h-[calc(100vh-2rem)] w-[min(24rem,calc(100vw-2rem))] flex-col gap-2 overflow-y-auto">
+      {panels}
+    </div>}
   </JobContext.Provider>;
 }
 
@@ -230,19 +285,20 @@ function JobPanel({ job, now, onCancel, onClose, elsewhere = false, gone = false
   elsewhere?: boolean; gone?: boolean }) {
   const total = job.ids ? job.ids.length : job.done + (job.remaining ?? 0);
   const progress = job.ids ? job.position : job.done;
-  const wait = job.waitUntil && now ? Math.min(60, Math.max(0, Math.ceil((job.waitUntil - now) / 1000))) : 0;
+  const wait = job.waitUntil && now ? Math.min(90, Math.max(0, Math.ceil((job.waitUntil - now) / 1000))) : 0;
   const running = active(job);
-  const heading = gone ? "⏹ Stopped: the tab doing it was closed" : job.state === "running" ? `⏳ ${job.busyLabel}…` : job.state === "cancelling" ? "⏳ Stopping…"
-    : job.state === "finished" ? "✅ Finished" : job.state === "cancelled" ? "⏹ Cancelled" : "⚠️ Stopped: something went wrong";
+  const name = job.busyLabel;
+  const heading = gone ? `⏹ ${name} stopped: the tab doing it was closed` : job.state === "running" ? `⏳ ${name}…` : job.state === "cancelling" ? `⏳ Stopping ${name.toLowerCase()}…`
+    : job.state === "finished" ? `✅ ${name}: finished` : job.state === "cancelled" ? `⏹ ${name}: cancelled` : `⚠️ ${name} stopped: something went wrong`;
   const counts = job.ids ? `${Math.min(job.position, total)} of ${total} handled · ${job.done} done`
     : `${job.done} done${job.remaining ? ` · ${job.remaining} left` : ""}`;
   return <aside aria-live="polite" aria-label="Running task"
-    className="fixed bottom-4 right-4 z-50 w-[min(24rem,calc(100vw-2rem))] space-y-2 rounded-xl border border-emerald-300 bg-white p-4 text-sm shadow-lg dark:border-emerald-800 dark:bg-slate-900">
+    className="space-y-2 rounded-xl border border-emerald-300 bg-white p-4 text-sm shadow-lg dark:border-emerald-800 dark:bg-slate-900">
     <div className="flex items-start justify-between gap-2">
       <strong>{heading}</strong>
       {running ? <button type="button" className="small secondary" disabled={job.state === "cancelling"}
-        onClick={() => { if (window.confirm(`Cancel ${job.busyLabel.toLowerCase()}? What is already done stays done.`)) onCancel(); }}>Cancel</button>
-        : <button type="button" className="small secondary" onClick={onClose} aria-label="Close">Close</button>}
+        onClick={() => { if (window.confirm(`Cancel ${name.toLowerCase()}? What is already done stays done.`)) onCancel(); }}>Cancel</button>
+        : <button type="button" className="small secondary" onClick={onClose} aria-label={"Close " + name.toLowerCase()}>Close</button>}
     </div>
     <p>{counts}{job.skipped.length ? ` · ${job.skipped.length} skipped` : ""}</p>
     {total > 0 && <progress className="h-2 w-full accent-emerald-600" max={total} value={Math.min(progress, total)}>{progress} of {total}</progress>}
