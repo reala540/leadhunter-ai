@@ -478,16 +478,19 @@ export async function checkGmailConnection() {
   const db = await requireAdmin(true);
   const settings = await senderSettings(db);
   if (!settings.gmail_token) return go("/settings", "Gmail is not connected. Click Connect Gmail.", "error");
+  // The success message is sent after the try block: going back to Settings works by throwing a special
+  // Next.js signal, which a catch here would wrongly report as "Google could not be reached".
+  let fresh: Awaited<ReturnType<typeof accessTokenWithExpiry>>;
   try {
-    const fresh = await accessTokenWithExpiry(decrypt(settings.gmail_token));
-    await db.from("owner_settings").update({ gmail_access_token: encrypt(fresh.token), gmail_access_expires_at: fresh.expiresAt.toISOString(),
-      gmail_status: "connected", gmail_checked_at: new Date().toISOString() }).eq("owner_id", owner());
-    return go("/settings", "Gmail is connected and working.");
+    fresh = await accessTokenWithExpiry(decrypt(settings.gmail_token));
   } catch (error) {
     const problem = tokenProblem(error);
     if (problem.kind === "revoked") await db.from("owner_settings").update({ gmail_status: "needs_reconnect", gmail_access_token: null }).eq("owner_id", owner());
     return go("/settings", problem.message, "error");
   }
+  await db.from("owner_settings").update({ gmail_access_token: encrypt(fresh.token), gmail_access_expires_at: fresh.expiresAt.toISOString(),
+    gmail_status: "connected", gmail_checked_at: new Date().toISOString() }).eq("owner_id", owner());
+  return go("/settings", "Gmail is connected and working.");
 }
 
 // Gmail no longer accepts the saved access pass (it can be withdrawn before it expires): forget it so the next step
@@ -1009,17 +1012,19 @@ export async function googleCheckNow(form: FormData) {
   if (!groundingEnabled()) return go(back, "The automatic Google check is off. Use Search on Google and record what you find.", "error");
   const facts = await leadFacts(db, id.data);
   if (!facts) return go("/leads", "Lead not found.", "error");
+  let possible: string | null;
   try {
     const result = await googleSearch(facts);
-    const possible = result.claimed && !isThirdPartyHost(new URL(result.claimed).hostname) ? result.claimed : null;
+    possible = result.claimed && !isThirdPartyHost(new URL(result.claimed).hostname) ? result.claimed : null;
     await db.from("verification_checks").insert({ owner_id: owner(), business_id: id.data, kind: "website", method: "web_search", url: possible,
       verdict: possible ? "possible_website" : "no_official_found",
       reasoning: (possible ? `Google (via Gemini) found a possible website: ${possible}.` : "Google (via Gemini): no official website found in this search.") +
         (result.summary.trim() ? " " + result.summary.trim() : ""), signals: { provider: result.provider, candidates: result.urls } });
-    return go(back, possible ? "Google found a possible website. Confirm whether it belongs to this business." : "No official website found in this search.");
   } catch (error) {
     return go(back, "Google check failed: " + (error instanceof Error ? error.message : "unknown error").slice(0, 150), "error");
   }
+  // Outside the try block: going back to the lead page throws Next.js's own signal, which is not a failure.
+  return go(back, possible ? "Google found a possible website. Confirm whether it belongs to this business." : "No official website found in this search.");
 }
 
 // One-click review status from the lead page's action bar.
