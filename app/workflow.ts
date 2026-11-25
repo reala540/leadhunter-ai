@@ -462,12 +462,31 @@ async function gmailSession(db: Db) {
   }
   try {
     const fresh = await accessTokenWithExpiry(decrypt(settings.gmail_token));
-    await db.from("owner_settings").update({ gmail_access_token: encrypt(fresh.token), gmail_access_expires_at: fresh.expiresAt.toISOString() })
-      .eq("owner_id", owner());
+    await db.from("owner_settings").update({ gmail_access_token: encrypt(fresh.token), gmail_access_expires_at: fresh.expiresAt.toISOString(),
+      gmail_status: "connected", gmail_checked_at: new Date().toISOString() }).eq("owner_id", owner());
     return { settings, token: fresh.token };
   } catch (error) {
     // Only a real "invalid_grant" from Google asks you to reconnect; anything else is temporary.
-    return go("/outreach", tokenProblem(error).message, "error");
+    const problem = tokenProblem(error);
+    if (problem.kind === "revoked") await db.from("owner_settings").update({ gmail_status: "needs_reconnect", gmail_access_token: null }).eq("owner_id", owner());
+    return go("/outreach", problem.message, "error");
+  }
+}
+
+// "Check connection" in Settings: asks Google now (not the saved pass) and shows the result.
+export async function checkGmailConnection() {
+  const db = await requireAdmin(true);
+  const settings = await senderSettings(db);
+  if (!settings.gmail_token) return go("/settings", "Gmail is not connected. Click Connect Gmail.", "error");
+  try {
+    const fresh = await accessTokenWithExpiry(decrypt(settings.gmail_token));
+    await db.from("owner_settings").update({ gmail_access_token: encrypt(fresh.token), gmail_access_expires_at: fresh.expiresAt.toISOString(),
+      gmail_status: "connected", gmail_checked_at: new Date().toISOString() }).eq("owner_id", owner());
+    return go("/settings", "Gmail is connected and working.");
+  } catch (error) {
+    const problem = tokenProblem(error);
+    if (problem.kind === "revoked") await db.from("owner_settings").update({ gmail_status: "needs_reconnect", gmail_access_token: null }).eq("owner_id", owner());
+    return go("/settings", problem.message, "error");
   }
 }
 
@@ -672,7 +691,8 @@ export async function saveDailyLimit(form: FormData) {
 
 export async function disconnectGmail() {
   const db = await requireAdmin(true);
-  await db.from("owner_settings").update({ gmail_address: null, gmail_token: null, gmail_access_token: null, gmail_access_expires_at: null }).eq("owner_id", owner());
+  await db.from("owner_settings").update({ gmail_address: null, gmail_token: null, gmail_access_token: null, gmail_access_expires_at: null,
+    gmail_status: null, gmail_checked_at: null }).eq("owner_id", owner());
   return go("/settings", "Gmail disconnected. You can also revoke access at myaccount.google.com/permissions.");
 }
 

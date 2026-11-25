@@ -24,7 +24,8 @@ export async function GET(request: NextRequest) {
     return fail(error instanceof Error ? error.message : "Gmail connection failed.");
   }
   const { error } = await db.from("owner_settings").upsert({ owner_id: adminId(), gmail_address: connection.email,
-    gmail_token: encrypt(connection.refreshToken), gmail_access_token: null, gmail_access_expires_at: null, updated_at: new Date().toISOString() }, { onConflict: "owner_id" });
+    gmail_token: encrypt(connection.refreshToken), gmail_access_token: null, gmail_access_expires_at: null,
+    gmail_status: "connected", gmail_checked_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: "owner_id" });
   if (error) fail("Could not store the Gmail connection.");
   redirect("/settings?notice=" + encodeURIComponent("Gmail connected as " + connection.email + "."));
 }

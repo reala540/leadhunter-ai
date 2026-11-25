@@ -8,6 +8,7 @@ import { Submit } from "../discover/submit";
 import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
+import { GmailStatus } from "../components/gmail-status";
 import { ConfirmButton } from "../components/confirm-button";
 import { approveMessage, cancelMessage, clearMessages, regenerateDraft, retryFailed, sendApproved, updateDraft } from "../workflow";
 import { BatchRunner } from "../components/batch-runner";
@@ -32,7 +33,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const [messages, selected, settings, quota, failed, statusRows, allDrafts, sentRecently] = await Promise.all([
     list,
     selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
-    db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address").maybeSingle(),
+    db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address,gmail_status,gmail_checked_at").maybeSingle(),
     sendingQuota(db),
     db.from("messages").select("id", { count: "exact", head: true }).eq("status", "failed"),
     // Counted by the database (one small request per status) instead of downloading every email's status.
@@ -57,7 +58,11 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     <h1>Emails</h1>
     <Flash error={params.error} notice={params.notice} />
     <section className="panel space-y-3">
-      <p>Gmail: {settings.data?.gmail_address ? <strong>{settings.data.gmail_address}</strong> : <Link href="/settings">not connected</Link>} · {quotaText(quota)}</p>
+      <p className="flex flex-wrap items-center gap-2"><GmailStatus address={settings.data?.gmail_address ?? null} status={settings.data?.gmail_status ?? null}
+        checkedAt={settings.data?.gmail_checked_at ?? null} compact />
+        {settings.data?.gmail_address ? <strong>{settings.data.gmail_address}</strong> : <Link href="/settings">Connect Gmail in Settings</Link>}
+        {settings.data?.gmail_status === "needs_reconnect" && <Link href="/settings">Reconnect in Settings</Link>}
+        <span>· {quotaText(quota)}</span></p>
       <div className="actions">
       <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" job="send" />
       {(failed.count ?? 0) > 0 && <form action={retryFailed}><button className="secondary">Retry {failed.count} failed email{failed.count === 1 ? "" : "s"}</button></form>}

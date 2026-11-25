@@ -5,7 +5,8 @@ import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
 import { Folded, tally } from "../components/folded";
-import { addSuppression, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveDailyLimit, saveSettings, testTelegram } from "../workflow";
+import { GmailStatus } from "../components/gmail-status";
+import { addSuppression, checkGmailConnection, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveDailyLimit, saveSettings, testTelegram } from "../workflow";
 import { defaultDailyLimit, maxDailyLimit } from "../../lib/quota";
 import { dualTimeText } from "../../lib/time";
 
@@ -13,7 +14,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const db = await requireAdmin();
   const flash = await searchParams;
   const [settings, suppressions, runs, beats, tests] = await Promise.all([
-    db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address").maybeSingle(),
+    db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address,gmail_status,gmail_checked_at").maybeSingle(),
     db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(1000),
     db.from("enrichment_runs").select("kind,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(30),
     db.from("scheduler_heartbeats").select("source,cron,version,ran_at").order("ran_at", { ascending: false }).limit(1),
@@ -93,10 +94,14 @@ export default async function Settings({ searchParams }: { searchParams: Promise
     </section>
     <section className="panel space-y-3">
       <h2>Gmail</h2>
-      {values.gmail_address ? <><p>Connected as <strong>{values.gmail_address}</strong>.</p>
-        <div className="actions"><a className="button" href="/api/gmail/connect">Reconnect Gmail</a>
+      <GmailStatus address={values.gmail_address} status={settings.data?.gmail_status ?? null} checkedAt={settings.data?.gmail_checked_at ?? null} />
+      {values.gmail_address ? <><p>Account: <strong>{values.gmail_address}</strong></p>
+        <div className="actions">
+          <form action={checkGmailConnection}><button className="secondary">Check connection</button></form>
+          <a className={settings.data?.gmail_status === "needs_reconnect" ? "button" : "button secondary"} href="/api/gmail/connect">Reconnect Gmail</a>
           <form action={disconnectGmail}><button className="danger">Disconnect Gmail</button></form></div>
-        <p className="text-sm">Reconnect once so the app can also read the first words of replies — that is how a reply saying “Unsubscribe” is noticed.</p></> :
+        <p className="text-sm">The app sends your emails from this account and checks it for replies, bounces and “Unsubscribe” requests.
+          You only need to reconnect if the status above says so.</p></> :
         <p><a className="button" href="/api/gmail/connect">Connect Gmail</a> — lets the app send your emails and notice replies, bounces and “Unsubscribe” requests.</p>}
     </section>
     <section className="panel space-y-3">
