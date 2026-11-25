@@ -1,0 +1,522 @@
+{
+ "_about": "Each state, province or UK nation: its name and every time zone used in it (IANA names). A lead's time zone is confirmed only when its map location falls in one of these zones, or when the place has a single zone. The first zone is the main one.",
+ "US-AL": {
+  "name": "Alabama",
+  "zones": [
+   "America/Chicago",
+   "America/New_York"
+  ]
+ },
+ "US-AK": {
+  "name": "Alaska",
+  "zones": [
+   "America/Anchorage",
+   "America/Juneau",
+   "America/Sitka",
+   "America/Yakutat",
+   "America/Nome",
+   "America/Metlakatla",
+   "America/Adak"
+  ]
+ },
+ "US-AZ": {
+  "name": "Arizona",
+  "zones": [
+   "America/Phoenix",
+   "America/Denver"
+  ]
+ },
+ "US-AR": {
+  "name": "Arkansas",
+  "zones": [
+   "America/Chicago"
+  ]
+ },
+ "US-CA": {
+  "name": "California",
+  "zones": [
+   "America/Los_Angeles"
+  ]
+ },
+ "US-CO": {
+  "name": "Colorado",
+  "zones": [
+   "America/Denver"
+  ]
+ },
+ "US-CT": {
+  "name": "Connecticut",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-DE": {
+  "name": "Delaware",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-DC": {
+  "name": "District of Columbia",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-FL": {
+  "name": "Florida",
+  "zones": [
+   "America/New_York",
+   "America/Chicago"
+  ]
+ },
+ "US-GA": {
+  "name": "Georgia",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-HI": {
+  "name": "Hawaii",
+  "zones": [
+   "Pacific/Honolulu"
+  ]
+ },
+ "US-ID": {
+  "name": "Idaho",
+  "zones": [
+   "America/Boise",
+   "America/Los_Angeles"
+  ]
+ },
+ "US-IL": {
+  "name": "Illinois",
+  "zones": [
+   "America/Chicago"
+  ]
+ },
+ "US-IN": {
+  "name": "Indiana",
+  "zones": [
+   "America/Indiana/Indianapolis",
+   "America/Indiana/Vincennes",
+   "America/Indiana/Winamac",
+   "America/Indiana/Marengo",
+   "America/Indiana/Petersburg",
+   "America/Indiana/Vevay",
+   "America/Indiana/Tell_City",
+   "America/Indiana/Knox",
+   "America/Chicago",
+   "America/New_York"
+  ]
+ },
+ "US-IA": {
+  "name": "Iowa",
+  "zones": [
+   "America/Chicago"
+  ]
+ },
+ "US-KS": {
+  "name": "Kansas",
+  "zones": [
+   "America/Chicago",
+   "America/Denver"
+  ]
+ },
+ "US-KY": {
+  "name": "Kentucky",
+  "zones": [
+   "America/New_York",
+   "America/Kentucky/Louisville",
+   "America/Kentucky/Monticello",
+   "America/Chicago"
+  ]
+ },
+ "US-LA": {
+  "name": "Louisiana",
+  "zones": [
+   "America/Chicago"
+  ]
+ },
+ "US-ME": {
+  "name": "Maine",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-MD": {
+  "name": "Maryland",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-MA": {
+  "name": "Massachusetts",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-MI": {
+  "name": "Michigan",
+  "zones": [
+   "America/Detroit",
+   "America/Menominee"
+  ]
+ },
+ "US-MN": {
+  "name": "Minnesota",
+  "zones": [
+   "America/Chicago"
+  ]
+ },
+ "US-MS": {
+  "name": "Mississippi",
+  "zones": [
+   "America/Chicago"
+  ]
+ },
+ "US-MO": {
+  "name": "Missouri",
+  "zones": [
+   "America/Chicago"
+  ]
+ },
+ "US-MT": {
+  "name": "Montana",
+  "zones": [
+   "America/Denver"
+  ]
+ },
+ "US-NE": {
+  "name": "Nebraska",
+  "zones": [
+   "America/Chicago",
+   "America/Denver"
+  ]
+ },
+ "US-NV": {
+  "name": "Nevada",
+  "zones": [
+   "America/Los_Angeles",
+   "America/Denver"
+  ]
+ },
+ "US-NH": {
+  "name": "New Hampshire",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-NJ": {
+  "name": "New Jersey",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-NM": {
+  "name": "New Mexico",
+  "zones": [
+   "America/Denver"
+  ]
+ },
+ "US-NY": {
+  "name": "New York",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-NC": {
+  "name": "North Carolina",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-ND": {
+  "name": "North Dakota",
+  "zones": [
+   "America/Chicago",
+   "America/North_Dakota/Center",
+   "America/North_Dakota/New_Salem",
+   "America/North_Dakota/Beulah",
+   "America/Denver"
+  ]
+ },
+ "US-OH": {
+  "name": "Ohio",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-OK": {
+  "name": "Oklahoma",
+  "zones": [
+   "America/Chicago"
+  ]
+ },
+ "US-OR": {
+  "name": "Oregon",
+  "zones": [
+   "America/Los_Angeles",
+   "America/Boise"
+  ]
+ },
+ "US-PA": {
+  "name": "Pennsylvania",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-RI": {
+  "name": "Rhode Island",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-SC": {
+  "name": "South Carolina",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-SD": {
+  "name": "South Dakota",
+  "zones": [
+   "America/Chicago",
+   "America/Denver"
+  ]
+ },
+ "US-TN": {
+  "name": "Tennessee",
+  "zones": [
+   "America/Chicago",
+   "America/New_York"
+  ]
+ },
+ "US-TX": {
+  "name": "Texas",
+  "zones": [
+   "America/Chicago",
+   "America/Denver"
+  ]
+ },
+ "US-UT": {
+  "name": "Utah",
+  "zones": [
+   "America/Denver"
+  ]
+ },
+ "US-VT": {
+  "name": "Vermont",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-VA": {
+  "name": "Virginia",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-WA": {
+  "name": "Washington",
+  "zones": [
+   "America/Los_Angeles"
+  ]
+ },
+ "US-WV": {
+  "name": "West Virginia",
+  "zones": [
+   "America/New_York"
+  ]
+ },
+ "US-WI": {
+  "name": "Wisconsin",
+  "zones": [
+   "America/Chicago"
+  ]
+ },
+ "US-WY": {
+  "name": "Wyoming",
+  "zones": [
+   "America/Denver"
+  ]
+ },
+ "CA-AB": {
+  "name": "Alberta",
+  "zones": [
+   "America/Edmonton"
+  ]
+ },
+ "CA-BC": {
+  "name": "British Columbia",
+  "zones": [
+   "America/Vancouver",
+   "America/Edmonton",
+   "America/Creston",
+   "America/Dawson_Creek",
+   "America/Fort_Nelson"
+  ]
+ },
+ "CA-MB": {
+  "name": "Manitoba",
+  "zones": [
+   "America/Winnipeg"
+  ]
+ },
+ "CA-NB": {
+  "name": "New Brunswick",
+  "zones": [
+   "America/Moncton",
+   "America/Halifax"
+  ]
+ },
+ "CA-NL": {
+  "name": "Newfoundland and Labrador",
+  "zones": [
+   "America/St_Johns",
+   "America/Goose_Bay"
+  ]
+ },
+ "CA-NS": {
+  "name": "Nova Scotia",
+  "zones": [
+   "America/Halifax",
+   "America/Glace_Bay"
+  ]
+ },
+ "CA-NT": {
+  "name": "Northwest Territories",
+  "zones": [
+   "America/Yellowknife",
+   "America/Inuvik",
+   "America/Edmonton"
+  ]
+ },
+ "CA-NU": {
+  "name": "Nunavut",
+  "zones": [
+   "America/Iqaluit",
+   "America/Rankin_Inlet",
+   "America/Cambridge_Bay",
+   "America/Resolute"
+  ]
+ },
+ "CA-ON": {
+  "name": "Ontario",
+  "zones": [
+   "America/Toronto",
+   "America/Winnipeg",
+   "America/Atikokan",
+   "America/Panama",
+   "America/Thunder_Bay",
+   "America/Nipigon",
+   "America/Rainy_River"
+  ]
+ },
+ "CA-PE": {
+  "name": "Prince Edward Island",
+  "zones": [
+   "America/Halifax"
+  ]
+ },
+ "CA-QC": {
+  "name": "Quebec",
+  "zones": [
+   "America/Toronto",
+   "America/Montreal",
+   "America/Blanc-Sablon",
+   "America/Puerto_Rico",
+   "America/Halifax"
+  ]
+ },
+ "CA-SK": {
+  "name": "Saskatchewan",
+  "zones": [
+   "America/Regina",
+   "America/Swift_Current",
+   "America/Edmonton"
+  ]
+ },
+ "CA-YT": {
+  "name": "Yukon",
+  "zones": [
+   "America/Whitehorse",
+   "America/Dawson"
+  ]
+ },
+ "AU-ACT": {
+  "name": "Australian Capital Territory",
+  "zones": [
+   "Australia/Sydney"
+  ]
+ },
+ "AU-NSW": {
+  "name": "New South Wales",
+  "zones": [
+   "Australia/Sydney",
+   "Australia/Broken_Hill",
+   "Australia/Lord_Howe"
+  ]
+ },
+ "AU-NT": {
+  "name": "Northern Territory",
+  "zones": [
+   "Australia/Darwin"
+  ]
+ },
+ "AU-QLD": {
+  "name": "Queensland",
+  "zones": [
+   "Australia/Brisbane",
+   "Australia/Lindeman"
+  ]
+ },
+ "AU-SA": {
+  "name": "South Australia",
+  "zones": [
+   "Australia/Adelaide"
+  ]
+ },
+ "AU-TAS": {
+  "name": "Tasmania",
+  "zones": [
+   "Australia/Hobart"
+  ]
+ },
+ "AU-VIC": {
+  "name": "Victoria",
+  "zones": [
+   "Australia/Melbourne"
+  ]
+ },
+ "AU-WA": {
+  "name": "Western Australia",
+  "zones": [
+   "Australia/Perth",
+   "Australia/Eucla"
+  ]
+ },
+ "GB-ENG": {
+  "name": "England",
+  "zones": [
+   "Europe/London"
+  ]
+ },
+ "GB-WLS": {
+  "name": "Wales",
+  "zones": [
+   "Europe/London"
+  ]
+ },
+ "GB-SCT": {
+  "name": "Scotland",
+  "zones": [
+   "Europe/London"
+  ]
+ },
+ "GB-NIR": {
+  "name": "Northern Ireland",
+  "zones": [
+   "Europe/London"
+  ]
+ }
+}

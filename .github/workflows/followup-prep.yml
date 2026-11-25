@@ -1,0 +1,40 @@
+name: Follow-up preparation
+
+# Follow-ups, stage 2: keeps the facts follow-ups are scheduled by up to date. Never sends email.
+#   - public holidays (US, UK, Canada, Australia, by state/province/nation) for this year and the next two, cross-checked
+#   - each saved lead's state/province and time zone; unclear ones are flagged on Telegram for you to check
+on:
+  schedule:
+    - cron: "41 6 * * *" # daily 06:41 UTC
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "holidays, timezones or all"
+        default: "all"
+
+concurrency:
+  group: followup-prep
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python packages
+        run: pip install "psycopg[binary]>=3.1" "holidays>=0.60" "timezonefinder>=6.5"
+      - name: Prepare holidays and time zones
+        env:
+          TASK: ${{ inputs.task || 'all' }}
+        run: python scripts/followup_prep.py "$TASK"
