@@ -224,3 +224,20 @@ test("subjects and greetings rotate, and regenerating always picks new ones", as
   // Website-upgrade emails keep subjects about improving their site.
   for (const subject of subjectOptions({ name: "Ace", verdict: "upgrade" })) assert.doesNotMatch(subject, /^(Website for|A simple website)/);
 });
+
+test("follow-up wording: your approved texts, rotating, one greeting, no business name in the greeting", async () => {
+  const { followUpDraft, followUpSubject } = await import("../lib/followups");
+  const base = { businessName: "Chauncy's Automotive", rootSubject: "Website for Chauncy's Automotive", senderName: "Chris", senderBusiness: "Realtech Labs" };
+  const first = new Set<string>(); const second = new Set<string>();
+  for (let index = 0; index < 30; index++) {
+    const one = followUpDraft({ ...base, step: 1 }, () => (index * 0.137) % 1);
+    first.add(one.body.split("\n\n")[1]);
+    assert.match(one.body.split("\n\n")[0], /^(Hi there|Hello|Good day),$/);
+    assert.equal(one.subject, "Re: Website for Chauncy's Automotive");
+    second.add(followUpDraft({ ...base, step: 2 }, () => (index * 0.137) % 1).body.split("\n\n")[1]);
+  }
+  assert.equal(first.size, 3, "three Follow-up 1 versions");
+  assert.equal(second.size, 3, "three Follow-up 2 versions");
+  assert.ok([...first].some((text) => text.includes("I wanted to follow up on my previous email about helping Chauncy's Automotive establish a professional online presence.")));
+  assert.equal(followUpSubject("RE: hello"), "RE: hello");
+});

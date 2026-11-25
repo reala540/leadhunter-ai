@@ -26,7 +26,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const requestedPage = Number(params.page);
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage <= 10000 ? requestedPage : 1;
   const pageSize = 50;
-  let list = db.from("messages").select("id,subject,to_email,status,generated_by,created_at,sent_at,replied_at,businesses(name)", { count: "exact" }).order("created_at", { ascending: false }).order("id").range((page - 1) * pageSize, page * pageSize - 1);
+  let list = db.from("messages").select("id,subject,to_email,status,generated_by,created_at,sent_at,replied_at,sequence_step,businesses(name)", { count: "exact" }).order("created_at", { ascending: false }).order("id").range((page - 1) * pageSize, page * pageSize - 1);
   if (status) list = list.eq("status", status);
   const sixtyDaysAgo = daysAgo(60);
   const [messages, selected, settings, quota, failed, statusRows, allDrafts, sentRecently] = await Promise.all([
@@ -38,12 +38,14 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     // Counted by the database (one small request per status) instead of downloading every email's status.
     Promise.all(statuses.map((value) => db.from("messages").select("id", { count: "exact", head: true }).eq("status", value))),
     // Every draft (all pages), for "Regenerate all drafts".
-    db.from("messages").select("id").eq("status", "draft").order("created_at", { ascending: false }).limit(1000),
+    db.from("messages").select("id,sequence_step").eq("status", "draft").order("created_at", { ascending: false }).limit(1000),
     // Every conversation from the last 60 days, for "Check for replies" (a later reply may still ask to stop).
     db.from("messages").select("id").eq("status", "sent").gte("sent_at", sixtyDaysAgo).not("gmail_thread_id", "is", null)
       .order("sent_at", { ascending: false }).limit(1000),
   ]);
   const draftIds = (allDrafts.data ?? []).map((row) => row.id);
+  // Follow-up drafts keep the wording you approved: Regenerate leaves them out.
+  const regenerateIds = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0).map((row) => row.id);
   const replyIds = (sentRecently.data ?? []).map((row) => row.id);
   const statusCounts: Record<string, number> = {};
   statuses.forEach((value, index) => { statusCounts[value] = statusRows[index].count ?? 0; });
@@ -121,7 +123,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
         </div>
         <div className="actions">
           {messages.data.some((row) => row.status === "draft") && <BatchRunner label="↻ Regenerate selected" busyLabel="Regenerating" name="msgs" job="regenerate" size={3} className="secondary" />}
-          {draftIds.length > 0 && <BatchRunner label={`↻ Regenerate all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Regenerating" ids={draftIds} job="regenerate" size={3} className="secondary" />}</div>
+          {regenerateIds.length > 0 && <BatchRunner label={`↻ Regenerate all ${regenerateIds.length} draft${regenerateIds.length === 1 ? "" : "s"}`} busyLabel="Regenerating" ids={regenerateIds} job="regenerate" size={3} className="secondary" />}</div>
         <div className="actions">
           <span className="text-sm font-semibold">Clear:</span>
           <ConfirmButton formAction={clearMessages} name="mode" value="selected" question="Delete the ticked emails? Sent emails are always kept.">Delete selected</ConfirmButton>
@@ -134,7 +136,8 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
         <thead><tr><th><span className="sr-only">Select</span></th><th>Subject</th><th>Business</th><th>Recipient</th><th>Status</th><th>Sent</th><th>Reply</th><th><span className="sr-only">Open</span></th></tr></thead>
         <tbody>{messages.data.map((row) => <tr key={row.id}>
           <td>{!["sent", "sending"].includes(row.status) && <input type="checkbox" name="msgs" value={row.id} className="h-5 w-5 cursor-pointer" aria-label={"Select " + row.subject} />}</td>
-          <th scope="row"><Link href={"/outreach?message=" + row.id}>{row.subject}</Link></th>
+          <th scope="row"><Link href={"/outreach?message=" + row.id}>{row.subject}</Link>
+            {row.sequence_step > 0 && <span className="badge ml-1" title="Sent automatically at its scheduled time once approved (see Follow-ups)">Follow-up {row.sequence_step}</span>}</th>
           <td>{(row.businesses as unknown as { name: string } | null)?.name}</td><td>{row.to_email}</td>
           <td>{statusLabels[row.status as keyof typeof statusLabels]?.replace(/s$/, "") ?? row.status}</td>
           <td>{row.sent_at ? day(row.sent_at) : "—"}</td><td>{row.replied_at ? day(row.replied_at) : "—"}</td>

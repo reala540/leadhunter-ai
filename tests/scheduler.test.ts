@@ -10,7 +10,7 @@ process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
 delete process.env.TELEGRAM_BOT_TOKEN;
 
 // A stand-in for Supabase and Gmail: records every call; nothing leaves this process.
-function fakeServices(options: { waiting: boolean; sendFails?: boolean; dropLabel?: boolean }) {
+function fakeServices(options: { waiting: boolean; sendFails?: boolean; dropLabel?: boolean; followups?: unknown[] }) {
   const calls: { url: string; body: unknown }[] = [];
   let sentRaw = "";
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -23,6 +23,9 @@ function fakeServices(options: { waiting: boolean; sendFails?: boolean; dropLabe
       return json([{ test_id: "t-1", gmail_address: "me@example.org", gmail_token: encrypt("refresh-token"), sample_thread: "thread-1" }]);
     }
     if (url.endsWith("/rpc/scheduler_gmail_test_finish")) return json(null);
+    if (url.endsWith("/rpc/scheduler_followups_to_prepare")) return json(options.followups ?? []);
+    if (url.endsWith("/rpc/scheduler_save_followup_draft")) return json(true);
+    if (url.endsWith("/rpc/scheduler_followups_summary")) return json(null);
     if (url.startsWith("https://oauth2.googleapis.com/token")) return json({ access_token: "access", expires_in: 3600 });
     if (url.includes("/threads/thread-1")) return json({ messages: [{ payload: { headers: [{ name: "From", value: "me@example.org" }] } }] });
     if (url.endsWith("/messages/send")) {
@@ -56,10 +59,11 @@ test("the scheduler key comes from LEADHUNTER_SECRET and only its hash is shared
   assert.notEqual(schedulerKeyHash(), schedulerKey());
 });
 
-test("a run without a waiting test only records a heartbeat", async () => {
+test("a run without a waiting test records a heartbeat and only prepares follow-up drafts", async () => {
   const services = fakeServices({ waiting: false });
   await withFetch(services.fake, () => runScheduledJob("*/15 * * * *", { id: "abcdef123456", timestamp: "2026-11-24T10:00:00Z" }));
-  assert.deepEqual(services.calls.map((call) => new URL(call.url).pathname), ["/rest/v1/rpc/scheduler_heartbeat"]);
+  assert.deepEqual(services.calls.map((call) => new URL(call.url).pathname), ["/rest/v1/rpc/scheduler_heartbeat",
+    "/rest/v1/rpc/scheduler_followups_to_prepare", "/rest/v1/rpc/scheduler_followups_summary"], "no Gmail, no sending");
   const beat = services.calls[0].body as { scheduler_key: string; version: string; source: string };
   assert.equal(beat.scheduler_key, schedulerKey());
   assert.equal(beat.source, "cloudflare");
@@ -105,4 +109,20 @@ test("emails without extra headers are built exactly as before", () => {
   const raw = Buffer.from(buildMime({ ...email, headers: { "X-Test": "a\r\nBcc: evil@example.org", "Bad Name": "x" } }), "base64url").toString();
   assert.match(raw, /^X-Test: a Bcc: evil@example\.org$/m, "line breaks in a header value cannot add headers");
   assert.doesNotMatch(raw, /Bad Name/);
+});
+
+test("due follow-ups are prepared as drafts with your approved wording, never sent", async () => {
+  const services = fakeServices({ waiting: false, followups: [
+    { followup_id: "f-1", step: 1, business_name: "Chauncy's Automotive", root_subject: "Website for Chauncy's Automotive", sender_name: "Chris", sender_business: "Realtech Labs" },
+    { followup_id: "f-2", step: 2, business_name: "Ace Barber", root_subject: "Re: An idea for Ace Barber", sender_name: "Chris", sender_business: null },
+  ] });
+  await withFetch(services.fake, () => runScheduledJob("*/15 * * * *", undefined));
+  const saved = services.calls.filter((call) => call.url.endsWith("/rpc/scheduler_save_followup_draft")).map((call) => call.body as { target: string; draft_subject: string; draft_body: string });
+  assert.deepEqual(saved.map((item) => item.target), ["f-1", "f-2"]);
+  assert.equal(saved[0].draft_subject, "Re: Website for Chauncy's Automotive");
+  assert.equal(saved[1].draft_subject, "Re: An idea for Ace Barber", "never 'Re: Re:'");
+  assert.match(saved[0].draft_body, /Chauncy's Automotive/);
+  assert.match(saved[0].draft_body, /Best regards,\nChris\nRealtech Labs$/);
+  assert.match(saved[1].draft_body, /(last|final)/i, "Follow-up 2 is the last note");
+  assert.equal(services.calls.filter((call) => call.url.includes("gmail")).length, 0, "nothing is sent");
 });

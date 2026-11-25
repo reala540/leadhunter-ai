@@ -8,6 +8,7 @@ const destinations = [
   ["/discover", "1. Find businesses"],
   ["/leads", "2. My leads"],
   ["/outreach", "3. Emails"],
+  ["/followups", "Follow-ups"],
   ["/pipeline", "4. Deals"],
   ["/settings", "Settings"],
 ];

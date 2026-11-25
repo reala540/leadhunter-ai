@@ -55,6 +55,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
           {research.status !== "failed" && research.processed === 0 && Number(researchSummary.no_search ?? 0) > 0 &&
             <span className="block notice">No Gemini model could search Google in the last run. Check the run log on GitHub (Actions → Deep research).</span>}
         </> : "not run yet."} <Link href="/research">Open research progress</Link></li>
+        <li><strong>📅 Follow-ups:</strong> switch them on or off, confirm locations and see the calendar on the <Link href="/followups">Follow-ups</Link> page.</li>
         <li><strong>🌐 Website check:</strong> {webcheck ? <>{webcheck.status === "failed" ? <span className="badge warn">Failed</span> : <span className="badge good">Working</span>}{" "}
           last run {day(webcheck.started_at)}: {webcheck.processed.toLocaleString()} businesses checked</> : "not run yet."}</li>
         <li className="space-y-2"><strong>⏱ Scheduler (Cloudflare, every 15 minutes):</strong>{" "}

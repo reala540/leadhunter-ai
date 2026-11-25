@@ -4,6 +4,7 @@ import { decrypt } from "./crypto";
 import { accessToken, appIdHeader, findSentWithId, messageHeaders, sendEmail, threadState } from "./gmail";
 import { supabaseKey, supabaseUrl } from "./env";
 import { sendTelegram } from "./telegram";
+import { followUpDraft } from "./followups";
 
 // The scheduled job (Cloudflare's timer) has no signed-in user. It identifies itself with this key, derived from
 // LEADHUNTER_SECRET: only the app can make it, and the database keeps only its hash (registered by you in Settings).
@@ -39,6 +40,7 @@ export async function runScheduledJob(cron: string, version: Version, source: "c
     return;
   }
   if ((data as { gmail_test_waiting?: boolean } | null)?.gmail_test_waiting) await gmailTest(db, key);
+  await prepareFollowUps(db, key);
   console.log(JSON.stringify({ event: "scheduler_ran", cron, ms: Date.now() - started }));
 }
 
@@ -98,4 +100,31 @@ async function gmailTest(db: ReturnType<typeof jobClient>, key: string) {
   await db.rpc("scheduler_gmail_test_finish", { scheduler_key: key, test_id: test.test_id, passed, result: steps });
   await sendTelegram(passed ? "✅ LeadHunter scheduler test passed: Gmail works from the scheduled job (test email sent to yourself)."
     : "⚠️ LeadHunter scheduler test failed. Open Settings → Background work to see which step failed.");
+}
+
+// Follow-ups, stage 3: while follow-ups are switched on, prepares those due in the next 3 days as drafts for you to
+// approve (never sends), and once a day from 8 AM US Eastern sends a Telegram summary of what needs you.
+export async function prepareFollowUps(db: ReturnType<typeof jobClient>, key: string, random: () => number = Math.random) {
+  const { data, error } = await db.rpc("scheduler_followups_to_prepare", { scheduler_key: key });
+  if (error) { console.error(JSON.stringify({ event: "followups_prepare_failed", message: error.message })); return { prepared: 0 }; }
+  let prepared = 0;
+  for (const row of (data ?? []) as { followup_id: string; step: number; business_name: string; root_subject: string; sender_name: string | null;
+    sender_business: string | null }[]) {
+    const draft = followUpDraft({ step: row.step === 2 ? 2 : 1, businessName: row.business_name, rootSubject: row.root_subject,
+      senderName: row.sender_name ?? "", senderBusiness: row.sender_business ?? "" }, random);
+    const { data: saved } = await db.rpc("scheduler_save_followup_draft", { scheduler_key: key, target: row.followup_id,
+      draft_subject: draft.subject, draft_body: draft.body });
+    if (saved) prepared++;
+  }
+  const { data: summary } = await db.rpc("scheduler_followups_summary", { scheduler_key: key });
+  const counts = summary as { waiting_approval: number; approved: number; held: number; due_today: number; needs_location: number } | null;
+  if (counts && (counts.waiting_approval || counts.held || counts.due_today || counts.needs_location)) {
+    await sendTelegram(["📅 Follow-ups today (US Eastern morning):",
+      counts.waiting_approval ? `• ${counts.waiting_approval} draft${counts.waiting_approval === 1 ? "" : "s"} waiting for your approval (Emails → Drafts)` : "",
+      counts.due_today ? `• ${counts.due_today} due today` : "",
+      counts.held ? `• ${counts.held} held (location or holiday data missing): see Follow-ups` : "",
+      counts.needs_location ? `• ${counts.needs_location} contacted lead${counts.needs_location === 1 ? "" : "s"} need their location confirmed` : "",
+    ].filter(Boolean).join("\n"));
+  }
+  return { prepared };
 }

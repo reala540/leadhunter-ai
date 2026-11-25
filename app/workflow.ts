@@ -20,6 +20,7 @@ import { isHostedSite, isThirdPartyHost, verdictLabels, verifyBusiness, type Lea
 import { adminId } from "../lib/env";
 import { startResearchRun } from "../lib/research";
 import { defaultDailyLimit, maxDailyLimit, unsubscribeCheckDue } from "../lib/quota";
+import subdivisionZones from "../data/subdivision_zones.json";
 import { schedulerKeyHash } from "../lib/scheduler";
 
 type Db = Awaited<ReturnType<typeof requireAdmin>>;
@@ -28,7 +29,7 @@ const uuid = z.uuid();
 const field = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
 const go = (path: string, message: string, kind: "error" | "notice" = "notice"): never =>
   redirect(path + (path.includes("?") ? "&" : "?") + kind + "=" + encodeURIComponent(message.slice(0, 300)));
-const safeReturn = (value: string, fallback: string) => /^\/(leads|outreach|pipeline|jobs|settings|dashboard)(\/[\w-]*)*(\?[\w=&%.+-]*)?$/.test(value) ? value : fallback;
+const safeReturn = (value: string, fallback: string) => /^\/(leads|outreach|pipeline|jobs|settings|dashboard|followups)(\/[\w-]*)*(\?[\w=&%.+-]*)?$/.test(value) ? value : fallback;
 
 const reviewStatuses = ["new", "reviewing", "qualified", "poor_fit", "do_not_contact"] as const;
 const stages = ["prospect", "contacted", "replied", "interested", "proposal", "won", "lost"] as const;
@@ -342,9 +343,10 @@ export async function createDraft(form: FormData) {
 // Rewrites one draft (new subject, greeting and wording); the recipient and everything else stay the same. Only drafts
 // change: a draft approved or deleted meanwhile is left alone.
 async function regenerateOne(db: Db, id: string): Promise<{ ok: true; generatedBy: "ai" | "template" } | { ok: false; reason: string }> {
-  const { data: message, error: readError } = await db.from("messages").select("business_id,status,subject,body").eq("id", id).maybeSingle();
+  const { data: message, error: readError } = await db.from("messages").select("business_id,status,subject,body,sequence_step").eq("id", id).maybeSingle();
   if (readError) return { ok: false, reason: "could not load the draft" };
   if (message?.status !== "draft") return { ok: false, reason: "only drafts can be regenerated" };
+  if (message.sequence_step > 0) return { ok: false, reason: "follow-ups keep the wording you approved (not regenerated)" };
   const draft = await draftForLead(db, message.business_id, { subject: message.subject, body: message.body });
   if (!draft) return { ok: false, reason: "could not load the lead for this draft" };
   if ("blocked" in draft) return { ok: false, reason: "not regenerated: " + draft.blocked };
@@ -467,7 +469,8 @@ export async function sendApproved(form: FormData) {
   const { settings, token } = await gmailSession(db);
   await checkUnsubscribesWhileSending(db, token);  // never email someone who just unsubscribed
   // One email at a time: sending several in a row is what makes Gmail ask to slow down. "Send all approved" paces itself.
-  let query = db.from("messages").select("id").eq("status", "approved").order("approved_at").limit(1);
+  // First emails only: approved follow-ups go out automatically at their scheduled time (stage 4).
+  let query = db.from("messages").select("id").eq("status", "approved").eq("sequence_step", 0).order("approved_at").limit(1);
   if (single.success) query = query.eq("id", single.data);
   const { data } = await query;
   if (!data?.length) return go("/outreach", "There are no approved messages to send.");
@@ -532,6 +535,64 @@ export async function replyBatch(ids: string[]): Promise<BatchResult> {
     else if (stopped) result.found!.push({ name: `${stopped} address${stopped === 1 ? "" : "es"}`, reason: "unsubscribed by email" });
   }
   return result;
+}
+
+// ---------- Follow-ups (calendar) ----------
+
+const followupsPage = "/followups";
+const rpcError = (message: string) => message.replace(/^.*?:\s*/, "").slice(0, 160);
+
+export async function setFollowupsEnabled(form: FormData) {
+  const db = await requireAdmin(true);
+  const enabled = field(form, "enabled") === "on";
+  const { error } = await db.rpc("set_followups_enabled", { enabled });
+  const back = safeReturn(field(form, "return"), followupsPage);
+  if (error) return go(back, "Could not change the follow-up setting: " + rpcError(error.message), "error");
+  return go(back, enabled ? "Follow-ups switched on. First emails sent from now on get Follow-up 1 after 7 days (prepared as drafts for your approval; nothing is sent automatically yet)."
+    : "Follow-ups switched off. No new follow-ups are prepared.");
+}
+
+// Confirm a lead's time zone yourself: only a zone used in its state or province is accepted.
+export async function confirmLeadLocation(form: FormData) {
+  const db = await requireAdmin(true);
+  const id = uuid.safeParse(field(form, "id"));
+  const zone = field(form, "time_zone");
+  if (!id.success) return go(followupsPage, "Invalid lead.", "error");
+  const { data: lead } = await db.from("businesses").select("name,subdivision_code").eq("id", id.data).maybeSingle();
+  const place = lead?.subdivision_code ? (subdivisionZones as unknown as Record<string, { name: string; zones: string[] }>)[lead.subdivision_code] : undefined;
+  if (!lead || !place) return go(followupsPage, "This lead's state or province is unknown, so its time zone cannot be set here.", "error");
+  if (!place.zones.includes(zone)) return go(followupsPage, `Pick one of the time zones used in ${place.name}.`, "error");
+  const { error } = await db.rpc("confirm_lead_location", { target: id.data, zone });
+  if (error) return go(followupsPage, "Could not confirm the location: " + rpcError(error.message), "error");
+  return go(followupsPage, `${lead.name}: time zone confirmed (${zone}). Its follow-ups are scheduled again.`);
+}
+
+export async function skipFollowup(form: FormData) {
+  const db = await requireAdmin(true);
+  const id = uuid.safeParse(field(form, "id"));
+  if (!id.success) return go(followupsPage, "Invalid follow-up.", "error");
+  const { error } = await db.rpc("skip_followup", { target: id.data });
+  if (error) return go(followupsPage, "Could not skip it: " + rpcError(error.message), "error");
+  return go(followupsPage, "Follow-up skipped. This business will not be followed up again.");
+}
+
+export async function endFollowups(form: FormData) {
+  const db = await requireAdmin(true);
+  const id = uuid.safeParse(field(form, "business"));
+  if (!id.success) return go(followupsPage, "Invalid lead.", "error");
+  const { error } = await db.rpc("end_followups", { target_business: id.data });
+  if (error) return go(followupsPage, "Could not end the follow-ups: " + rpcError(error.message), "error");
+  return go(followupsPage, "Follow-ups ended for this business. It will not be followed up again.");
+}
+
+export async function moveFollowup(form: FormData) {
+  const db = await requireAdmin(true);
+  const id = uuid.safeParse(field(form, "id"));
+  const day = field(form, "day");
+  if (!id.success || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return go(followupsPage, "Pick a day.", "error");
+  const { error } = await db.rpc("move_followup", { target: id.data, day });
+  if (error) return go(followupsPage, "Not moved: " + rpcError(error.message), "error");
+  return go(followupsPage, "Follow-up moved to " + day + ".");
 }
 
 // ---------- Settings ----------
@@ -1003,7 +1064,8 @@ export async function sendBatch(): Promise<BatchResult> {
   const stopped = await checkUnsubscribesWhileSending(db, token);  // never email someone who just unsubscribed
   if (stopped) result.skipped.push({ name: `${stopped} address${stopped === 1 ? "" : "es"}`, reason: "unsubscribed by email; their emails were cancelled" });
   // One email per step; the page waits between steps so Gmail never sees a burst (bursts get HTTP 403 "slow down").
-  const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").order("approved_at").limit(1);
+  // First emails only: approved follow-ups go out automatically at their scheduled time (stage 4).
+  const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").eq("sequence_step", 0).order("approved_at").limit(1);
   for (const { id, to_email } of data ?? []) {
     const delivery = await deliver(db, id, settings, token);
     if (!delivery.failure) { result.done++; result.waitSeconds = sendGapSeconds; continue; }
