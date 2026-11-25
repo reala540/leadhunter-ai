@@ -28,6 +28,10 @@ def reset(conn):
     conn.execute("delete from public.messages where owner_id = %s", (OWNER,))
     conn.execute("delete from public.businesses where owner_id = %s", (OWNER,))
     conn.execute("delete from public.owner_settings where owner_id = %s", (OWNER,))
+    # The contact history is permanent; only on this throwaway test database are this owner's earlier test rows cleared.
+    conn.execute("alter table public.contact_history disable trigger contact_history_protect_rows")
+    conn.execute("delete from public.contact_history where owner_id = %s", (OWNER,))
+    conn.execute("alter table public.contact_history enable trigger contact_history_protect_rows")
     conn.execute("delete from public.profiles where id = %s", (OWNER,))
     conn.execute("delete from auth.users where id = %s", (OWNER,))
     conn.execute("insert into auth.users (id) values (%s)", (OWNER,))

@@ -74,7 +74,9 @@ const encodeHeader = (value: string) => /^[\x20-\x7e]*$/.test(value) ? headerVal
 export interface OutgoingEmail { from: string; fromName: string; to: string; subject: string; body: string; html?: string;
   // Extra headers (for example the app's own X-LeadHunter-Id label, so it can find the email in Gmail later). Optional:
   // emails without them are built exactly as before.
-  headers?: Record<string, string> }
+  headers?: Record<string, string>;
+  // Send as a reply in this Gmail conversation (follow-ups).
+  threadId?: string }
 
 const base64Lines = (text: string) => Buffer.from(text.replace(/\r?\n/g, "\r\n"), "utf8").toString("base64").replace(/.{76}/g, "$&\r\n");
 export function buildMime(email: OutgoingEmail) {
@@ -121,7 +123,8 @@ export async function findSentWithId(token: string, to: string, sinceMs: number,
 }
 
 export async function sendEmail(token: string, email: OutgoingEmail, request: typeof fetch = fetch) {
-  const sent = await gmailApi("messages/send", token, request, { method: "POST", body: JSON.stringify({ raw: buildMime(email) }) }) as { id?: string; threadId?: string };
+  const sent = await gmailApi("messages/send", token, request, { method: "POST",
+    body: JSON.stringify({ raw: buildMime(email), ...(email.threadId ? { threadId: email.threadId } : {}) }) }) as { id?: string; threadId?: string };
   if (!sent.id || !sent.threadId) throw new Error("Gmail did not confirm delivery");
   return { id: sent.id, threadId: sent.threadId };
 }

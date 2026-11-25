@@ -3,7 +3,7 @@ import { requireAdmin } from "../../lib/auth";
 import { Flash } from "../flash";
 import { Shell } from "../shell";
 import { Folded } from "../components/folded";
-import { confirmLeadLocation, endFollowups, moveFollowup, setFollowupsEnabled, skipFollowup } from "../workflow";
+import { confirmLeadLocation, endFollowups, moveFollowup, resolveFollowup, setFollowupsEnabled, setFollowupsSending, skipFollowup } from "../workflow";
 import subdivisionZones from "../../data/subdivision_zones.json";
 
 // The follow-up calendar. Shown in US Eastern time (with each business's own local time): Follow-up 1 is 7 days after
@@ -14,7 +14,7 @@ const zones = subdivisionZones as unknown as Record<string, { name: string; zone
 const statusLabels: Record<string, [string, string]> = {
   scheduled: ["Scheduled", ""], held: ["Held", "warn"], drafted: ["Draft: waiting for your approval", "warn"],
   approved: ["Approved: waits for its time", "good"], sending: ["Sending", "good"], sent: ["Sent", "good"],
-  skipped: ["Skipped", ""], cancelled: ["Cancelled", ""],
+  skipped: ["Skipped", ""], cancelled: ["Cancelled", ""], needs_decision: ["Needs your decision", "warn"],
 };
 const statuses = Object.keys(statusLabels);
 type Row = { id: string; step: number; status: string; reason: string | null; due_date: string | null; scheduled_date: string | null;
@@ -42,13 +42,16 @@ export default async function FollowUps({ searchParams }: { searchParams: Promis
   const to = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
   const columns = "id,step,status,reason,due_date,scheduled_date,window_start,time_zone,counted_from,history,business_id,message_id,businesses(name,city,region)";
 
-  const [settings, inMonth, held, counts, review] = await Promise.all([
-    db.from("owner_settings").select("followups_enabled,followups_start_at").maybeSingle(),
+  const [settings, inMonth, held, counts, review, decisions] = await Promise.all([
+    db.from("owner_settings").select("followups_enabled,followups_start_at,followups_sending").maybeSingle(),
     db.from("followups").select(columns).gte("scheduled_date", from).lte("scheduled_date", to).order("window_start").limit(1000),
     db.from("followups").select(columns).eq("status", "held").order("created_at").limit(500),
     Promise.all(statuses.map((value) => db.from("followups").select("id", { count: "exact", head: true }).eq("status", value))),
     db.from("businesses").select("id,name,city,region,subdivision_code,location_note").eq("location_status", "needs_review").order("name").limit(200),
+    db.from("followups").select(columns).eq("status", "needs_decision").order("updated_at").limit(50),
   ]);
+  const sending = (settings.data?.followups_sending ?? "dry_run") as "off" | "dry_run" | "live";
+  const decisionRows = (decisions.data ?? []) as unknown as Row[];
   const rows = ((inMonth.data ?? []) as unknown as Row[]).filter((row) => (etDay(row) ?? "").startsWith(month));
   const heldRows = (held.data ?? []) as unknown as Row[];
   const count = Object.fromEntries(statuses.map((value, index) => [value, counts[index].count ?? 0]));
@@ -94,7 +97,15 @@ export default async function FollowUps({ searchParams }: { searchParams: Promis
       <p className="text-sm">Follow-up 1 comes 7 days after the first email, Follow-up 2 one month after Follow-up 1 is sent; both on the business&apos;s next
         local working day (no weekends, public holidays or your quiet days), between 10:00 and 16:00 their time. They are prepared as drafts 3 days
         ahead for you to approve in <Link href="/outreach?status=draft">Emails → Drafts</Link>. A reply, unsubscribe, bounce or Do Not Contact cancels them.
-        After Follow-up 2 a business is never emailed again. <strong>Sending is not switched on yet</strong>: approved follow-ups wait.</p>
+        After Follow-up 2 a business is never emailed again.</p>
+      <form action={setFollowupsSending} className="flex flex-wrap items-center gap-2 text-sm">
+        <span>Sending:</span>
+        {([["off", "Off"], ["dry_run", "Dry run (nothing sent)"], ["live", "Live"]] as const).map(([value, label]) =>
+          <button key={value} name="mode" value={value} className={"small " + (sending === value ? "" : "secondary")} aria-pressed={sending === value}>{label}</button>)}
+      </form>
+      <p className="text-xs">{sending === "live" ? "Live: approved follow-ups go out automatically in each business's 10:00–16:00 window (no browser needed). Each is checked for a reply first."
+        : sending === "dry_run" ? "Dry run: at each follow-up's time the app does every check and records \u201cwould have been sent\u201d in its history; nothing is sent."
+        : "Off: approved follow-ups wait."}</p>
       <p className="flex flex-wrap gap-3 text-sm">{statuses.map((value) => <span key={value}><span className={"badge " + statusLabels[value][1]}>{statusLabels[value][0]}</span> {count[value]}</span>)}</p>
     </section>
 
@@ -114,6 +125,17 @@ export default async function FollowUps({ searchParams }: { searchParams: Promis
           </li>;
         })}</ul>
       </Folded>
+    </section>}
+
+    {decisionRows.length > 0 && <section className="notice space-y-2" role="alert">
+      <h2 className="text-base">Needs your decision ({decisionRows.length})</h2>
+      <p className="text-sm">The app could not record whether these were sent and could not find them in your Gmail Sent folder. They are never
+        resent automatically. Look in Gmail (Sent), then tell the app.</p>
+      <ul className="space-y-2 text-sm">{decisionRows.map((row) => <li key={row.id}><strong>{row.businesses?.name}</strong>: Follow-up {row.step}
+        <span className="actions mt-1">
+          <form action={resolveFollowup}><input type="hidden" name="id" value={row.id} /><input type="hidden" name="sent" value="yes" /><button className="small">It was sent</button></form>
+          <form action={resolveFollowup}><input type="hidden" name="id" value={row.id} /><input type="hidden" name="sent" value="no" /><button className="small secondary">It was not sent</button></form>
+        </span></li>)}</ul>
     </section>}
 
     {heldRows.length > 0 && <section className="panel space-y-2">

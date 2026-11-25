@@ -1,7 +1,8 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { decrypt } from "./crypto";
-import { accessToken, appIdHeader, findSentWithId, messageHeaders, sendEmail, threadState } from "./gmail";
+import { GmailError, accessToken, appIdHeader, findSentWithId, inboxUnsubscribes, isDailyLimit, isRateLimit, messageHeaders, sendEmail, threadState } from "./gmail";
+import { closingLine, complianceFooter, formatEmailBody, htmlEmail } from "./outreach";
 import { supabaseKey, supabaseUrl } from "./env";
 import { sendTelegram } from "./telegram";
 import { followUpDraft } from "./followups";
@@ -40,6 +41,7 @@ export async function runScheduledJob(cron: string, version: Version, source: "c
     return;
   }
   if ((data as { gmail_test_waiting?: boolean } | null)?.gmail_test_waiting) await gmailTest(db, key);
+  await sendDueFollowUps(db, key);
   await prepareFollowUps(db, key);
   console.log(JSON.stringify({ event: "scheduler_ran", cron, ms: Date.now() - started }));
 }
@@ -127,4 +129,138 @@ export async function prepareFollowUps(db: ReturnType<typeof jobClient>, key: st
     ].filter(Boolean).join("\n"));
   }
   return { prepared };
+}
+
+type DueFollowUp = { followup_id: string; message_id: string; step: number; to_email: string; subject: string; body: string;
+  unsubscribe_token: string; root_message_id: string; root_thread: string | null; root_gmail_message: string | null; website_verdict: string;
+  business_name: string; mode: "dry_run" | "live" | "off"; gmail_address: string | null; gmail_token: string | null;
+  sender_name: string; sender_business: string; postal_address: string };
+
+// Follow-ups, stage 4: sends approved follow-ups in their window (at most 2 per run). In dry-run mode it records what it
+// would send and sends nothing. A check that cannot be done postpones; an unknown result is never resent.
+export async function sendDueFollowUps(db: ReturnType<typeof jobClient>, key: string) {
+  const outcome = { sent: 0, dryRun: 0, postponed: 0, cancelled: 0, failed: 0, unresolved: 0 };
+  const { data, error } = await db.rpc("scheduler_followups_due", { scheduler_key: key });
+  if (error) { console.error(JSON.stringify({ event: "followups_due_failed", message: error.message })); return outcome; }
+  const due = (data ?? []) as DueFollowUp[];
+  const { data: open } = await db.rpc("scheduler_unresolved_followups", { scheduler_key: key });
+  const unresolved = (open ?? []) as { followup_id: string; to_email: string; label: string; claimed_at: string }[];
+  if (!due.length && !unresolved.length) return outcome;
+
+  const postpone = async (id: string, why: string) => {
+    outcome.postponed++;
+    await db.rpc("scheduler_postpone_followup", { scheduler_key: key, target: id, why });
+  };
+  // The Gmail login (the same for every follow-up of this run).
+  let token = "";
+  let gmailAddress = "";
+  try {
+    const { data: login } = await db.rpc("scheduler_gmail_login", { scheduler_key: key });
+    const settings = (login as { gmail_address: string | null; gmail_token: string | null }[] | null)?.[0];
+    if (!settings?.gmail_token || !settings.gmail_address) throw new Error("Gmail is not connected");
+    gmailAddress = settings.gmail_address;
+    token = await accessToken(decrypt(settings.gmail_token));
+  } catch (failure) {
+    const why = "the Gmail login could not be used (" + (failure instanceof Error ? failure.message : "unknown").slice(0, 80) + "); reconnect Gmail in Settings";
+    for (const item of due) await postpone(item.followup_id, why);
+    if (due.length) await sendTelegram("⚠️ Follow-ups postponed: " + why + ".");
+    return outcome;
+  }
+
+  // Results not recorded earlier: looked up in Sent by the app's label; never resent.
+  for (const item of unresolved) {
+    const claimed = Date.parse(item.claimed_at);
+    try {
+      const found = await findSentWithId(token, item.to_email, claimed - 5 * 60_000, item.label);
+      if (found.length) {
+        await db.rpc("scheduler_finish_followup", { scheduler_key: key, target: item.followup_id, result: "delivered", gmail_message: found[0], gmail_thread: null, failure: null });
+      } else if (Date.now() - claimed > 15 * 60_000) {
+        outcome.unresolved++;
+        await db.rpc("scheduler_followup_needs_decision", { scheduler_key: key, target: item.followup_id });
+        await sendTelegram(`⚠️ A follow-up to ${item.to_email} may or may not have been sent (its result was not recorded and it is not in Sent yet). `
+          + "It will not be resent automatically: check Gmail, then confirm it on the Follow-ups page.");
+      }
+    } catch { /* Gmail could not be read: try again next run */ }
+  }
+  if (!due.length) return outcome;
+
+  // Unsubscribe requests in the inbox (a failed check postpones: never assume nobody unsubscribed).
+  let optedOut: Set<string>;
+  try {
+    optedOut = new Set(await inboxUnsubscribes(token, Date.now() - 60 * 86_400_000, 1));
+  } catch {
+    for (const item of due) await postpone(item.followup_id, "Gmail could not be checked for unsubscribe requests");
+    return outcome;
+  }
+
+  for (const item of due) {
+    if (optedOut.has(item.to_email.toLowerCase())) {
+      await db.rpc("scheduler_record_thread_state", { scheduler_key: key, target_root: item.root_message_id, state: "unsubscribed" });
+      outcome.cancelled++;
+      continue;
+    }
+    // Their conversation: a reply, bounce or unsubscribe ends the follow-ups. A failed read postpones.
+    if (!item.root_thread) { await postpone(item.followup_id, "the first email's Gmail conversation is unknown"); continue; }
+    let state: string;
+    try {
+      state = await threadState(token, item.root_thread, gmailAddress);
+    } catch {
+      await postpone(item.followup_id, "Gmail could not be checked for a reply");
+      continue;
+    }
+    if (state !== "no_reply") {
+      await db.rpc("scheduler_record_thread_state", { scheduler_key: key, target_root: item.root_message_id, state });
+      outcome.cancelled++;
+      continue;
+    }
+    const { data: claim, error: claimError } = await db.rpc("scheduler_claim_followup", { scheduler_key: key, target: item.followup_id,
+      dry_run: item.mode !== "live" });
+    const decision = (claim as { outcome: string; label: string | null; detail: string | null }[] | null)?.[0];
+    if (claimError || !decision) { await postpone(item.followup_id, "the final check could not be done"); continue; }
+    if (decision.outcome === "dry_run") { outcome.dryRun++; continue; }
+    if (decision.outcome !== "claimed" || !decision.label) continue;
+
+    // Live: a reply in the first email's conversation, laid out and closed like every email, with the app's label.
+    let replyTo = "";
+    if (item.root_gmail_message) {
+      replyTo = (await messageHeaders(token, item.root_gmail_message, ["Message-ID"]).catch(() => ({} as Record<string, string>)))["Message-ID"] ?? "";
+    }
+    const sender = { senderName: item.sender_name, businessName: item.sender_business, postalAddress: item.postal_address };
+    const line = closingLine(item.website_verdict ?? "", item.message_id);
+    const body = formatEmailBody(item.body);
+    try {
+      const sent = await sendEmail(token, {
+        from: gmailAddress, fromName: item.sender_name + (item.sender_business ? " — " + item.sender_business : ""), to: item.to_email,
+        subject: item.subject, body: body + complianceFooter(sender, line),
+        html: htmlEmail(body, { ...sender, email: gmailAddress }, line), threadId: item.root_thread,
+        headers: { [appIdHeader]: decision.label, ...(replyTo ? { "In-Reply-To": replyTo, References: replyTo } : {}) },
+      });
+      const { error: finishError } = await db.rpc("scheduler_finish_followup", { scheduler_key: key, target: item.followup_id, result: "delivered",
+        gmail_message: sent.id, gmail_thread: sent.threadId, failure: null });
+      if (finishError) continue;  // recorded later from Sent by its label; never resent
+      outcome.sent++;
+    } catch (failure) {
+      const reason = (failure instanceof Error ? failure.message : "Delivery failed").slice(0, 300);
+      if (isRateLimit(failure) || isDailyLimit(failure)) {
+        await db.rpc("scheduler_finish_followup", { scheduler_key: key, target: item.followup_id, result: "retry", gmail_message: null, gmail_thread: null,
+          failure: "Gmail asked to slow down: " + reason });
+        outcome.postponed++;
+      } else if (failure instanceof GmailError && (failure.status === 401 || failure.status === 403)) {
+        // The login or a permission problem: nothing was sent. Back to approved, tried again later.
+        await db.rpc("scheduler_finish_followup", { scheduler_key: key, target: item.followup_id, result: "retry", gmail_message: null, gmail_thread: null,
+          failure: "Gmail login problem: " + reason });
+        outcome.postponed++;
+        await sendTelegram("⚠️ A follow-up could not be sent because of a Gmail login problem. Reconnect Gmail in Settings.");
+      } else if (failure instanceof GmailError && failure.status >= 400 && failure.status < 500) {
+        // Gmail clearly refused it (nothing was sent): recorded, not retried.
+        await db.rpc("scheduler_finish_followup", { scheduler_key: key, target: item.followup_id, result: "failed", gmail_message: null, gmail_thread: null, failure: reason });
+        outcome.failed++;
+        await sendTelegram(`⚠️ Gmail refused a follow-up to ${item.business_name}: ${reason}`);
+      }
+      // Anything else (connection cut, timeout): the result is unknown, so it stays "sending" and is looked up in Sent
+      // on the next run by its label. It is never sent again automatically.
+    }
+  }
+  if (outcome.sent) await sendTelegram(`📨 ${outcome.sent} follow-up${outcome.sent === 1 ? "" : "s"} sent.`);
+  return outcome;
 }

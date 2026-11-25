@@ -24,6 +24,7 @@ function fakeServices(options: { waiting: boolean; sendFails?: boolean; dropLabe
     }
     if (url.endsWith("/rpc/scheduler_gmail_test_finish")) return json(null);
     if (url.endsWith("/rpc/scheduler_followups_to_prepare")) return json(options.followups ?? []);
+    if (url.endsWith("/rpc/scheduler_followups_due") || url.endsWith("/rpc/scheduler_unresolved_followups")) return json([]);
     if (url.endsWith("/rpc/scheduler_save_followup_draft")) return json(true);
     if (url.endsWith("/rpc/scheduler_followups_summary")) return json(null);
     if (url.startsWith("https://oauth2.googleapis.com/token")) return json({ access_token: "access", expires_in: 3600 });
@@ -63,7 +64,8 @@ test("a run without a waiting test records a heartbeat and only prepares follow-
   const services = fakeServices({ waiting: false });
   await withFetch(services.fake, () => runScheduledJob("*/15 * * * *", { id: "abcdef123456", timestamp: "2026-11-24T10:00:00Z" }));
   assert.deepEqual(services.calls.map((call) => new URL(call.url).pathname), ["/rest/v1/rpc/scheduler_heartbeat",
-    "/rest/v1/rpc/scheduler_followups_to_prepare", "/rest/v1/rpc/scheduler_followups_summary"], "no Gmail, no sending");
+    "/rest/v1/rpc/scheduler_followups_due", "/rest/v1/rpc/scheduler_unresolved_followups",
+    "/rest/v1/rpc/scheduler_followups_to_prepare", "/rest/v1/rpc/scheduler_followups_summary"], "nothing due: no Gmail, no sending");
   const beat = services.calls[0].body as { scheduler_key: string; version: string; source: string };
   assert.equal(beat.scheduler_key, schedulerKey());
   assert.equal(beat.source, "cloudflare");

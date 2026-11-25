@@ -585,6 +585,28 @@ export async function endFollowups(form: FormData) {
   return go(followupsPage, "Follow-ups ended for this business. It will not be followed up again.");
 }
 
+export async function setFollowupsSending(form: FormData) {
+  const db = await requireAdmin(true);
+  const mode = field(form, "mode");
+  if (!["off", "dry_run", "live"].includes(mode)) return go(followupsPage, "Unknown sending mode.", "error");
+  const { error } = await db.rpc("set_followups_sending", { mode });
+  if (error) return go(followupsPage, "Could not change sending: " + rpcError(error.message), "error");
+  return go(followupsPage, mode === "live" ? "Follow-up sending is live: approved follow-ups now go out automatically in each business's 10:00–16:00 window."
+    : mode === "dry_run" ? "Dry run: approved follow-ups are checked at their time and recorded as \u201cwould have been sent\u201d; nothing is sent."
+    : "Follow-up sending is off: approved follow-ups wait.");
+}
+
+// You checked Gmail for a follow-up whose result was not recorded.
+export async function resolveFollowup(form: FormData) {
+  const db = await requireAdmin(true);
+  const id = uuid.safeParse(field(form, "id"));
+  if (!id.success) return go(followupsPage, "Invalid follow-up.", "error");
+  const wasSent = field(form, "sent") === "yes";
+  const { error } = await db.rpc("resolve_followup", { target: id.data, was_sent: wasSent });
+  if (error) return go(followupsPage, "Could not record it: " + rpcError(error.message), "error");
+  return go(followupsPage, wasSent ? "Recorded as sent." : "Recorded as not sent: it goes out on its next sending day.");
+}
+
 export async function moveFollowup(form: FormData) {
   const db = await requireAdmin(true);
   const id = uuid.safeParse(field(form, "id"));

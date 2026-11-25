@@ -168,7 +168,7 @@ class LifecycleTest(unittest.TestCase):
             as_owner(conn)
             with self.assertRaises(psycopg.Error) as refused:
                 conn.execute("select * from public.claim_message(%s)", (draft,))
-            self.assertIn("not sent yet", str(refused.exception))
+            self.assertIn("sent automatically at their scheduled time", str(refused.exception), "never through the manual send step")
             as_owner(conn, False)
 
             # Follow-up 1 sent (simulated) -> Follow-up 2 created, counted from that send; Follow-up 2 sent -> closed for good.
@@ -264,3 +264,118 @@ class SchedulerJobTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SendingTest(unittest.TestCase):
+    """Stage 4: the locked claim, dry run, missed windows, unknown results and the daily-limit reservation."""
+
+    def setup(self, conn, mode="live"):
+        import threading  # noqa: F401
+        fx = Fixture(conn)
+        as_owner(conn)
+        conn.execute("select public.scheduler_register(%s)", (hashlib.sha256(KEY.encode()).hexdigest(),))
+        as_owner(conn, False)
+        fx.enable()
+        conn.execute("update public.owner_settings set followups_sending = %s, daily_limit = 50 where owner_id = %s", (mode, OWNER))
+        lead = fx.business("Send Shop " + mode, zone="America/Chicago")
+        root = fx.message(lead, f"send-{mode}@shop.example", status="sent")
+        target = conn.execute("select id from public.followups where root_message_id = %s and step = 1", (root,)).fetchone()[0]
+        draft = fx.message(lead, f"send-{mode}@shop.example", step=1, parent=root)
+        conn.execute("update public.followups set status = 'drafted', message_id = %s where id = %s", (draft, target))
+        conn.execute("update public.messages set status = 'approved' where id = %s", (draft,))
+        # Its sending window is open now.
+        conn.execute("update public.followups set window_start = now() - interval '1 minute', window_end = now() + interval '1 hour', "
+                     "scheduled_date = (now() at time zone 'America/Chicago')::date where id = %s", (target,))
+        return fx, lead, root, target, draft
+
+    def claim(self, conn, target, dry_run=False):
+        return conn.execute("select outcome, label, detail from public.scheduler_claim_followup(%s, %s, %s)", (KEY, target, dry_run)).fetchone()
+
+    def test_dry_run_records_once_and_sends_nothing(self):
+        with connect() as conn:
+            fx, lead, root, target, draft = self.setup(conn, "dry_run")
+            self.assertEqual([r[0] for r in conn.execute("select followup_id from public.scheduler_followups_due(%s)", (KEY,)).fetchall()], [target])
+            self.assertEqual(self.claim(conn, target, True)[0], "dry_run")
+            self.assertEqual(self.claim(conn, target, True)[0], "dry_run")
+            history = conn.execute("select history from public.followups where id = %s", (target,)).fetchone()[0]
+            self.assertEqual(sum(1 for e in history if e["event"] == "dry run"), 1, "recorded once per day, not every 15 minutes")
+            self.assertEqual(conn.execute("select status from public.messages where id = %s", (draft,)).fetchone()[0], "approved", "nothing sent")
+
+    def test_claimed_exactly_once_then_recorded(self):
+        import threading
+        with connect() as conn:
+            fx, lead, root, target, draft = self.setup(conn)
+            results, barrier = [], threading.Barrier(2)
+
+            def run():
+                with connect() as other:
+                    barrier.wait()
+                    results.append(other.execute("select outcome from public.scheduler_claim_followup(%s, %s, false)", (KEY, target)).fetchone()[0])
+
+            threads = [threading.Thread(target=run) for _ in range(2)]
+            for t in threads: t.start()
+            for t in threads: t.join()
+            self.assertEqual(sorted(results), ["claimed", "skip"], "two runs at once: one sends")
+            label = conn.execute("select app_label from public.messages where id = %s", (draft,)).fetchone()[0]
+            self.assertTrue(label.startswith("fu-"))
+            conn.execute("select public.scheduler_finish_followup(%s, %s, 'delivered', 'g1', 't1', null)", (KEY, target))
+            self.assertEqual(conn.execute("select status from public.followups where id = %s", (target,)).fetchone()[0], "sent")
+            self.assertEqual(conn.execute("select status from public.followups where root_message_id = %s and step = 2", (root,)).fetchone()[0], "scheduled",
+                             "Follow-up 2 is planned from Follow-up 1's actual send")
+            self.assertEqual(conn.execute("select emails_sent from public.contact_history where owner_id = %s and email = 'send-live@shop.example'",
+                                          (OWNER,)).fetchone()[0], 2)
+
+    def test_reply_limit_and_window_are_respected(self):
+        with connect() as conn:
+            fx, lead, root, target, draft = self.setup(conn)
+            conn.execute("update public.owner_settings set daily_limit = 1 where owner_id = %s", (OWNER,))
+            outcome = self.claim(conn, target)
+            self.assertEqual(outcome[:1] + (outcome[2],), ("skip", "daily limit reached"))
+            moved = conn.execute("select scheduled_date > (now() at time zone 'America/Chicago')::date, reason from public.followups where id = %s",
+                                 (target,)).fetchone()
+            self.assertTrue(moved[0])
+            self.assertIn("Daily sending limit", moved[1])
+            # Outside its window: not sent.
+            conn.execute("update public.owner_settings set daily_limit = 50 where owner_id = %s", (OWNER,))
+            self.assertEqual(self.claim(conn, target)[2], "outside its sending window")
+            # A reply found at the last moment cancels it.
+            conn.execute("update public.followups set window_start = now() - interval '1 minute', window_end = now() + interval '1 hour' where id = %s", (target,))
+            conn.execute("select public.scheduler_record_thread_state(%s, %s, 'replied')", (KEY, root))
+            self.assertEqual(conn.execute("select status, reason from public.followups where id = %s", (target,)).fetchone(), ("cancelled", "They replied"))
+
+    def test_missed_window_moves_and_unknown_result_waits_for_you(self):
+        with connect() as conn:
+            fx, lead, root, target, draft = self.setup(conn)
+            conn.execute("update public.followups set window_start = now() - interval '7 hours', window_end = now() - interval '1 hour' where id = %s", (target,))
+            conn.execute("select * from public.scheduler_followups_due(%s)", (KEY,)).fetchall()
+            row = conn.execute("select window_start > now(), reason from public.followups where id = %s", (target,)).fetchone()
+            self.assertTrue(row[0], "moved to its next sending day, never sent late")
+            self.assertIn("Missed its sending window", row[1])
+            # Claimed, then the result is unknown: listed after 2 minutes, then waits for your decision.
+            conn.execute("update public.followups set window_start = now() - interval '1 minute', window_end = now() + interval '1 hour' where id = %s", (target,))
+            self.assertEqual(self.claim(conn, target)[0], "claimed")
+            conn.execute("update public.followups set updated_at = now() - interval '20 minutes' where id = %s", (target,))
+            self.assertEqual([r[0] for r in conn.execute("select followup_id from public.scheduler_unresolved_followups(%s)", (KEY,)).fetchall()], [target])
+            conn.execute("select public.scheduler_followup_needs_decision(%s, %s)", (KEY, target))
+            self.assertEqual(conn.execute("select status from public.followups where id = %s", (target,)).fetchone()[0], "needs_decision")
+            self.assertEqual(self.claim(conn, target)[0], "skip", "never resent while it waits for you")
+            as_owner(conn)
+            conn.execute("select public.resolve_followup(%s, false)", (target,))
+            as_owner(conn, False)
+            self.assertEqual(conn.execute("select f.status, m.status from public.followups f join public.messages m on m.id = f.message_id where f.id = %s",
+                                          (target,)).fetchone(), ("approved", "approved"))
+
+    def test_first_emails_leave_room_for_followups_due_today(self):
+        import psycopg
+        with connect() as conn:
+            fx, lead, root, target, draft = self.setup(conn)
+            sent = conn.execute("select count(*) from public.messages where owner_id = %s and status in ('sending', 'sent')", (OWNER,)).fetchone()[0]
+            conn.execute("update public.owner_settings set daily_limit = %s where owner_id = %s", (sent + 1, OWNER))
+            other = fx.business("First Email Shop")
+            first = fx.message(other, "first@email.example", status="approved")
+            as_owner(conn)
+            with self.assertRaises(psycopg.Error) as refused:
+                conn.execute("select * from public.claim_message(%s)", (first,))
+            as_owner(conn, False)
+            self.assertIn("kept for follow-ups", str(refused.exception))
+            self.assertEqual(self.claim(conn, target)[0], "claimed", "the follow-up gets its slot")
