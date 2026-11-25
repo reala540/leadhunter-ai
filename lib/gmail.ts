@@ -20,9 +20,25 @@ async function tokenRequest(params: Record<string, string>, request: typeof fetc
     body: new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID ?? "", client_secret: process.env.GOOGLE_CLIENT_SECRET ?? "", ...params }),
     signal: AbortSignal.timeout(10_000), redirect: "manual", cache: "no-store",
   });
-  const json = await response.json().catch(() => ({})) as { access_token?: string; refresh_token?: string; error?: string };
-  if (!response.ok || !json.access_token) throw new Error("Google token request failed: " + (json.error ?? response.status));
+  const json = await response.json().catch(() => ({})) as { access_token?: string; refresh_token?: string; error?: string; expires_in?: number };
+  if (!response.ok || !json.access_token) throw new GoogleTokenError(json.error ?? "http_" + response.status, response.status);
   return json;
+}
+
+// Why Google did not hand out an access pass. Only "invalid_grant" means the Gmail connection itself is no longer valid
+// (revoked, expired, or the Google password changed): everything else is temporary or a setup problem.
+export class GoogleTokenError extends Error {
+  constructor(readonly code: string, readonly status: number) { super("Google token request failed: " + code); }
+}
+export function tokenProblem(error: unknown): { kind: "revoked" | "setup" | "temporary"; message: string } {
+  if (error instanceof GoogleTokenError && error.code === "invalid_grant") {
+    return { kind: "revoked", message: "Google says the Gmail connection is no longer valid (revoked or expired). Reconnect Gmail in Settings." };
+  }
+  if (error instanceof GoogleTokenError && ["invalid_client", "unauthorized_client"].includes(error.code)) {
+    return { kind: "setup", message: `Google did not accept the app's sign-in settings (${error.code}). Check GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Cloudflare.` };
+  }
+  const detail = error instanceof GoogleTokenError ? error.code : error instanceof Error ? error.name : "unknown";
+  return { kind: "temporary", message: `Google could not be reached just now (${detail}). Your Gmail connection is fine: try again in a minute.` };
 }
 
 export async function exchangeCode(code: string, redirectUri: string, request: typeof fetch = fetch) {
@@ -34,7 +50,21 @@ export async function exchangeCode(code: string, redirectUri: string, request: t
 }
 
 export async function accessToken(refreshToken: string, request: typeof fetch = fetch) {
-  return (await tokenRequest({ refresh_token: refreshToken, grant_type: "refresh_token" }, request)).access_token!;
+  return (await accessTokenWithExpiry(refreshToken, request)).token;
+}
+
+// An access pass and when it expires. A temporary failure (network, Google busy) is retried once after a short pause;
+// a revoked connection or a setup problem is not.
+export async function accessTokenWithExpiry(refreshToken: string, request: typeof fetch = fetch, pauseMs = 1500) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const json = await tokenRequest({ refresh_token: refreshToken, grant_type: "refresh_token" }, request);
+      return { token: json.access_token!, expiresAt: new Date(Date.now() + (json.expires_in ?? 3600) * 1000) };
+    } catch (error) {
+      if (attempt >= 1 || tokenProblem(error).kind !== "temporary") throw error;
+      await new Promise((resolve) => setTimeout(resolve, pauseMs));
+    }
+  }
 }
 
 async function gmailApi(path: string, token: string, request: typeof fetch, init?: RequestInit) {

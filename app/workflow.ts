@@ -6,9 +6,9 @@ import { redirect } from "next/navigation";
 import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import { z } from "zod";
 import { requireAdmin } from "../lib/auth";
-import { decrypt } from "../lib/crypto";
+import { decrypt, encrypt } from "../lib/crypto";
 import { checkEligibility } from "../lib/eligibility";
-import { accessToken, inboxUnsubscribes, isDailyLimit, isRateLimit, sendEmail, threadStates } from "../lib/gmail";
+import { GmailError, accessTokenWithExpiry, inboxUnsubscribes, isDailyLimit, isRateLimit, sendEmail, threadStates, tokenProblem } from "../lib/gmail";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
 import { closingLine, complianceFooter, formatEmailBody, generateDraft, htmlEmail } from "../lib/outreach";
 import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
@@ -268,8 +268,10 @@ async function outreachConflict(db: Db, businessId: string, email: string, stage
 }
 
 async function senderSettings(db: Db) {
-  const { data } = await db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address,gmail_token").maybeSingle();
-  return data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, gmail_address: null, gmail_token: null };
+  const { data } = await db.from("owner_settings")
+    .select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address,gmail_token,gmail_access_token,gmail_access_expires_at").maybeSingle();
+  return data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, gmail_address: null, gmail_token: null,
+    gmail_access_token: null, gmail_access_expires_at: null };
 }
 
 async function eligibilityFor(db: Db, businessId: string, email: string, confirmedPublication: boolean, messageId?: string) {
@@ -436,6 +438,12 @@ async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof s
       await db.rpc("release_message", { message_id: id, failure: reason });
       return { failure: reason, hold: isDailyLimit(failure) ? "daily" : "wait" };
     }
+    // The access pass was withdrawn (401): nothing was sent. Back in the queue, and a new pass is fetched next step.
+    if (failure instanceof GmailError && failure.status === 401) {
+      await db.rpc("release_message", { message_id: id, failure: reason });
+      await forgetAccessPass(db);
+      return { failure: "Gmail asked for a fresh sign-in; the email is still queued and goes out on the next step.", hold: "wait" };
+    }
     const { error: recordError } = await db.rpc("finish_message", { message_id: id, delivered: false, gmail_message: null, gmail_thread: null, failure: reason });
     return { failure: recordError ? "Gmail reported a failure and its status could not be saved. Check the message before sending again." : reason };
   }
@@ -448,11 +456,25 @@ async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof s
 async function gmailSession(db: Db) {
   const settings = await senderSettings(db);
   if (!settings.gmail_token || !settings.gmail_address) return go("/outreach", "Connect Gmail in Settings before sending.", "error");
-  try {
-    return { settings, token: await accessToken(decrypt(settings.gmail_token)) };
-  } catch {
-    return go("/outreach", "Gmail authorization expired. Reconnect Gmail in Settings.", "error");
+  // Reuse the access pass while it has at least 2 minutes left (Google issues them for about an hour).
+  if (settings.gmail_access_token && settings.gmail_access_expires_at && Date.parse(settings.gmail_access_expires_at) > Date.now() + 120_000) {
+    try { return { settings, token: decrypt(settings.gmail_access_token) }; } catch { /* unreadable: get a new one below */ }
   }
+  try {
+    const fresh = await accessTokenWithExpiry(decrypt(settings.gmail_token));
+    await db.from("owner_settings").update({ gmail_access_token: encrypt(fresh.token), gmail_access_expires_at: fresh.expiresAt.toISOString() })
+      .eq("owner_id", owner());
+    return { settings, token: fresh.token };
+  } catch (error) {
+    // Only a real "invalid_grant" from Google asks you to reconnect; anything else is temporary.
+    return go("/outreach", tokenProblem(error).message, "error");
+  }
+}
+
+// Gmail no longer accepts the saved access pass (it can be withdrawn before it expires): forget it so the next step
+// asks Google for a new one.
+async function forgetAccessPass(db: Db) {
+  await db.from("owner_settings").update({ gmail_access_token: null, gmail_access_expires_at: null }).eq("owner_id", owner());
 }
 
 // While sending, the inbox is checked for "Unsubscribe" replies at most every 10 minutes (and at the start of a run when
@@ -650,7 +672,7 @@ export async function saveDailyLimit(form: FormData) {
 
 export async function disconnectGmail() {
   const db = await requireAdmin(true);
-  await db.from("owner_settings").update({ gmail_address: null, gmail_token: null }).eq("owner_id", owner());
+  await db.from("owner_settings").update({ gmail_address: null, gmail_token: null, gmail_access_token: null, gmail_access_expires_at: null }).eq("owner_id", owner());
   return go("/settings", "Gmail disconnected. You can also revoke access at myaccount.google.com/permissions.");
 }
 

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { decrypt } from "./crypto";
-import { GmailError, accessToken, appIdHeader, findSentWithId, inboxUnsubscribes, isDailyLimit, isRateLimit, messageHeaders, sendEmail, threadState } from "./gmail";
+import { GmailError, accessToken, appIdHeader, tokenProblem, findSentWithId, inboxUnsubscribes, isDailyLimit, isRateLimit, messageHeaders, sendEmail, threadState } from "./gmail";
 import { closingLine, complianceFooter, formatEmailBody, htmlEmail } from "./outreach";
 import { supabaseKey, supabaseUrl } from "./env";
 import { sendTelegram } from "./telegram";
@@ -161,7 +161,7 @@ export async function sendDueFollowUps(db: ReturnType<typeof jobClient>, key: st
     gmailAddress = settings.gmail_address;
     token = await accessToken(decrypt(settings.gmail_token));
   } catch (failure) {
-    const why = "the Gmail login could not be used (" + (failure instanceof Error ? failure.message : "unknown").slice(0, 80) + "); reconnect Gmail in Settings";
+    const why = tokenProblem(failure).message;
     for (const item of due) await postpone(item.followup_id, why);
     if (due.length) await sendTelegram("⚠️ Follow-ups postponed: " + why + ".");
     return outcome;
