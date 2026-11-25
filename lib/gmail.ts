@@ -37,7 +37,9 @@ export function tokenProblem(error: unknown): { kind: "revoked" | "setup" | "tem
   if (error instanceof GoogleTokenError && ["invalid_client", "unauthorized_client"].includes(error.code)) {
     return { kind: "setup", message: `Google did not accept the app's sign-in settings (${error.code}). Check GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Cloudflare.` };
   }
-  const detail = error instanceof GoogleTokenError ? error.code : error instanceof Error ? error.name : "unknown";
+  // The real reason, shortened (never a secret: token requests and decryption errors do not include one).
+  const detail = error instanceof GoogleTokenError ? error.code
+    : error instanceof Error ? `${error.name}: ${error.message}`.replace(/\s+/g, " ").slice(0, 140) : "unknown";
   return { kind: "temporary", message: `Google could not be reached just now (${detail}). Your Gmail connection is fine: try again in a minute.` };
 }
 
