@@ -338,6 +338,7 @@ export async function createDraft(form: FormData) {
   if ("blocked" in draft) return go("/leads/" + id.data, "Not drafted: " + draft.blocked + ".", "error");
   const { data, error } = await db.from("messages").insert({ owner_id: owner(), business_id: id.data, to_email: email.data,
     subject: draft.subject, body: draft.body, generated_by: draft.generatedBy }).select("id").single();
+  if (error?.code === "23505") return go("/leads/" + id.data, "Not drafted: this business already has an email (see Outreach).", "error");
   if (error || !data) return go("/leads/" + id.data, "Could not save the draft.", "error");
   return go("/outreach?message=" + data.id, (draft.generatedBy === "ai" ? "AI draft created. Review it before approving." : "Draft created from the template. Review it before approving."));
 }
@@ -1087,7 +1088,7 @@ export async function draftBatch(ids: string[]): Promise<BatchResult> {
     if ("blocked" in draft) { result.skipped.push({ name, reason: draft.blocked }); continue; }
     const { error } = await db.from("messages").insert({ owner_id: owner(), business_id: id, to_email: email,
       subject: draft.subject, body: draft.body, generated_by: draft.generatedBy });
-    if (error) result.skipped.push({ name, reason: "could not save the draft" });
+    if (error) result.skipped.push({ name, reason: error.code === "23505" ? "already has an email" : "could not save the draft" });
     else result.done++;
   }
   return result;

@@ -195,5 +195,38 @@ class DailyLimitTest(unittest.TestCase):
             self.assertIn("Daily sending limit reached", refusals[0])
 
 
+class OneOpenEmailTest(unittest.TestCase):
+    """Two drafting tasks saving a draft for the same business at the same moment: exactly one is kept."""
+
+    def test_a_business_gets_one_open_first_email(self):
+        import psycopg
+        with connect() as conn:
+            reset(conn)
+            business = conn.execute("""insert into public.businesses (owner_id, identity, name, country, region, city, category, address, website_status)
+                values (%s, %s, 'Ace Barber', 'US', 'Texas', 'Dallas', 'barber', '', 'unknown') returning id""", (OWNER, "f" * 64)).fetchone()[0]
+            for round_number in range(10):
+                conn.execute("delete from public.messages where owner_id = %s", (OWNER,))
+                outcomes, barrier = [], threading.Barrier(2)
+
+                def save_draft():
+                    with connect() as drafter:
+                        barrier.wait()
+                        try:
+                            drafter.execute("""insert into public.messages (owner_id, business_id, to_email, subject, body, generated_by)
+                                values (%s, %s, 'ace@example.org', 'Hi', 'Body text long enough', 'ai')""", (OWNER, business))
+                            outcomes.append("saved")
+                        except psycopg.errors.UniqueViolation:
+                            outcomes.append("refused")
+
+                threads = [threading.Thread(target=save_draft) for _ in range(2)]
+                for thread in threads: thread.start()
+                for thread in threads: thread.join()
+                self.assertEqual(sorted(outcomes), ["refused", "saved"], f"round {round_number}")
+            # Once the email is sent (or the draft cancelled), the history stays and no open copy blocks anything.
+            conn.execute("update public.messages set status = 'cancelled' where owner_id = %s", (OWNER,))
+            conn.execute("""insert into public.messages (owner_id, business_id, to_email, subject, body, generated_by)
+                values (%s, %s, 'ace@example.org', 'Hi', 'Body text long enough', 'ai')""", (OWNER, business))
+
+
 if __name__ == "__main__":
     unittest.main()
