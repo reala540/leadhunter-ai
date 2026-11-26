@@ -21,6 +21,12 @@ export async function proxy(request: NextRequest) {
       },
     },
   });
+  // The sign-in keeper (one request at a time, from one tab) renews the sign-in 15 minutes before it runs out, so the
+  // other requests never meet an expired sign-in together; several renewing at once is what signed you out.
+  if (request.nextUrl.pathname === "/api/session") {
+    const { data: { session } } = await db.auth.getSession();
+    if (session?.expires_at && session.expires_at * 1000 - Date.now() < 15 * 60_000) await db.auth.refreshSession();
+  }
   const { data: { user } } = await db.auth.getUser();
   if (!user || user.id !== adminId()) {
     const denied = NextResponse.redirect(new URL("/login", request.url));

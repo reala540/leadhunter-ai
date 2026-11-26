@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { keepSession } from "./session-keeper";
 import { approveBatch, draftBatch, regenerateBatch, replyBatch, sendBatch, type BatchResult } from "../workflow";
 
 // Bulk jobs (drafting, approving, regenerating, sending) run here, in the app's frame, which stays loaded while you
@@ -120,6 +121,7 @@ export function JobProvider({ children }: { children: React.ReactNode }) {
         if (job.ids && !step.length) { update(kind, { ...job, state: "finished", waitUntil: undefined }); break; }
         let result: BatchResult;
         try {
+          await keepSession();
           result = await actions[kind](step);
         } catch (error) {
           if (leaving.current) return;
@@ -205,7 +207,7 @@ export function JobProvider({ children }: { children: React.ReactNode }) {
         });
         // Refresh this tab's page only when the work moved on (not on every "still working" signal).
         const progress = theirs?.job ? `${theirs.job.state}:${theirs.job.position}:${theirs.job.done}` : "";
-        if (progress && progress !== seenProgress.current[liveKind]) { seenProgress.current[liveKind] = progress; router.refresh(); }
+        if (progress && progress !== seenProgress.current[liveKind]) { seenProgress.current[liveKind] = progress; void keepSession().then(() => router.refresh()); }
         return;
       }
       const cancelKind = kindOf(event.key, "leadhunter:job-cancel:");
