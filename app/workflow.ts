@@ -274,7 +274,9 @@ async function senderSettings(db: Db) {
     gmail_access_token: null, gmail_access_expires_at: null };
 }
 
-async function eligibilityFor(db: Db, businessId: string, email: string, confirmedPublication: boolean, messageId?: string) {
+// confirmedCorporate: you confirmed in bulk that UK businesses are limited companies (a lead you marked as a sole
+// trader or partnership stays blocked).
+async function eligibilityFor(db: Db, businessId: string, email: string, confirmedPublication: boolean, messageId?: string, confirmedCorporate = false) {
   const [business, contact, suppression, settings] = await Promise.all([
     db.from("businesses").select("country,review_status,website_verdict,entity_type").eq("id", businessId).single(),
     db.from("business_contacts").select("status,source,no_marketing_notice").eq("business_id", businessId).eq("kind", "email").eq("value", email).maybeSingle(),
@@ -285,7 +287,7 @@ async function eligibilityFor(db: Db, businessId: string, email: string, confirm
   const [official, duplicate] = await Promise.all([confirmedWebsite(db, businessId), outreachConflict(db, businessId, email, "approve", messageId)]);
   const result = checkEligibility({ confirmedWebsite: official,
     country: business.data.country, reviewStatus: business.data.review_status, websiteVerdict: business.data.website_verdict,
-    entityType: business.data.entity_type,
+    entityType: confirmedCorporate && business.data.entity_type === "unknown" ? "corporate" : business.data.entity_type,
     contact: contact.data ? { status: contact.data.status, source: contact.data.source, noMarketingNotice: contact.data.no_marketing_notice } : null,
     suppressed: Boolean(suppression.data), confirmedPublication,
     sender: { senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address },
@@ -1098,14 +1100,14 @@ export async function approveBatch(ids: string[]): Promise<BatchResult> {
   return approveDrafts(ids, false);
 }
 
-// "Confirm & approve all Canada/Australia drafts": you confirmed, for all of them at once, that each address is
-// published by the business with no "no marketing" note. Only Canada/Australia drafts; every other check still applies
-// (suppression list, duplicates, an address the business's own site does not publish, a "no marketing" notice found).
-export async function approvePublishedBatch(ids: string[]): Promise<BatchResult> {
+// "Confirm & approve all drafts": one tick confirms what the law needs where you cannot check it automatically: in
+// Canada/Australia each address is published by the business with no "no marketing" note; in the UK each business is a
+// limited company (Ltd, PLC, LLP). Every other check still applies to each draft.
+export async function approveConfirmedBatch(ids: string[]): Promise<BatchResult> {
   return approveDrafts(ids, true);
 }
 
-async function approveDrafts(ids: string[], confirmedPublished: boolean): Promise<BatchResult> {
+async function approveDrafts(ids: string[], confirmed: boolean): Promise<BatchResult> {
   const db = await requireAdmin(true);
   const result: BatchResult = { done: 0, skipped: [] };
   for (const id of batchIds(ids, approveStepSize)) {
@@ -1114,12 +1116,11 @@ async function approveDrafts(ids: string[], confirmedPublished: boolean): Promis
     const name = business?.name ?? message?.to_email ?? "Unknown message";
     if (!message || message.status !== "draft") { result.skipped.push({ name, reason: "not a draft" }); continue; }
     const published = Boolean(business && ["CA", "AU"].includes(business.country));
-    if (published && !confirmedPublished) { result.skipped.push({ name, reason: "Canada/Australia: use \"Confirm & approve all Canada/Australia drafts\", or open it and confirm the address is published" }); continue; }
-    if (!published && confirmedPublished) { result.skipped.push({ name, reason: "not a Canada/Australia draft" }); continue; }
-    const eligibility = await eligibilityFor(db, message.business_id, message.to_email, confirmedPublished, id);
+    if (published && !confirmed) { result.skipped.push({ name, reason: "Canada/Australia: use \"Confirm & approve all drafts\", or open it and confirm the address is published" }); continue; }
+    const eligibility = await eligibilityFor(db, message.business_id, message.to_email, confirmed && published, id, confirmed);
     if (!eligibility.eligible) { result.skipped.push({ name, reason: eligibility.blockers.join(" ") }); continue; }
     const { error } = await db.from("messages").update({ status: "approved",
-      eligibility: { ...eligibility, checked_at: new Date().toISOString(), ...(confirmedPublished ? { publication_confirmed: "in bulk" } : {}) } })
+      eligibility: { ...eligibility, checked_at: new Date().toISOString(), ...(confirmed ? { confirmed_in_bulk: business?.country === "GB" ? "limited company" : published ? "address published" : true } : {}) } })
       .eq("id", id).eq("status", "draft");
     if (error) result.skipped.push({ name, reason: "could not approve" });
     else result.done++;

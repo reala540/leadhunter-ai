@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { keepSession } from "./session-keeper";
-import { approveBatch, approvePublishedBatch, draftBatch, regenerateBatch, replyBatch, sendBatch, type BatchResult } from "../workflow";
+import { approveBatch, approveConfirmedBatch, draftBatch, regenerateBatch, replyBatch, sendBatch, type BatchResult } from "../workflow";
 
 // Bulk jobs (drafting, approving, regenerating, sending) run here, in the app's frame, which stays loaded while you
 // move between pages: a job keeps going when you open another page, shows its progress at the bottom of every page and
@@ -14,10 +14,10 @@ import { approveBatch, approvePublishedBatch, draftBatch, regenerateBatch, reply
 // Other tabs of the app show the same panels (with a working Cancel): the tab doing the work shares its progress
 // through the browser's storage for this site, every 3 seconds while it works.
 
-export type JobKind = "draft" | "approve" | "approve_published" | "regenerate" | "send" | "replies";
-const kinds: JobKind[] = ["draft", "approve", "approve_published", "regenerate", "send", "replies"];
+export type JobKind = "draft" | "approve" | "approve_confirmed" | "regenerate" | "send" | "replies";
+const kinds: JobKind[] = ["draft", "approve", "approve_confirmed", "regenerate", "send", "replies"];
 const actions: Record<JobKind, (ids: string[]) => Promise<BatchResult>> = {
-  draft: draftBatch, approve: approveBatch, approve_published: approvePublishedBatch, regenerate: regenerateBatch, send: sendBatch, replies: replyBatch,
+  draft: draftBatch, approve: approveBatch, approve_confirmed: approveConfirmedBatch, regenerate: regenerateBatch, send: sendBatch, replies: replyBatch,
 };
 
 type Skip = { name: string; reason: string };

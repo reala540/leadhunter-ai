@@ -12,7 +12,7 @@ import { GmailStatus } from "../components/gmail-status";
 import { ConfirmButton } from "../components/confirm-button";
 import { approveMessage, cancelMessage, clearMessages, regenerateDraft, retryFailed, sendApproved, updateDraft } from "../workflow";
 import { BatchRunner } from "../components/batch-runner";
-import { PublishedApprove } from "../components/published-approve";
+import { ConfirmApprove } from "../components/confirm-approve";
 import { SelectAll } from "../components/select-all";
 
 export const maxDuration = 60;
@@ -49,8 +49,10 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   // Follow-up drafts keep the wording you approved: Regenerate leaves them out.
   const regenerateIds = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0).map((row) => row.id);
   const replyIds = (sentRecently.data ?? []).map((row) => row.id);
-  const publishedIds = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0 &&
-    ["CA", "AU"].includes((row.businesses as unknown as { country: string } | null)?.country ?? "")).map((row) => row.id);
+  // Drafts that need your confirmation before approving (UK: limited company; Canada/Australia: address published).
+  const countryOf = (row: { businesses: unknown }) => (row.businesses as { country: string } | null)?.country ?? "";
+  const ukDrafts = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0 && countryOf(row) === "GB").length;
+  const publishedDrafts = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0 && ["CA", "AU"].includes(countryOf(row))).length;
   const statusCounts: Record<string, number> = {};
   statuses.forEach((value, index) => { statusCounts[value] = statusRows[index].count ?? 0; });
   const message = selected?.data;
@@ -127,9 +129,9 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       {messages.data.some((row) => !["sent", "sending"].includes(row.status)) && <div className="mb-3 space-y-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div className="actions"><SelectAll name="msgs" />
           {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" job="approve" size={4} />}
-          {draftIds.length > 0 && <BatchRunner label={`✓ Approve all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Approving" ids={draftIds} job="approve" size={4} />}
+          {draftIds.length > 0 && !ukDrafts && !publishedDrafts && <BatchRunner label={`✓ Approve all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Approving" ids={draftIds} job="approve" size={4} />}
         </div>
-        {publishedIds.length > 0 && <PublishedApprove ids={publishedIds} />}
+        {draftIds.length > 0 && (ukDrafts > 0 || publishedDrafts > 0) && <ConfirmApprove ids={draftIds} uk={ukDrafts} published={publishedDrafts} />}
         <div className="actions">
           {messages.data.some((row) => row.status === "draft") && <BatchRunner label="↻ Regenerate selected" busyLabel="Regenerating" name="msgs" job="regenerate" size={3} className="secondary" />}
           {regenerateIds.length > 0 && <BatchRunner label={`↻ Regenerate all ${regenerateIds.length} draft${regenerateIds.length === 1 ? "" : "s"}`} busyLabel="Regenerating" ids={regenerateIds} job="regenerate" size={3} className="secondary" />}</div>
