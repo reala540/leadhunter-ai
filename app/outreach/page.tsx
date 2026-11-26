@@ -12,6 +12,7 @@ import { GmailStatus } from "../components/gmail-status";
 import { ConfirmButton } from "../components/confirm-button";
 import { approveMessage, cancelMessage, clearMessages, regenerateDraft, retryFailed, sendApproved, updateDraft } from "../workflow";
 import { BatchRunner } from "../components/batch-runner";
+import { PublishedApprove } from "../components/published-approve";
 import { SelectAll } from "../components/select-all";
 
 export const maxDuration = 60;
@@ -39,7 +40,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     // Counted by the database (one small request per status) instead of downloading every email's status.
     Promise.all(statuses.map((value) => db.from("messages").select("id", { count: "exact", head: true }).eq("status", value))),
     // Every draft (all pages), for "Regenerate all drafts".
-    db.from("messages").select("id,sequence_step").eq("status", "draft").order("created_at", { ascending: false }).limit(1000),
+    db.from("messages").select("id,sequence_step,businesses(country)").eq("status", "draft").order("created_at", { ascending: false }).limit(1000),
     // Every conversation from the last 60 days, for "Check for replies" (a later reply may still ask to stop).
     db.from("messages").select("id").eq("status", "sent").gte("sent_at", sixtyDaysAgo).not("gmail_thread_id", "is", null)
       .order("sent_at", { ascending: false }).limit(1000),
@@ -48,6 +49,8 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   // Follow-up drafts keep the wording you approved: Regenerate leaves them out.
   const regenerateIds = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0).map((row) => row.id);
   const replyIds = (sentRecently.data ?? []).map((row) => row.id);
+  const publishedIds = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0 &&
+    ["CA", "AU"].includes((row.businesses as unknown as { country: string } | null)?.country ?? "")).map((row) => row.id);
   const statusCounts: Record<string, number> = {};
   statuses.forEach((value, index) => { statusCounts[value] = statusRows[index].count ?? 0; });
   const message = selected?.data;
@@ -126,6 +129,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
           {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" job="approve" size={4} />}
           {draftIds.length > 0 && <BatchRunner label={`✓ Approve all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Approving" ids={draftIds} job="approve" size={4} />}
         </div>
+        {publishedIds.length > 0 && <PublishedApprove ids={publishedIds} />}
         <div className="actions">
           {messages.data.some((row) => row.status === "draft") && <BatchRunner label="↻ Regenerate selected" busyLabel="Regenerating" name="msgs" job="regenerate" size={3} className="secondary" />}
           {regenerateIds.length > 0 && <BatchRunner label={`↻ Regenerate all ${regenerateIds.length} draft${regenerateIds.length === 1 ? "" : "s"}`} busyLabel="Regenerating" ids={regenerateIds} job="regenerate" size={3} className="secondary" />}</div>

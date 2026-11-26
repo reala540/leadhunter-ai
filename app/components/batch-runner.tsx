@@ -7,7 +7,8 @@ import { useJob, type JobKind } from "./job-runner";
 // so it keeps going on other pages and shows its progress, with Cancel, at the bottom of every page.
 // With `name`, it works on the ticked boxes of that name in its form (inside it, or linked with the form attribute)
 // plus ticks kept from other pages; with `ids`, on that fixed list; with neither, it repeats until nothing is left.
-export function BatchRunner({ label, busyLabel, name, ids: fixedIds, job: kind, confirm: question, className = "", next, size = 5 }: {
+export function BatchRunner({ label, busyLabel, name, ids: fixedIds, job: kind, confirm: question, className = "", next, size = 5, disabled = false }: {
+  disabled?: boolean;
   label: string; busyLabel: string; name?: string; job: JobKind; confirm?: string; className?: string;
   // A fixed list to work through (e.g. "Draft all"), instead of ticked boxes.
   ids?: string[];
@@ -45,7 +46,7 @@ export function BatchRunner({ label, busyLabel, name, ids: fixedIds, job: kind, 
   };
 
   return <div className="space-y-1">
-    <button ref={button} type="button" className={className} disabled={busy} onClick={start}
+    <button ref={button} type="button" className={className} disabled={busy || disabled} onClick={start}
       title={busy ? busyLabel + " is already running — see the bottom of the page" : undefined}>{label}</button>
     {status && <p role="status" className="text-sm">{status}</p>}
   </div>;

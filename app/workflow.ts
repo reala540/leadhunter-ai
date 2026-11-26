@@ -1095,6 +1095,17 @@ export async function draftBatch(ids: string[]): Promise<BatchResult> {
 }
 
 export async function approveBatch(ids: string[]): Promise<BatchResult> {
+  return approveDrafts(ids, false);
+}
+
+// "Confirm & approve all Canada/Australia drafts": you confirmed, for all of them at once, that each address is
+// published by the business with no "no marketing" note. Only Canada/Australia drafts; every other check still applies
+// (suppression list, duplicates, an address the business's own site does not publish, a "no marketing" notice found).
+export async function approvePublishedBatch(ids: string[]): Promise<BatchResult> {
+  return approveDrafts(ids, true);
+}
+
+async function approveDrafts(ids: string[], confirmedPublished: boolean): Promise<BatchResult> {
   const db = await requireAdmin(true);
   const result: BatchResult = { done: 0, skipped: [] };
   for (const id of batchIds(ids, approveStepSize)) {
@@ -1102,10 +1113,13 @@ export async function approveBatch(ids: string[]): Promise<BatchResult> {
     const business = message?.businesses as unknown as { name: string; country: string } | null;
     const name = business?.name ?? message?.to_email ?? "Unknown message";
     if (!message || message.status !== "draft") { result.skipped.push({ name, reason: "not a draft" }); continue; }
-    if (business && ["CA", "AU"].includes(business.country)) { result.skipped.push({ name, reason: "Canada/Australia: open it and confirm the address is published" }); continue; }
-    const eligibility = await eligibilityFor(db, message.business_id, message.to_email, false, id);
+    const published = Boolean(business && ["CA", "AU"].includes(business.country));
+    if (published && !confirmedPublished) { result.skipped.push({ name, reason: "Canada/Australia: use \"Confirm & approve all Canada/Australia drafts\", or open it and confirm the address is published" }); continue; }
+    if (!published && confirmedPublished) { result.skipped.push({ name, reason: "not a Canada/Australia draft" }); continue; }
+    const eligibility = await eligibilityFor(db, message.business_id, message.to_email, confirmedPublished, id);
     if (!eligibility.eligible) { result.skipped.push({ name, reason: eligibility.blockers.join(" ") }); continue; }
-    const { error } = await db.from("messages").update({ status: "approved", eligibility: { ...eligibility, checked_at: new Date().toISOString() } })
+    const { error } = await db.from("messages").update({ status: "approved",
+      eligibility: { ...eligibility, checked_at: new Date().toISOString(), ...(confirmedPublished ? { publication_confirmed: "in bulk" } : {}) } })
       .eq("id", id).eq("status", "draft");
     if (error) result.skipped.push({ name, reason: "could not approve" });
     else result.done++;
