@@ -57,5 +57,39 @@ class NewPlacesTest(unittest.TestCase):
                 conn.execute("reset role")
 
 
+class SaveManyRegionsTest(unittest.TestCase):
+    """Saving businesses from many regions in one request (Cloudflare allows ~50 requests per page action)."""
+
+    def test_one_request_saves_every_region_and_counts_duplicates(self):
+        import json
+        import psycopg
+        with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:
+            conn.execute("delete from public.messages; delete from public.verification_checks; delete from public.businesses")
+            conn.execute("delete from public.profiles where id = %s", (OWNER,))
+            conn.execute("delete from auth.users where id = %s", (OWNER,))
+            conn.execute("insert into auth.users (id) values (%s)", (OWNER,))
+            conn.execute("insert into public.profiles (id) values (%s)", (OWNER,))
+
+            def record(n):
+                return {"identity": f"{n:064d}", "name": f"Shop {n}", "country": "US", "region": "Texas", "city": "Dallas", "category": "cafe",
+                        "address": "", "website": "", "email": "", "phone": "", "website_status": "unknown",
+                        "source_url": "https://www.openstreetmap.org/node/1", "source_id": f"n{n}", "observation": f"{n:064x}"}
+            groups = [{"records": [record(region * 10 + i) for i in range(3)], "total_scanned": 3, "invalid_rows": 0, "excluded_rows": 0,
+                       "source_license": "OSM — ODbL", "provider_name": "osm_extract"} for region in range(30)]
+            conn.execute("select set_config('request.jwt.claim.sub', %s, false)", (OWNER,))
+            try:
+                first = conn.execute("select public.import_stored_groups(%s::jsonb)", (json.dumps(groups),)).fetchone()[0]
+                again = conn.execute("select public.import_stored_groups(%s::jsonb)", (json.dumps(groups[:2]),)).fetchone()[0]
+            finally:
+                conn.execute("select set_config('request.jwt.claim.sub', '', false)")
+            self.assertEqual(len(first), 30, "30 regions in one request")
+            self.assertEqual(sum(job["imported"] for job in first), 90)
+            self.assertEqual([job["deduplicated"] for job in again], [3, 3], "saving again counts them as already saved")
+            self.assertEqual(conn.execute("select count(*) from public.businesses where owner_id = %s", (OWNER,)).fetchone()[0], 90)
+            # Only you, signed in, can save.
+            with self.assertRaises(psycopg.Error):
+                conn.execute("select public.import_stored_groups(%s::jsonb)", (json.dumps(groups[:1]),))
+
+
 if __name__ == "__main__":
     unittest.main()

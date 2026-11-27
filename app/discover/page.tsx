@@ -9,6 +9,7 @@ import { Flash } from "../flash";
 import { day } from "../labels";
 import { SelectAll } from "../components/select-all";
 import { Pager } from "../components/pager";
+import { BatchRunner } from "../components/batch-runner";
 import { PersistentSelection } from "../components/persistent-selection";
 import { Shell } from "../shell";
 import { BackgroundWork } from "../components/background-work";
@@ -169,7 +170,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             <div className="panel flex flex-wrap items-center gap-3">
               <SelectAll key={"all:" + returnPath + filters.page} name="ids" showCount={false} />
               <PersistentSelection key={returnPath + filters.page} name="ids" storageKey={"discover:" + filterQuery(filters, 1).toString()} />
-              <button name="mode" value="selected">Save selected as leads</button>
+              <BatchRunner label="Save selected as leads" busyLabel="Saving leads" name="ids" job="save" size={50} next={{ href: "/leads", label: "Open My leads" }} />
               <button name="mode" value="all" className="secondary">Save first 200 matches</button>
               <button formAction={researchPlaces} className="secondary" title="AI models search Google for each ticked business's own website">🔎 Deep research selected</button>
             </div>

@@ -797,60 +797,9 @@ export async function saveStoredPlaces(form: FormData) {
     ids = data.map((row) => row.id);
   }
   if (!ids.length) return go(back, "Select at least one business to save.", "error");
-  const [{ data: found, error }, datasets] = await Promise.all([
-    db.from("active_places").select(placeColumns).in("id", ids),
-    loadDatasets(db),
-  ]);
-  if (error || !found?.length) return go(back, "The selected businesses are no longer in the active dataset. Refresh and try again.", "error");
-  // A business found to have a website is never saved as a lead for the new-website offer.
-  const hasWebsite = (place: Place) => place.prospect_status === "has_website" || place.research_status === "website";
-  const withWebsite = (found as unknown as Place[]).filter(hasWebsite).length;
-  const places = (found as unknown as Place[]).filter((place) => !hasWebsite(place));
-  if (!places.length) return go(back, "The selected businesses have a website, so they were not saved.", "error");
-  const datasetMap = new Map(datasets.map((dataset) => [dataset.id, dataset]));
-  let imported = 0;
-  let duplicates = 0;
-  let skipped = 0;
-  const identities: string[] = [];
-  const jobIds: string[] = [];
-  const groups = new Map<string, Place[]>();
-  for (const place of places) groups.set(place.dataset_id, [...(groups.get(place.dataset_id) ?? []), place]);
-  for (const [datasetId, group] of groups) {
-    const dataset = datasetMap.get(datasetId);
-    if (!dataset) continue;
-    const result = placesToLeadRecords(group, datasetMap);
-    skipped += result.invalid;
-    if (!result.records.length) continue;
-    const license = `${dataset.attribution} — ${dataset.license}` + (dataset.source_timestamp ? ` (data as of ${dataset.source_timestamp.slice(0, 10)})` : "");
-    const { data: jobId, error: saveError } = await db.rpc("import_stored_businesses", {
-      records: result.records, total_scanned: result.scanned, invalid_rows: result.invalid, excluded_rows: result.excluded,
-      source_license: license.slice(0, 200), provider_name: dataset.source,
-    });
-    if (saveError) {
-      console.error(JSON.stringify({ event: "stored_save_failed", code: saveError.code }));
-      return go(back, "Could not save the selected businesses. Please retry.", "error");
-    }
-    jobIds.push(String(jobId));
-    const { data: job } = await db.from("discovery_jobs").select("imported,deduplicated").eq("id", jobId).single();
-    imported += job?.imported ?? 0;
-    duplicates += job?.deduplicated ?? 0;
-    identities.push(...result.records.map((record) => record.identity));
-  }
-  let evidenceSaved = await carryOverEvidence(db, places);
-  // Backup: fills in anything the step above missed (one request), so saved leads always have their contacts.
-  const { error: repairError } = await db.rpc("repair_lead_evidence");
-  if (!repairError) evidenceSaved = true;
-  // Saved leads not researched yet are deep-researched automatically, straight away (no button to press).
-  let researching = 0;
-  if (identities.length) {
-    const { data: unresearched } = await db.from("businesses").select("id").in("identity", identities).is("research_at", null)
-      .eq("stage", "prospect").limit(200);
-    if (unresearched?.length) {
-      const { data: queued } = await db.rpc("request_research", { place_ids: [], business_ids: unresearched.map((row) => row.id) });
-      researching = Number(queued ?? 0);
-      if (researching) await startResearchRun();
-    }
-  }
+  const outcome = await savePlaces(db, ids);
+  if ("problem" in outcome) return go(back, outcome.problem, "error");
+  const { imported, duplicates, skipped, withWebsite, researching, evidenceSaved, identities, jobIds } = outcome;
   if (form.get("verify") === "on" && identities.length) {
     const { data: saved } = await db.from("businesses").select("id").in("identity", identities).eq("website_verdict", "unchecked");
     if (saved?.length) return createVerifyJob(db, saved.map((row) => row.id));
@@ -863,6 +812,79 @@ export async function saveStoredPlaces(form: FormData) {
   if (jobIds.length) return go("/leads?" + new URLSearchParams({ batch: jobIds.join(","), back, ...(pickedLeads.length ? { pick: pickedLeads.join(",") } : {}) }), message);
   if (pickedLeads.length) return go("/leads?" + new URLSearchParams({ pick: pickedLeads.join(","), back }), message);
   return go(back, message);
+}
+
+// Saves businesses from the stored data as leads (at most 200 per call: the free database stops a request after ~8
+// seconds). Every region goes in ONE request: Cloudflare's free plan allows about 50 requests per page action.
+type Saved = { imported: number; duplicates: number; skipped: number; withWebsite: number; researching: number; evidenceSaved: boolean;
+  identities: string[]; jobIds: string[] };
+async function savePlaces(db: Db, ids: string[]): Promise<Saved | { problem: string }> {
+  const [{ data: found, error }, datasets] = await Promise.all([
+    db.from("active_places").select(placeColumns).in("id", ids.slice(0, 200)),
+    loadDatasets(db),
+  ]);
+  if (error || !found?.length) return { problem: "The selected businesses are no longer in the active dataset. Refresh and try again." };
+  // A business found to have a website is never saved as a lead for the new-website offer.
+  const hasWebsite = (place: Place) => place.prospect_status === "has_website" || place.research_status === "website";
+  const withWebsite = (found as unknown as Place[]).filter(hasWebsite).length;
+  const places = (found as unknown as Place[]).filter((place) => !hasWebsite(place));
+  const saved: Saved = { imported: 0, duplicates: 0, skipped: 0, withWebsite, researching: 0, evidenceSaved: true, identities: [], jobIds: [] };
+  if (!places.length) return saved;
+  const datasetMap = new Map(datasets.map((dataset) => [dataset.id, dataset]));
+  const groups = new Map<string, Place[]>();
+  for (const place of places) groups.set(place.dataset_id, [...(groups.get(place.dataset_id) ?? []), place]);
+  const batches: Record<string, unknown>[] = [];
+  for (const [datasetId, group] of groups) {
+    const dataset = datasetMap.get(datasetId);
+    if (!dataset) continue;
+    const result = placesToLeadRecords(group, datasetMap);
+    saved.skipped += result.invalid;
+    if (!result.records.length) continue;
+    const license = `${dataset.attribution} — ${dataset.license}` + (dataset.source_timestamp ? ` (data as of ${dataset.source_timestamp.slice(0, 10)})` : "");
+    batches.push({ records: result.records, total_scanned: result.scanned, invalid_rows: result.invalid, excluded_rows: result.excluded,
+      source_license: license.slice(0, 200), provider_name: dataset.source });
+    saved.identities.push(...result.records.map((record) => record.identity));
+  }
+  if (batches.length) {
+    const { data, error: saveError } = await db.rpc("import_stored_groups", { groups: batches });
+    if (saveError) {
+      console.error(JSON.stringify({ event: "stored_save_failed", code: saveError.code, message: saveError.message?.slice(0, 120) }));
+      return { problem: "Could not save the selected businesses. Please retry." };
+    }
+    for (const job of (data ?? []) as { job: string; imported: number; deduplicated: number }[]) {
+      saved.jobIds.push(job.job); saved.imported += job.imported ?? 0; saved.duplicates += job.deduplicated ?? 0;
+    }
+  }
+  saved.evidenceSaved = await carryOverEvidence(db, places);
+  // Backup: fills in anything the step above missed (one request), so saved leads always have their contacts.
+  const { error: repairError } = await db.rpc("repair_lead_evidence");
+  if (!repairError) saved.evidenceSaved = true;
+  // Saved leads not researched yet are deep-researched automatically, straight away (no button to press).
+  if (saved.identities.length) {
+    const { data: unresearched } = await db.from("businesses").select("id").in("identity", saved.identities).is("research_at", null)
+      .eq("stage", "prospect").limit(200);
+    if (unresearched?.length) {
+      const { data: queued } = await db.rpc("request_research", { place_ids: [], business_ids: unresearched.map((row) => row.id) });
+      saved.researching = Number(queued ?? 0);
+      if (saved.researching) await startResearchRun();
+    }
+  }
+  return saved;
+}
+
+// "Save selected as leads" as a background task (50 per step, with progress and Cancel), so any number can be saved.
+export async function saveBatch(ids: string[]): Promise<BatchResult> {
+  const db = await requireAdmin(true);
+  const step = batchIds(ids, 50);
+  if (!step.length) return { done: 0, skipped: [] };
+  const outcome = await savePlaces(db, step);
+  if ("problem" in outcome) return { done: 0, skipped: [{ name: `${step.length} businesses`, reason: outcome.problem }] };
+  const skipped: BatchResult["skipped"] = [];
+  if (outcome.duplicates) skipped.push({ name: `${outcome.duplicates} business${outcome.duplicates === 1 ? "" : "es"}`, reason: "already saved" });
+  if (outcome.withWebsite) skipped.push({ name: `${outcome.withWebsite} business${outcome.withWebsite === 1 ? "" : "es"}`, reason: "have a website" });
+  if (outcome.skipped) skipped.push({ name: `${outcome.skipped} business${outcome.skipped === 1 ? "" : "es"}`, reason: "missing location or name" });
+  return { done: outcome.imported, skipped,
+    note: outcome.researching ? "Deep research starts automatically for the new leads." : undefined };
 }
 
 // Saved leads keep the overnight check result and every contact the sources listed, so the website
