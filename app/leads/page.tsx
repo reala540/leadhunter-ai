@@ -30,13 +30,12 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
   // "What's left": the leads still to do (not emailed, not marked Not a fit / Do not contact), by step.
   const head = { count: "exact", head: true } as const;
   const todo = () => db.from("lead_list").select("id", head).eq("stage", "prospect").not("review_status", "in", "(poor_fit,do_not_contact)");
-  const [onlyIds, doneCount, needResearch, possible, readyCount, ready, byPhone, bySocial, drafts, approved, quota, todoTotal] = await Promise.all([
+  const [onlyIds, doneCount, needResearch, possible, readyCount, byPhone, bySocial, drafts, approved, quota, todoTotal] = await Promise.all([
     batchIds(db, filters.batch, filters.pick),
     db.from("lead_list").select("id", head).or("stage.neq.prospect,review_status.in.(poor_fit,do_not_contact)"),
     applyStep(todo(), "research"),
     applyStep(todo(), "possible"),
     applyStep(todo(), "draft"),
-    applyStep(db.from("lead_list").select("id").eq("stage", "prospect").not("review_status", "in", "(poor_fit,do_not_contact)"), "draft").limit(200),
     applyStep(todo(), "call").eq("has_phone", true),
     applyStep(todo(), "call").eq("has_phone", false).eq("has_social", true),
     db.from("messages").select("id", head).eq("status", "draft"),
@@ -44,6 +43,14 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
     sendingQuota(db),
     todo(),
   ]);
+
+  // "Draft all": every lead ready to draft, with no limit. The database returns at most 1,000 rows per request, so they
+  // are read in pages of 1,000 at the same time (up to 25,000; each page is one of Cloudflare's ~50 requests per page).
+  const readyTotal = Math.min(readyCount.count ?? 0, 25_000);
+  const readyPages = await Promise.all(Array.from({ length: Math.ceil(readyTotal / 1000) }, (_, index) =>
+    applyStep(db.from("lead_list").select("id").eq("stage", "prospect").not("review_status", "in", "(poor_fit,do_not_contact)"), "draft")
+      .order("id").range(index * 1000, index * 1000 + 999)));
+  const readyIds = [...new Set(readyPages.flatMap((page) => (page.data ?? []).map((lead) => lead.id as string)))];
 
   const filtered = applyLeadFilters(db.from("lead_list").select("id,name,city,region,country,website_verdict,review_status,stage,email,phone,research_at", { count: "exact" }), filters);
   const query = onlyIds ? filtered.in("id", onlyIds) : filtered;
@@ -95,7 +102,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
           <form action={researchUnresearched}><button className="small">🔎 Deep research all {Math.min(needResearch.count ?? 0, 200)}</button></form>)}
         {(possible.count ?? 0) > 0 && row("Possible website: check yourself", possible.count ?? 0, "/leads?step=possible", null)}
         {row("2. Ready to draft", readyCount.count ?? 0, (readyCount.count ?? 0) > 0 ? "/leads?step=draft" : null, (readyCount.count ?? 0) > 0 &&
-          <BatchRunner label={`✉ Draft all ${(ready.data ?? []).length}`} busyLabel="Drafting" ids={(ready.data ?? []).map((lead) => lead.id)} job="draft" size={3}
+          <BatchRunner label={`✉ Draft all ${readyIds.length.toLocaleString()}`} busyLabel="Drafting" ids={readyIds} job="draft" size={3}
             className="small" next={{ href: "/outreach?status=draft", label: "Review the drafts →" }} />)}
         {row("3. Drafts waiting for your approval", drafts.count ?? 0, (drafts.count ?? 0) > 0 ? "/outreach?status=draft" : null, null)}
         {row("4. Approved, waiting to send", <>{approved.count ?? 0} <span className="font-normal">· {quotaText(quota)}</span></>,
