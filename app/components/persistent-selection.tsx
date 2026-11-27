@@ -46,9 +46,12 @@ export function PersistentSelection({ name, storageKey, validIds }: { name: stri
       setSelected([]);
     };
     document.addEventListener("change", onChange);
+    // Tell "Select all on this page" (and the counts) about the boxes ticked again above.
+    const told = setTimeout(() => form.dispatchEvent(new Event("change", { bubbles: true })), 0);
     form.addEventListener("submit", onSubmit);
     window.addEventListener("leadhunter:selection-done", onDone);
     return () => {
+      clearTimeout(told);
       document.removeEventListener("change", onChange); form.removeEventListener("submit", onSubmit);
       window.removeEventListener("leadhunter:selection-done", onDone);
     };

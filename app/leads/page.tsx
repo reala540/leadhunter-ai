@@ -7,6 +7,7 @@ import { quotaText, sendingQuota } from "../../lib/quota";
 import { Flash } from "../flash";
 import { reviewLabels, stageLabels } from "../labels";
 import { SelectAll } from "../components/select-all";
+import { Pager } from "../components/pager";
 import { PersistentSelection } from "../components/persistent-selection";
 import { Shell } from "../shell";
 import { bulkUpdate, clearLeads, researchLeads, researchUnresearched } from "../workflow";
@@ -133,7 +134,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
       {!filters.done && <form id="bulk" action={bulkUpdate} className="panel space-y-3">
         <input type="hidden" name="return" value={returnPath} />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-          <SelectAll name="ids" showCount={false} />
+          <SelectAll key={"all:" + returnPath} name="ids" showCount={false} />
           <PersistentSelection key={returnPath} name="ids" storageKey={"leads:" + selectionScope} validIds={(listIds ?? []).map((lead) => lead.id)} />
           <span className="text-slate-500">of {count} in this list</span>
         </div>
@@ -169,9 +170,6 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
           </tr>)}</tbody>
         </table>
       </div></> : <div className="panel space-y-3"><p>No leads match this view.</p><Link className="button" href="/discover">Find businesses</Link></div>}
-    <nav aria-label="Lead pages" className="actions">
-      {page > 1 && <Link className="button secondary" href={pageLink(page - 1)}>← Previous page</Link>}
-      {(count ?? 0) > page * pageSize && page < 10000 && <Link className="button secondary" href={pageLink(page + 1)}>Next page →</Link>}
-    </nav>
+    <Pager label="Lead pages" page={page} last={Math.min(10000, Math.max(page, Math.ceil((count ?? 0) / pageSize)))} href={pageLink} />
   </Shell>;
 }

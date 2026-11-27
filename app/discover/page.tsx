@@ -8,6 +8,7 @@ import { importCsv } from "../actions";
 import { Flash } from "../flash";
 import { day } from "../labels";
 import { SelectAll } from "../components/select-all";
+import { Pager } from "../components/pager";
 import { PersistentSelection } from "../components/persistent-selection";
 import { Shell } from "../shell";
 import { BackgroundWork } from "../components/background-work";
@@ -162,7 +163,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, prospect: filters.prospect, q: filters.q, email: filters.email, sort: filters.sort })
               .map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
             <div className="panel flex flex-wrap items-center gap-3">
-              <SelectAll name="ids" showCount={false} />
+              <SelectAll key={"all:" + returnPath + filters.page} name="ids" showCount={false} />
               <PersistentSelection key={returnPath + filters.page} name="ids" storageKey={"discover:" + filterQuery(filters, 1).toString()} />
               <button name="mode" value="selected">Save selected as leads</button>
               <button name="mode" value="all" className="secondary">Save first 200 matches</button>
@@ -219,10 +220,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
               </table>
             </div>
           </form>
-          <nav aria-label="Result pages" className="flex gap-4">
-            {filters.page > 1 && <Link className="button secondary" href={pageLink(filters.page - 1)}>← Previous page</Link>}
-            {filters.page < lastPage && <Link className="button secondary" href={pageLink(filters.page + 1)}>Next page →</Link>}
-          </nav>
+          <Pager label="Result pages" page={filters.page} last={lastPage} href={pageLink} />
         </>}
     </section>}
 

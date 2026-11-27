@@ -14,6 +14,8 @@ import { approveMessage, cancelMessage, clearMessages, regenerateDraft, retryFai
 import { BatchRunner } from "../components/batch-runner";
 import { ConfirmApprove } from "../components/confirm-approve";
 import { SelectAll } from "../components/select-all";
+import { Pager } from "../components/pager";
+import { PersistentSelection } from "../components/persistent-selection";
 
 export const maxDuration = 60;
 const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
@@ -127,7 +129,8 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     {messages.error ? <p role="alert" className="notice">Messages could not be loaded.</p> : messages.data.length ?
       <form className="panel overflow-x-auto">
       {messages.data.some((row) => !["sent", "sending"].includes(row.status)) && <div className="mb-3 space-y-2 border-b border-slate-200 pb-3 dark:border-slate-800">
-        <div className="actions"><SelectAll name="msgs" />
+        <div className="actions"><SelectAll key={"all:" + status + ":" + page} name="msgs" />
+          <PersistentSelection key={status + ":" + page} name="msgs" storageKey={"outreach:" + status} />
           {messages.data.some((row) => row.status === "draft") && <BatchRunner label="Approve selected drafts" busyLabel="Approving" name="msgs" job="approve" size={4} />}
           {draftIds.length > 0 && !ukDrafts && !publishedDrafts && <BatchRunner label={`✓ Approve all ${draftIds.length} draft${draftIds.length === 1 ? "" : "s"}`} busyLabel="Approving" ids={draftIds} job="approve" size={4} />}
         </div>
@@ -154,9 +157,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
           <td>{row.sent_at ? day(row.sent_at) : "—"}</td><td>{row.replied_at ? day(row.replied_at) : "—"}</td>
           <td><Link className="button small" href={"/outreach?message=" + row.id}>Open</Link></td>
         </tr>)}</tbody></table></form> : <p className="panel">{status || page > 1 ? "No messages on this page." : <>No messages yet. Open a qualified lead and choose <strong>Draft an email</strong>.</>}</p>}
-    {!messages.error && <nav aria-label="Message pages" className="flex gap-4">
-      {page > 1 && <Link className="button secondary" href={"/outreach?" + new URLSearchParams({ status, page: String(page - 1) })}>Previous page</Link>}
-      {page < 10000 && (messages.count ?? 0) > page * pageSize && <Link className="button secondary" href={"/outreach?" + new URLSearchParams({ status, page: String(page + 1) })}>Next page</Link>}
-    </nav>}
+    {!messages.error && <Pager label="Message pages" page={page} last={Math.min(10000, Math.max(page, Math.ceil((messages.count ?? 0) / pageSize)))}
+      href={(number) => "/outreach?" + new URLSearchParams({ status, page: String(number) })} />}
   </Shell>;
 }
