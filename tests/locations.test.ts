@@ -116,3 +116,13 @@ test("leads picked on the deep research page open together in My leads", async (
   assert.equal(filters.pick, id + "," + id.replace("c", "e"), "only valid lead ids are kept");
   assert.equal(filters.sort, "discovered_at");
 });
+
+test("Any Country applies no location filter at all, and pages go up to 200", () => {
+  const anywhere = resolveFilters({ country: "", page: "200" }, index);
+  const recorded: [string, string][] = [];
+  const recorder = { eq(column: string, value: string) { recorded.push([column, value]); return this; }, ilike() { return this; } };
+  applyStoredFilters(recorder, anywhere.filters);
+  assert.deepEqual(recorded, [], "every country, state and city");
+  assert.equal(anywhere.filters.page, 200);
+  assert.equal(resolveFilters({ country: "", page: "201" }, index).filters.page, 1, "beyond the last page starts again at 1");
+});

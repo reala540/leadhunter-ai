@@ -2,7 +2,7 @@ import Link from "next/link";
 import { z } from "zod";
 import { requireAdmin } from "../../lib/auth";
 import { csvProvider, publicLink, websiteLabels } from "../../lib/discovery";
-import { countryNames, filterQuery, prospectLabels, prospectStatuses, resolveFilters, storedCategoryKeys, websiteEvidenceLabels, type LocationIndex } from "../../lib/locations";
+import { countryNames, filterQuery, maxStoredPages, prospectLabels, prospectStatuses, resolveFilters, storedCategoryKeys, websiteEvidenceLabels, type LocationIndex } from "../../lib/locations";
 import { applyStoredFilters, placesView, orderStored, loadDatasets, loadEnrichment, loadLocationIndex, placeColumns, storedPageSize, type Dataset, type EnrichmentRun, type Place } from "../../lib/stored";
 import { importCsv } from "../actions";
 import { Flash } from "../flash";
@@ -78,7 +78,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
   // Counting tens of thousands of matches exactly is too slow for the free database (it timed out), so large totals are
   // the database's quick estimate ("about"); up to 1,000 matches they are exact. A full page always offers the next one.
   const approximate = total > 1000;
-  const lastPage = Math.min(100, Math.max(1, Math.ceil(total / storedPageSize), places.length === storedPageSize ? filters.page + 1 : 1));
+  const lastPage = Math.min(maxStoredPages, Math.max(1, Math.ceil(total / storedPageSize), places.length === storedPageSize ? filters.page + 1 : 1));
   const resetNames: Record<string, string> = { country: "country", subdivision: "state / province / region", city: "city" };
 
   return <Shell>
@@ -161,7 +161,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
         coverage === "no_data" ? <p className="panel">No indexed data for {countryNames[filters.country as keyof typeof countryNames] ?? "this location"}. Indexed: {index.countries.map((entry) => entry.name).join(", ")}.</p> :
         searchError ? <p role="alert" className="notice">The search could not be completed. Please retry.</p> :
         !places.length ? <p className="panel">No matching businesses in the indexed data for these filters. The location is covered; try another category or status.</p> : <>
-          <p>{approximate ? "About " + (Math.round(total / 100) * 100).toLocaleString() : total.toLocaleString()} matching business{total === 1 ? "" : "es"} · page {filters.page} of {lastPage}{total > 100 * storedPageSize ? " (refine filters to see beyond 5,000)" : ""} ·{" "}
+          <p>{approximate ? "About " + (Math.round(total / 100) * 100).toLocaleString() : total.toLocaleString()} matching business{total === 1 ? "" : "es"} · page {filters.page} of {lastPage}{total > maxStoredPages * storedPageSize ? ` (showing the first ${(maxStoredPages * storedPageSize).toLocaleString()}; saved ones drop out with "Only new businesses", so new ones move up)` : ""} ·{" "}
             <a className="button small secondary" href={"/discover/export?" + query} download>Export as CSV</a></p>
           <form action={saveStoredPlaces} className="space-y-3">
             <input type="hidden" name="return" value={returnPath} />

@@ -94,6 +94,10 @@ const text = (value: unknown, max = 120) => typeof value === "string" ? value.tr
 
 // Validate filters against the indexed locations. Incompatible child selections are reset (and reported)
 // rather than silently producing an empty or misleading search.
+// Pages of 50 a search can reach (10,000 businesses). Deeper pages get slower on the free database (page 400 took
+// 6.7 s of its ~8 s limit); with "Only new businesses" saved ones drop out, so new ones keep coming up on page 1.
+export const maxStoredPages = 200;
+
 export function resolveFilters(params: Record<string, unknown>, index: LocationIndex) {
   const resets: string[] = [];
   let country = text(params.country, 2).toUpperCase();
@@ -107,7 +111,7 @@ export function resolveFilters(params: Record<string, unknown>, index: LocationI
   const fresh = params.fresh === "1" ? "1" : "";
   const sort = params.sort === "name" ? "name" : "";
   const requested = Number(params.page);
-  const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= 100 ? requested : 1;
+  const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= maxStoredPages ? requested : 1;
   let coverage: Coverage = index.countries.length ? "covered" : "no_datasets";
 
   if (country && !Object.hasOwn(countryNames, country)) {
