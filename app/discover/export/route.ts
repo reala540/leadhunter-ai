@@ -2,7 +2,7 @@ import Papa from "papaparse";
 import type { NextRequest } from "next/server";
 import { requireAdmin } from "../../../lib/auth";
 import { resolveFilters } from "../../../lib/locations";
-import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, placeColumns, sourceLabels, type Place } from "../../../lib/stored";
+import { applyStoredFilters, placesView, orderStored, loadDatasets, loadLocationIndex, placeColumns, sourceLabels, type Place } from "../../../lib/stored";
 
 // Export indexed search results with exactly the filters used on the Discover page.
 export async function GET(request: NextRequest) {
@@ -17,7 +17,7 @@ export async function GET(request: NextRequest) {
     "source_url", "source_id", "observed_at"];
   const rows: unknown[][] = [];
   for (let offset = 0; offset < 5000; offset += 1000) {
-    const { data, error } = await orderStored(applyStoredFilters(db.from("active_places").select(placeColumns), filters), filters).range(offset, offset + 999);
+    const { data, error } = await orderStored(applyStoredFilters(db.from(placesView(filters)).select(placeColumns), filters), filters).range(offset, offset + 999);
     if (error) return new Response("Could not export. Please retry.", { status: 503 });
     for (const place of data as unknown as Place[]) {
       const dataset = byId.get(place.dataset_id);

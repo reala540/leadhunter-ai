@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireAdmin } from "../../lib/auth";
 import { csvProvider, publicLink, websiteLabels } from "../../lib/discovery";
 import { countryNames, filterQuery, prospectLabels, prospectStatuses, resolveFilters, storedCategoryKeys, websiteEvidenceLabels, type LocationIndex } from "../../lib/locations";
-import { applyStoredFilters, orderStored, loadDatasets, loadEnrichment, loadLocationIndex, placeColumns, storedPageSize, type Dataset, type EnrichmentRun, type Place } from "../../lib/stored";
+import { applyStoredFilters, placesView, orderStored, loadDatasets, loadEnrichment, loadLocationIndex, placeColumns, storedPageSize, type Dataset, type EnrichmentRun, type Place } from "../../lib/stored";
 import { importCsv } from "../actions";
 import { Flash } from "../flash";
 import { day } from "../labels";
@@ -46,7 +46,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
   let total = 0;
   let searchError = false;
   if (searched && coverage === "covered") {
-    const { data, error, count } = await orderStored(applyStoredFilters(db.from("active_places").select(placeColumns, { count: "exact" }), filters), filters)
+    const { data, error, count } = await orderStored(applyStoredFilters(db.from(placesView(filters)).select(placeColumns, { count: "exact" }), filters), filters)
       .range((filters.page - 1) * storedPageSize, filters.page * storedPageSize - 1);
     if (error) searchError = true;
     places = (data ?? []) as unknown as Place[];
@@ -123,6 +123,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
           {category.replaceAll("_", " ")}{active.length ? ` (${(categoryCounts.get(category) ?? 0).toLocaleString()} indexed)` : ""}</option>)}
       </select></label>
       <label className="flex-row items-center gap-2 self-end"><input type="checkbox" name="email" value="1" defaultChecked={filters.email === "1" || !searched} /> Only businesses with an email address</label>
+      <label className="flex-row items-center gap-2 self-end"><input type="checkbox" name="fresh" value="1" defaultChecked={filters.fresh === "1" || !searched} /> Only new businesses (hide ones already saved, emailed or unsubscribed)</label>
       <details className="sm:col-span-2 lg:col-span-3" open={Boolean(filters.website || filters.q || filters.sort || (searched && filters.prospect !== "prospects"))}>
       <summary className="cursor-pointer text-sm font-semibold">More filters</summary>
       <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -160,7 +161,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
             <a className="button small secondary" href={"/discover/export?" + query} download>Export as CSV</a></p>
           <form action={saveStoredPlaces} className="space-y-3">
             <input type="hidden" name="return" value={returnPath} />
-            {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, prospect: filters.prospect, q: filters.q, email: filters.email, sort: filters.sort })
+            {Object.entries({ country: filters.country, subdivision: filters.subdivision, city: filters.city, category: filters.category, website: filters.website, prospect: filters.prospect, q: filters.q, email: filters.email, sort: filters.sort, fresh: filters.fresh })
               .map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
             <div className="panel flex flex-wrap items-center gap-3">
               <SelectAll key={"all:" + returnPath + filters.page} name="ids" showCount={false} />

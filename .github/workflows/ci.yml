@@ -54,4 +54,4 @@ jobs:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
         run: |
           python scripts/tests/test_import_osm_extract.py
-          cd scripts/tests && python test_prospects.py && python test_deep_research.py && python test_scheduler_db.py && python test_followup_prep.py && python test_followups_db.py
+          cd scripts/tests && python test_prospects.py && python test_deep_research.py && python test_scheduler_db.py && python test_followup_prep.py && python test_followups_db.py && python test_new_places.py

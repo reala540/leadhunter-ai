@@ -85,6 +85,8 @@ export function buildLocationIndex(rows: LocationRow[]): LocationIndex {
 export interface StoredFilters {
   country: string; subdivision: string; city: string; category: string; website: string; prospect: string; q: string; page: number;
   email: string; sort: string;
+  // "1": leave out businesses already saved to My leads, ever emailed, or unsubscribed (the new_places view).
+  fresh: string;
 }
 export type Coverage = "no_datasets" | "covered" | "no_data";
 
@@ -102,6 +104,7 @@ export function resolveFilters(params: Record<string, unknown>, index: LocationI
   const prospect = text(params.prospect) === "prospects" || Object.hasOwn(prospectLabels, text(params.prospect)) ? text(params.prospect) : "";
   const q = text(params.q, 100);
   const email = params.email === "1" ? "1" : "";
+  const fresh = params.fresh === "1" ? "1" : "";
   const sort = params.sort === "name" ? "name" : "";
   const requested = Number(params.page);
   const page = Number.isSafeInteger(requested) && requested >= 1 && requested <= 100 ? requested : 1;
@@ -133,7 +136,7 @@ export function resolveFilters(params: Record<string, unknown>, index: LocationI
       resets.push("city");
     }
   }
-  return { filters: { country, subdivision, city, category, website, prospect, q, page, email, sort } satisfies StoredFilters, coverage, resets };
+  return { filters: { country, subdivision, city, category, website, prospect, q, page, email, sort, fresh } satisfies StoredFilters, coverage, resets };
 }
 
 export function filterQuery(filters: StoredFilters, page = filters.page) {

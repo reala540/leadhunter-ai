@@ -15,7 +15,7 @@ import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpini
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
 import { applyLeadFilters, batchIds as batchLeadIds, parseLeadFilters } from "../lib/lead-filters";
-import { applyStoredFilters, orderStored, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
+import { applyStoredFilters, placesView, orderStored, loadDatasets, loadLocationIndex, placeColumns, placesToLeadRecords, type Place } from "../lib/stored";
 import { isHostedSite, isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
 import { startResearchRun } from "../lib/research";
@@ -792,7 +792,7 @@ export async function saveStoredPlaces(form: FormData) {
   if (field(form, "mode") === "all") {
     const { filters, coverage } = resolveFilters(Object.fromEntries([...form.entries()].map(([key, value]) => [key, String(value)])), await loadLocationIndex(db, field(form, "subdivision"), field(form, "city")));
     if (coverage !== "covered") return go(back, "There is no indexed data for this location.", "error");
-    const { data, error } = await orderStored(applyStoredFilters(db.from("active_places").select("id"), filters), filters).limit(200);
+    const { data, error } = await orderStored(applyStoredFilters(db.from(placesView(filters)).select("id"), filters), filters).limit(200);
     if (error) return go(back, "Could not load the matching businesses.", "error");
     ids = data.map((row) => row.id);
   }

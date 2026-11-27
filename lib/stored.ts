@@ -28,6 +28,9 @@ export interface Dataset {
 
 // Filters are applied in the database before pagination; every filter maps to an indexed column.
 interface Filterable { eq(column: string, value: string | boolean): Filterable; ilike(column: string, value: string): Filterable; in(column: string, values: string[]): Filterable }
+// Where to search: only businesses you have not dealt with yet, or all of them.
+export const placesView = (filters: StoredFilters) => filters.fresh === "1" ? "new_places" : "active_places";
+
 export function applyStoredFilters<T>(query: T, filters: StoredFilters): T {
   let result = query as unknown as Filterable;
   if (filters.country) result = result.eq("country", filters.country);
