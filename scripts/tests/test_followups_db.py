@@ -38,8 +38,8 @@ class Fixture:
         conn.execute("insert into auth.users (id) values (%s) on conflict do nothing", (OWNER,))
         conn.execute("insert into public.profiles (id) values (%s) on conflict do nothing", (OWNER,))
         conn.execute("insert into public.owner_settings (owner_id, sender_name, postal_address) values (%s, 'Chris', 'Worldwide')", (OWNER,))
-        stored, coverage, _ = fp.build_holidays([2026, 2027], fetch=lambda url: [] if "nager" in url else {})
-        fp.store_holidays(conn, [2026, 2027], stored, coverage)
+        stored, coverage, _ = fp.build_holidays([2037, 2038], fetch=lambda url: [] if "nager" in url else {})
+        fp.store_holidays(conn, [2037, 2038], stored, coverage)
 
     def business(self, name, zone="America/Chicago", code="US-TX", status="confirmed"):
         identity = hashlib.sha256(name.encode()).hexdigest()
@@ -82,18 +82,18 @@ class SchedulingTest(unittest.TestCase):
         with connect() as conn:
             fx = Fixture(conn)
             lead = fx.business("Example Barber NY", zone="America/New_York", code="US-NY")
-            root = fx.message(lead, "example@shop.example", status="sent", sent_at=dt.datetime(2026, 11, 24, 15, tzinfo=dt.timezone.utc))
-            # Follow-up 2 counted from Follow-up 1 sent on Tue Dec 1, 2026: due Fri Jan 1, 2027 (New Year's Day) -> Mon Jan 4.
-            second = fx.followup(lead, root, 2, dt.datetime(2026, 12, 1, 15, tzinfo=dt.timezone.utc))
+            root = fx.message(lead, "example@shop.example", status="sent", sent_at=dt.datetime(2037, 11, 24, 15, tzinfo=dt.timezone.utc))
+            # Follow-up 2 counted from Follow-up 1 sent on Tue Dec 1, 2037: due Fri Jan 1, 2038 (New Year's Day) -> Mon Jan 4.
+            second = fx.followup(lead, root, 2, dt.datetime(2037, 12, 1, 15, tzinfo=dt.timezone.utc))
             status, due, scheduled, reason, starts, zone = fx.row(second)
-            self.assertEqual((status, due, scheduled), ("scheduled", dt.date(2027, 1, 1), dt.date(2027, 1, 4)))
+            self.assertEqual((status, due, scheduled), ("scheduled", dt.date(2038, 1, 1), dt.date(2038, 1, 4)))
             self.assertIn("New Year", reason)
             self.assertIn("weekend", reason)
-            self.assertEqual(starts, dt.datetime(2027, 1, 4, 15, tzinfo=dt.timezone.utc), "10:00 New York time (UTC-5 in winter)")
+            self.assertEqual(starts, dt.datetime(2038, 1, 4, 15, tzinfo=dt.timezone.utc), "10:00 New York time (UTC-5 in winter)")
             # Follow-up 1 for an email sent Fri Nov 20: due Fri Nov 27, the day after Thanksgiving (quiet day) -> Mon Nov 30.
-            first = fx.followup(lead, fx.message(lead, "x@other.example", status="sent", sent_at=dt.datetime(2026, 11, 20, 17, tzinfo=dt.timezone.utc)),
-                                1, dt.datetime(2026, 11, 20, 17, tzinfo=dt.timezone.utc))
-            self.assertEqual(fx.row(first)[1:3], (dt.date(2026, 11, 27), dt.date(2026, 11, 30)))
+            first = fx.followup(lead, fx.message(lead, "x@other.example", status="sent", sent_at=dt.datetime(2037, 11, 20, 17, tzinfo=dt.timezone.utc)),
+                                1, dt.datetime(2037, 11, 20, 17, tzinfo=dt.timezone.utc))
+            self.assertEqual(fx.row(first)[1:3], (dt.date(2037, 11, 27), dt.date(2037, 11, 30)))
             self.assertIn("quiet day", fx.row(first)[3])
 
     def test_local_dates_and_daylight_saving(self):
@@ -101,21 +101,21 @@ class SchedulingTest(unittest.TestCase):
             fx = Fixture(conn)
             # 11 PM Tuesday in New York is Wednesday in UTC: the business's own date counts.
             lead = fx.business("Night Owl NY", zone="America/New_York", code="US-NY")
-            sent = dt.datetime(2027, 3, 3, 4, 30, tzinfo=dt.timezone.utc)  # Tue Mar 2, 11:30 PM in New York
+            sent = dt.datetime(2038, 3, 3, 4, 30, tzinfo=dt.timezone.utc)  # Tue Mar 2, 11:30 PM in New York
             target = fx.followup(lead, fx.message(lead, "night@owl.example", status="sent", sent_at=sent), 1, sent)
-            self.assertEqual(fx.row(target)[1], dt.date(2027, 3, 9), "Tue Mar 2 local + 7 days")
-            # Mar 9, 2027 is after the switch to summer time (Mar 14 is the switch): check a date after it.
-            later = dt.datetime(2027, 3, 10, 16, tzinfo=dt.timezone.utc)
+            self.assertEqual(fx.row(target)[1], dt.date(2038, 3, 9), "Tue Mar 2 local + 7 days")
+            # Mar 9, 2038 is after the switch to summer time (Mar 14 is the switch): check a date after it.
+            later = dt.datetime(2038, 3, 10, 16, tzinfo=dt.timezone.utc)
             target2 = fx.followup(lead, fx.message(lead, "dst@owl.example", status="sent", sent_at=later), 1, later)
-            self.assertEqual(fx.row(target2)[2], dt.date(2027, 3, 17))
-            self.assertEqual(fx.row(target2)[4], dt.datetime(2027, 3, 17, 14, tzinfo=dt.timezone.utc), "10:00 EDT = 14:00 UTC after the clocks change")
+            self.assertEqual(fx.row(target2)[2], dt.date(2038, 3, 17))
+            self.assertEqual(fx.row(target2)[4], dt.datetime(2038, 3, 17, 14, tzinfo=dt.timezone.utc), "10:00 EDT = 14:00 UTC after the clocks change")
 
     def test_holds_never_guess(self):
         with connect() as conn:
             fx = Fixture(conn)
             unknown = fx.business("Unsure Location", zone=None, status="needs_review")
             root = fx.message(unknown, "unsure@loc.example", status="sent")
-            held = fx.followup(unknown, root, 1, dt.datetime(2026, 11, 25, 15, tzinfo=dt.timezone.utc))
+            held = fx.followup(unknown, root, 1, dt.datetime(2037, 11, 25, 15, tzinfo=dt.timezone.utc))
             self.assertEqual(fx.row(held)[0], "held")
             self.assertIn("location", fx.row(held)[3])
             # You confirm the time zone: it is scheduled at once.
@@ -125,7 +125,7 @@ class SchedulingTest(unittest.TestCase):
             self.assertEqual(fx.row(held)[0], "scheduled")
             # No holiday data for that year: held, not scheduled on a possible holiday.
             far = fx.followup(fx.business("Far Future"), fx.message(fx.business("Far Future 2"), "far@future.example", status="sent"), 1,
-                              dt.datetime(2030, 3, 4, 15, tzinfo=dt.timezone.utc))
+                              dt.datetime(2045, 3, 4, 15, tzinfo=dt.timezone.utc))
             self.assertEqual(fx.row(far)[0], "held")
             self.assertIn("no holiday data", fx.row(far)[3])
 
@@ -217,13 +217,13 @@ class LifecycleTest(unittest.TestCase):
         with connect() as conn:
             fx = Fixture(conn)
             lead = fx.business("Action Shop", zone="America/New_York", code="US-NY")
-            root = fx.message(lead, "action@shop.example", status="sent", sent_at=dt.datetime(2026, 12, 20, 15, tzinfo=dt.timezone.utc))
-            target = fx.followup(lead, root, 1, dt.datetime(2026, 12, 20, 15, tzinfo=dt.timezone.utc))
+            root = fx.message(lead, "action@shop.example", status="sent", sent_at=dt.datetime(2037, 12, 20, 15, tzinfo=dt.timezone.utc))
+            target = fx.followup(lead, root, 1, dt.datetime(2037, 12, 20, 15, tzinfo=dt.timezone.utc))
             as_owner(conn)
             with self.assertRaises(psycopg.Error, msg="a holiday is refused"):
-                conn.execute("select public.move_followup(%s, '2027-01-01')", (target,))
-            conn.execute("select public.move_followup(%s, '2027-01-05')", (target,))
-            self.assertEqual(fx.row(target)[2], dt.date(2027, 1, 5))
+                conn.execute("select public.move_followup(%s, '2038-01-01')", (target,))
+            conn.execute("select public.move_followup(%s, '2038-01-05')", (target,))
+            self.assertEqual(fx.row(target)[2], dt.date(2038, 1, 5))
             conn.execute("select public.skip_followup(%s)", (target,))
             as_owner(conn, False)
             self.assertEqual(fx.row(target)[0], "skipped")
