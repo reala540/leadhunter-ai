@@ -320,6 +320,7 @@ function JobPanel({ job, now, onCancel, onClose, elsewhere = false, gone = false
         : elsewhere ? "Running in another tab of this app; keep that tab open." : "You can open other pages; keep this tab open."}</p>}
     {gone ? <p className="text-xs">The tab doing this task was closed, so it stopped. Everything done so far is kept; start it again for the rest.</p>
       : job.state === "failed" && <p className="text-xs">Everything done so far is kept. Refresh the page and start again for the rest.</p>}
+    {!running && job.note && <p className="text-xs">{job.note}</p>}
     {job.state === "finished" && job.done > 0 && job.next && <a className="button small" href={job.next.href}>{job.next.label}</a>}
     {(job.found?.length ?? 0) > 0 && <details open><summary className="cursor-pointer">Found ({job.found!.length})</summary>
       <ul className="max-h-40 list-disc overflow-y-auto pl-5">{job.found!.map((item, index) => <li key={index}>{item.name}: {item.reason}</li>)}</ul></details>}

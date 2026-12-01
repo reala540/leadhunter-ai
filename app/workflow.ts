@@ -1181,8 +1181,15 @@ export async function sendBatch(): Promise<BatchResult> {
     if (delivery.hold === "daily") { result.stop = "Today's sending limit is reached. The rest will be ready to send tomorrow."; break; }
     result.waitSeconds = sendGapSeconds;
   }
-  const { count } = await db.from("messages").select("id", { count: "exact", head: true }).eq("status", "approved");
+  // Only first emails are left for this button; approved follow-ups wait for their scheduled time (sent automatically).
+  const [{ count }, { count: followUps }] = await Promise.all([
+    db.from("messages").select("id", { count: "exact", head: true }).eq("status", "approved").eq("sequence_step", 0),
+    db.from("messages").select("id", { count: "exact", head: true }).eq("status", "approved").gt("sequence_step", 0),
+  ]);
   result.remaining = count ?? 0;
+  if (!result.remaining && followUps) {
+    result.note = `All first emails are sent. ${followUps} approved follow-up${followUps === 1 ? " goes" : "s go"} out automatically on ${followUps === 1 ? "its" : "their"} scheduled day (see Follow-ups); this button does not send them.`;
+  }
   return result;
 }
 

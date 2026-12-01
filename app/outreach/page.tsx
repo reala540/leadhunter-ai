@@ -31,7 +31,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const pageSize = 50;
   let list = db.from("messages").select("id,subject,to_email,status,generated_by,created_at,sent_at,replied_at,sequence_step,businesses(name)", { count: "exact" }).order("created_at", { ascending: false }).order("id").range((page - 1) * pageSize, page * pageSize - 1);
   if (status) list = list.eq("status", status);
-  const [messages, selected, settings, quota, failed, statusRows, allDrafts, sentTotal] = await Promise.all([
+  const [messages, selected, settings, quota, failed, statusRows, allDrafts, sentTotal, readyFirst, readyFollowUps] = await Promise.all([
     list,
     selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
     db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address,gmail_status,gmail_checked_at").maybeSingle(),
@@ -41,6 +41,9 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     Promise.all(statuses.map((value) => db.from("messages").select("id", { count: "exact", head: true }).eq("status", value))),
     db.from("messages").select("id", { count: "exact", head: true }).eq("status", "draft"),
     db.from("messages").select("id", { count: "exact", head: true }).eq("status", "sent").not("gmail_thread_id", "is", null),
+    // "Ready to send" splits into first emails (this page's Send button) and follow-ups (sent automatically on their day).
+    db.from("messages").select("id", { count: "exact", head: true }).eq("status", "approved").eq("sequence_step", 0),
+    db.from("messages").select("id", { count: "exact", head: true }).eq("status", "approved").gt("sequence_step", 0),
   ]);
   // Every draft (for "Approve all" / "Regenerate all") and every email ever sent (for "Check for replies": a reply can
   // come at any time, and a late one may still ask to stop). The database returns at most 1,000 rows per request, so the lists
@@ -78,11 +81,13 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
         {settings.data?.gmail_status === "needs_reconnect" && <Link href="/settings">Reconnect in Settings</Link>}
         <span>· {quotaText(quota)}</span></p>
       <div className="actions">
-      <BatchRunner label={`Send all approved (up to ${limit} a day)`} busyLabel="Sending" job="send" />
+      <BatchRunner label={`Send ${(readyFirst.count ?? 0).toLocaleString()} approved first email${readyFirst.count === 1 ? "" : "s"} (up to ${limit} a day)`} busyLabel="Sending" job="send" />
       {(failed.count ?? 0) > 0 && <form action={retryFailed}><button className="secondary">Retry {failed.count} failed email{failed.count === 1 ? "" : "s"}</button></form>}
       {/* A background task, 20 conversations per step: one big check went over Cloudflare's free-plan limit. */}
       <BatchRunner label="Check for replies" busyLabel="Checking replies" job="replies" ids={["inbox", ...replyIds]} size={20} className="secondary" />
       </div>
+      {(readyFollowUps.count ?? 0) > 0 && <p className="text-sm">{readyFollowUps.count!.toLocaleString()} approved follow-up{readyFollowUps.count === 1 ? " is" : "s are"} not sent by this button:
+        {" "}{readyFollowUps.count === 1 ? "it goes" : "they go"} out automatically on {readyFollowUps.count === 1 ? "its" : "their"} scheduled day, in the business&apos;s working hours. <Link href="/followups">See the Follow-ups calendar</Link></p>}
     </section>
 
     {selected?.error && <p role="alert" className="notice">The message could not be loaded. Refresh to retry.</p>}
