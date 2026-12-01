@@ -18,7 +18,6 @@ import { Pager } from "../components/pager";
 import { PersistentSelection } from "../components/persistent-selection";
 
 export const maxDuration = 60;
-const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 const statusLabels = { draft: "Drafts", approved: "Ready to send", sent: "Sent", sending: "Sending", failed: "Failed", cancelled: "Cancelled" };
 const statuses = ["draft", "approved", "sent", "sending", "failed", "cancelled"] as const;
 
@@ -32,8 +31,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const pageSize = 50;
   let list = db.from("messages").select("id,subject,to_email,status,generated_by,created_at,sent_at,replied_at,sequence_step,businesses(name)", { count: "exact" }).order("created_at", { ascending: false }).order("id").range((page - 1) * pageSize, page * pageSize - 1);
   if (status) list = list.eq("status", status);
-  const sixtyDaysAgo = daysAgo(60);
-  const [messages, selected, settings, quota, failed, statusRows, allDrafts, sentRecently] = await Promise.all([
+  const [messages, selected, settings, quota, failed, statusRows, allDrafts, sentTotal] = await Promise.all([
     list,
     selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
     db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address,gmail_status,gmail_checked_at").maybeSingle(),
@@ -41,20 +39,29 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     db.from("messages").select("id", { count: "exact", head: true }).eq("status", "failed"),
     // Counted by the database (one small request per status) instead of downloading every email's status.
     Promise.all(statuses.map((value) => db.from("messages").select("id", { count: "exact", head: true }).eq("status", value))),
-    // Every draft (all pages), for "Regenerate all drafts".
-    db.from("messages").select("id,sequence_step,businesses(country)").eq("status", "draft").order("created_at", { ascending: false }).limit(1000),
-    // Every conversation from the last 60 days, for "Check for replies" (a later reply may still ask to stop).
-    db.from("messages").select("id").eq("status", "sent").gte("sent_at", sixtyDaysAgo).not("gmail_thread_id", "is", null)
-      .order("sent_at", { ascending: false }).limit(1000),
+    db.from("messages").select("id", { count: "exact", head: true }).eq("status", "draft"),
+    db.from("messages").select("id", { count: "exact", head: true }).eq("status", "sent").not("gmail_thread_id", "is", null),
   ]);
-  const draftIds = (allDrafts.data ?? []).map((row) => row.id);
+  // Every draft (for "Approve all" / "Regenerate all") and every email ever sent (for "Check for replies": a reply can
+  // come at any time, and a late one may still ask to stop). The database returns at most 1,000 rows per request, so the lists
+  // are read in pages of 1,000 at the same time (up to 25,000 each); before, anything past 1,000 was left out.
+  const pages = <T,>(total: number | null, page: (from: number, to: number) => PromiseLike<{ data: T[] | null }>) =>
+    Promise.all(Array.from({ length: Math.ceil(Math.min(total ?? 0, 25_000) / 1000) }, (_, index) => page(index * 1000, index * 1000 + 999)))
+      .then((results) => results.flatMap((result) => result.data ?? []));
+  const [draftRows, sentRows] = await Promise.all([
+    pages(allDrafts.count, (from, to) => db.from("messages").select("id,sequence_step,businesses(country)").eq("status", "draft")
+      .order("created_at", { ascending: false }).order("id").range(from, to)),
+    pages(sentTotal.count, (from, to) => db.from("messages").select("id").eq("status", "sent")
+      .not("gmail_thread_id", "is", null).order("sent_at", { ascending: false }).order("id").range(from, to)),
+  ]);
+  const draftIds = [...new Set(draftRows.map((row) => row.id))];
   // Follow-up drafts keep the wording you approved: Regenerate leaves them out.
-  const regenerateIds = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0).map((row) => row.id);
-  const replyIds = (sentRecently.data ?? []).map((row) => row.id);
+  const regenerateIds = draftRows.filter((row) => row.sequence_step === 0).map((row) => row.id);
+  const replyIds = [...new Set(sentRows.map((row) => row.id))];
   // Drafts that need your confirmation before approving (UK: limited company; Canada/Australia: address published).
   const countryOf = (row: { businesses: unknown }) => (row.businesses as { country: string } | null)?.country ?? "";
-  const ukDrafts = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0 && countryOf(row) === "GB").length;
-  const publishedDrafts = (allDrafts.data ?? []).filter((row) => row.sequence_step === 0 && ["CA", "AU"].includes(countryOf(row))).length;
+  const ukDrafts = draftRows.filter((row) => row.sequence_step === 0 && countryOf(row) === "GB").length;
+  const publishedDrafts = draftRows.filter((row) => row.sequence_step === 0 && ["CA", "AU"].includes(countryOf(row))).length;
   const statusCounts: Record<string, number> = {};
   statuses.forEach((value, index) => { statusCounts[value] = statusRows[index].count ?? 0; });
   const message = selected?.data;
