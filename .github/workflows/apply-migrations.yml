@@ -1,0 +1,59 @@
+name: Apply database migrations
+
+# Runs the migration files a push to main adds (supabase/migrations/*.sql), in filename order, each in one transaction,
+# against the live database. Files already applied are never touched again: only files new in that push are run.
+# workflow_dispatch: run one named file by hand (for example one that failed).
+on:
+  push:
+    branches: [main]
+    paths: ["supabase/migrations/**.sql"]
+  workflow_dispatch:
+    inputs:
+      file:
+        description: "Migration file name in supabase/migrations/ to apply"
+        required: true
+
+concurrency:
+  group: apply-migrations
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -y -q postgresql-client
+      - name: Apply new migrations
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          FILE: ${{ inputs.file }}
+        run: |
+          if [ -n "$FILE" ]; then
+            files="supabase/migrations/$(basename "$FILE")"
+          else
+            files=$(git diff --name-only --diff-filter=A "$BEFORE" "$AFTER" -- 'supabase/migrations/*.sql' | sort)
+          fi
+          if [ -z "$files" ]; then echo "No new migrations."; exit 0; fi
+          for file in $files; do
+            echo "Applying $file"
+            psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -q -f "$file"
+          done
+          echo "APPLIED=$(echo $files | xargs -n1 basename | tr '\n' ' ')" >> "$GITHUB_ENV"
+      - name: Tell Telegram
+        if: always() && env.TELEGRAM_BOT_TOKEN != ''
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          text="🗄 Database migrations ${RESULT}: ${APPLIED:-none}"
+          curl -s -o /dev/null "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=${text}"
