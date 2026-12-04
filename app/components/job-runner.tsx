@@ -145,7 +145,7 @@ export function JobProvider({ children }: { children: React.ReactNode }) {
         }
         else {
           if (result.stop) { next.skipped.push({ name: "Stopped", reason: result.stop }); next.state = "finished"; }
-          else if (!result.remaining || next.rounds >= 400) next.state = "finished";
+          else if (!result.remaining || next.rounds >= 2000) next.state = "finished";
           else {
             // Steps that do nothing (and are not told to wait) mean nothing else can be done now.
             next.idle = result.done || result.waitSeconds ? 0 : job.idle + 1;

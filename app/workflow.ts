@@ -8,9 +8,10 @@ import { z } from "zod";
 import { requireAdmin } from "../lib/auth";
 import { decrypt, encrypt } from "../lib/crypto";
 import { checkEligibility } from "../lib/eligibility";
-import { GmailError, accessTokenWithExpiry, inboxUnsubscribes, isDailyLimit, isRateLimit, sendEmail, threadStates, tokenProblem } from "../lib/gmail";
+import { accessTokenWithExpiry, inboxUnsubscribes, threadStates, tokenProblem } from "../lib/gmail";
+import { sendFirstEmail, settleStuck, type SendSteps, type Stuck } from "../lib/sending";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
-import { closingLine, complianceFooter, formatEmailBody, generateDraft, htmlEmail } from "../lib/outreach";
+import { generateDraft } from "../lib/outreach";
 import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
@@ -269,8 +270,8 @@ async function outreachConflict(db: Db, businessId: string, email: string, stage
 
 async function senderSettings(db: Db) {
   const { data } = await db.from("owner_settings")
-    .select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address,gmail_token,gmail_access_token,gmail_access_expires_at").maybeSingle();
-  return data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, gmail_address: null, gmail_token: null,
+    .select("sender_name,business_name,postal_address,offer,daily_limit,auto_send,gmail_address,gmail_token,gmail_access_token,gmail_access_expires_at").maybeSingle();
+  return data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, auto_send: false, gmail_address: null, gmail_token: null,
     gmail_access_token: null, gmail_access_expires_at: null };
 }
 
@@ -407,53 +408,44 @@ export async function cancelMessage(form: FormData) {
   return go("/outreach", "Message cancelled.");
 }
 
-// Sends one approved email. "wait" means Gmail asked to slow down (the email is back in the queue, not failed);
-// "daily" means a daily limit was reached.
-type Delivery = { failure: null } | { failure: string; hold?: "wait" | "daily" };
+// Sends one approved first email (see lib/sending.ts). "wait" means Gmail asked to slow down (the email is back in the
+// queue, not failed); "daily" means a daily limit was reached; "blocked" means the database could not claim it now.
+type Delivery = { failure: null } | { failure: string; hold?: "wait" | "daily" | "blocked" };
+const signedInSteps = (db: Db): SendSteps => ({
+  claim: (id) => db.rpc("claim_message", { message_id: id }),
+  finish: (id, delivered, gmailMessage, gmailThread, failure) => db.rpc("finish_message", { message_id: id, delivered, gmail_message: gmailMessage,
+    gmail_thread: gmailThread, failure }),
+  release: (id, failure) => db.rpc("release_message", { message_id: id, failure }),
+  cancel: (id, failure) => db.from("messages").update({ status: "cancelled", error: failure }).eq("id", id).eq("status", "approved"),
+});
 async function deliver(db: Db, id: string, settings: Awaited<ReturnType<typeof senderSettings>>, token: string): Promise<Delivery> {
-  const { data: owner } = await db.from("messages").select("businesses(website_verdict)").eq("id", id).maybeSingle();
-  const business = owner?.businesses as { website_verdict?: string } | { website_verdict?: string }[] | null | undefined;
-  const line = closingLine((Array.isArray(business) ? business[0] : business)?.website_verdict ?? "", id);
-  const { data: claimed, error } = await db.rpc("claim_message", { message_id: id });
-  if (error || !claimed?.length) {
-    const reason = error?.message ?? "Could not claim the message";
-    // Refused for good (already emailed, unsubscribed, excluded): take it out of the queue so it never blocks the rest.
-    if (/^Not sent:|Recipient is suppressed|excluded from outreach/.test(reason)) {
-      await db.from("messages").update({ status: "cancelled", error: reason.slice(0, 500) }).eq("id", id).eq("status", "approved");
-    }
-    return { failure: reason, hold: /daily sending limit/i.test(reason) ? "daily" : undefined };
-  }
-  const message = claimed[0] as { to_email: string; subject: string; body: string; unsubscribe_token: string };
-  // Every email goes out laid out like a professional email (greeting, short paragraphs, sign-off), however it was written.
-  message.body = formatEmailBody(message.body);
-  let sent: Awaited<ReturnType<typeof sendEmail>>;
-  try {
-    sent = await sendEmail(token, {
-      from: settings.gmail_address!, fromName: settings.sender_name + (settings.business_name ? " — " + settings.business_name : ""),
-      to: message.to_email, subject: message.subject,
-      body: message.body + complianceFooter({ senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address }, line),
-      html: htmlEmail(message.body, { senderName: settings.sender_name, businessName: settings.business_name, postalAddress: settings.postal_address, email: settings.gmail_address! }, line),
-    });
-  } catch (failure) {
-    const reason = failure instanceof Error ? failure.message : "Delivery failed";
-    // Gmail asked to slow down, or its daily limit is reached: the email was not sent; put it back in the queue.
-    if (isRateLimit(failure) || isDailyLimit(failure)) {
-      await db.rpc("release_message", { message_id: id, failure: reason });
-      return { failure: reason, hold: isDailyLimit(failure) ? "daily" : "wait" };
-    }
-    // The access pass was withdrawn (401): nothing was sent. Back in the queue, and a new pass is fetched next step.
-    if (failure instanceof GmailError && failure.status === 401) {
-      await db.rpc("release_message", { message_id: id, failure: reason });
+  const { data: row } = await db.from("messages").select("businesses(website_verdict)").eq("id", id).maybeSingle();
+  const business = row?.businesses as { website_verdict?: string } | { website_verdict?: string }[] | null | undefined;
+  const verdict = (Array.isArray(business) ? business[0] : business)?.website_verdict ?? "";
+  const outcome = await sendFirstEmail(signedInSteps(db), token, { gmail_address: settings.gmail_address!, sender_name: settings.sender_name,
+    business_name: settings.business_name, postal_address: settings.postal_address }, id, verdict);
+  switch (outcome.result) {
+    case "sent": return { failure: null };
+    case "daily": return { failure: outcome.reason, hold: "daily" };
+    case "wait": return { failure: outcome.reason, hold: "wait" };
+    case "login":
+      // Nothing was sent: back in the queue, and a new access pass is fetched next step.
       await forgetAccessPass(db);
       return { failure: "Gmail asked for a fresh sign-in; the email is still queued and goes out on the next step.", hold: "wait" };
-    }
-    const { error: recordError } = await db.rpc("finish_message", { message_id: id, delivered: false, gmail_message: null, gmail_thread: null, failure: reason });
-    return { failure: recordError ? "Gmail reported a failure and its status could not be saved. Check the message before sending again." : reason };
+    case "blocked": return { failure: outcome.reason, hold: "blocked" };
+    case "unknown": return { failure: "Its result is unknown (" + outcome.reason.slice(0, 120) + "). It is checked in Gmail Sent before anything else is sent, and never sent twice." };
+    default: return { failure: outcome.reason };
   }
-  const { error: recordError } = await db.rpc("finish_message", {
-    message_id: id, delivered: true, gmail_message: sent.id, gmail_thread: sent.threadId, failure: null,
-  });
-  return { failure: recordError ? "Gmail accepted a message, but its sent status could not be saved. Check Gmail Sent before sending again." : null };
+}
+
+// First emails whose result was not recorded are settled from Gmail Sent before sending more, so none stays stuck in
+// "sending" (each one used to block a slot of the daily limit for good).
+async function settleStuckFirstEmails(db: Db, token: string) {
+  const { data } = await db.rpc("stuck_first_emails");
+  const stuck = (data ?? []) as Stuck[];
+  if (!stuck.length) return 0;
+  return settleStuck(stuck, token, (id, gmailMessage, gmailThread) =>
+    db.rpc("settle_stuck_first_email", { message_id: id, gmail_message: gmailMessage, gmail_thread: gmailThread }));
 }
 
 async function gmailSession(db: Db) {
@@ -514,10 +506,11 @@ export async function sendApproved(form: FormData) {
   const db = await requireAdmin(true);
   const single = uuid.safeParse(field(form, "id"));
   const { settings, token } = await gmailSession(db);
+  await settleStuckFirstEmails(db, token);
   await checkUnsubscribesWhileSending(db, token);  // never email someone who just unsubscribed
   // One email at a time: sending several in a row is what makes Gmail ask to slow down. "Send all approved" paces itself.
   // First emails only: approved follow-ups go out automatically at their scheduled time (stage 4).
-  let query = db.from("messages").select("id").eq("status", "approved").eq("sequence_step", 0).order("approved_at").limit(1);
+  let query = db.from("messages").select("id").eq("status", "approved").eq("sequence_step", 0).order("approved_at").order("id").limit(1);
   if (single.success) query = query.eq("id", single.data);
   const { data } = await query;
   if (!data?.length) return go("/outreach", "There are no approved messages to send.");
@@ -693,6 +686,16 @@ export async function saveDailyLimit(form: FormData) {
   const { data: stored } = await db.from("owner_settings").select("daily_limit").eq("owner_id", owner()).maybeSingle();
   if (stored?.daily_limit !== wanted) return go("/settings", "The daily limit could not be confirmed as saved. Refresh the page to see the current value.", "error");
   return go("/settings", `Daily sending limit saved: ${wanted} email${wanted === 1 ? "" : "s"} a day${wanted === defaultDailyLimit ? " (the default)" : ""}.`);
+}
+
+// "Send automatically" (Settings): the scheduled job sends approved first emails up to the daily limit.
+export async function setAutoSend(form: FormData) {
+  const db = await requireAdmin(true);
+  const on = field(form, "on") === "on";
+  const { error } = await db.from("owner_settings").upsert({ owner_id: owner(), auto_send: on, updated_at: new Date().toISOString() }, { onConflict: "owner_id" });
+  if (error) return go("/settings", "Could not change automatic sending. Nothing was changed; try again.", "error");
+  return go("/settings", on ? "Automatic sending is on: approved first emails go out every 15 minutes, up to your daily limit."
+    : "Automatic sending is off. Approved emails wait for you to press Send.");
 }
 
 export async function disconnectGmail() {
@@ -1168,17 +1171,26 @@ export async function sendBatch(): Promise<BatchResult> {
   const db = await requireAdmin(true);
   const { settings, token } = await gmailSession(db);
   const result: BatchResult = { done: 0, skipped: [] };
+  await settleStuckFirstEmails(db, token);
   const stopped = await checkUnsubscribesWhileSending(db, token);  // never email someone who just unsubscribed
   if (stopped) result.skipped.push({ name: `${stopped} address${stopped === 1 ? "" : "es"}`, reason: "unsubscribed by email; their emails were cancelled" });
   // One email per step; the page waits between steps so Gmail never sees a burst (bursts get HTTP 403 "slow down").
   // First emails only: approved follow-ups go out automatically at their scheduled time (stage 4).
-  const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").eq("sequence_step", 0).order("approved_at").limit(1);
+  const { data } = await db.from("messages").select("id,to_email").eq("status", "approved").eq("sequence_step", 0).order("approved_at").order("id").limit(1);
   for (const { id, to_email } of data ?? []) {
     const delivery = await deliver(db, id, settings, token);
     if (!delivery.failure) { result.done++; result.waitSeconds = sendGapSeconds; continue; }
     if (delivery.hold === "wait") { result.waitSeconds = 75; result.note = "Gmail asked to slow down; waiting a minute, then continuing."; continue; }
+    if (delivery.hold === "daily") {
+      // The real reason (how many were counted, and how many slots are kept for follow-ups due today).
+      result.stop = delivery.failure + ". The rest stay in Ready to send" +
+        (settings.auto_send ? " and go out automatically as slots free up." : " for the next send (or switch on automatic sending in Settings).");
+      break;
+    }
     result.skipped.push({ name: to_email, reason: delivery.failure });
-    if (delivery.hold === "daily") { result.stop = "Today's sending limit is reached. The rest will be ready to send tomorrow."; break; }
+    // The database could not claim it (not a reason specific to this email): stop and show why, instead of retrying
+    // the same email hundreds of times.
+    if (delivery.hold === "blocked") { result.stop = "Sending stopped: " + delivery.failure; break; }
     result.waitSeconds = sendGapSeconds;
   }
   // Only first emails are left for this button; approved follow-ups wait for their scheduled time (sent automatically).

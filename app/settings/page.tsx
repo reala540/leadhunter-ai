@@ -6,7 +6,7 @@ import { day } from "../labels";
 import { Shell } from "../shell";
 import { Folded, tally } from "../components/folded";
 import { GmailStatus } from "../components/gmail-status";
-import { addSuppression, checkGmailConnection, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveDailyLimit, saveSettings, testTelegram } from "../workflow";
+import { addSuppression, checkGmailConnection, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveDailyLimit, saveSettings, setAutoSend, testTelegram } from "../workflow";
 import { defaultDailyLimit, maxDailyLimit } from "../../lib/quota";
 import { dualTimeText } from "../../lib/time";
 
@@ -14,7 +14,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const db = await requireAdmin();
   const flash = await searchParams;
   const [settings, suppressions, runs, beats, tests] = await Promise.all([
-    db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,gmail_address,gmail_status,gmail_checked_at").maybeSingle(),
+    db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,auto_send,gmail_address,gmail_status,gmail_checked_at").maybeSingle(),
     db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(1000),
     db.from("enrichment_runs").select("kind,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(30),
     db.from("scheduler_heartbeats").select("source,cron,version,ran_at").order("ran_at", { ascending: false }).limit(1),
@@ -28,7 +28,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const researchSummary = (research?.summary ?? {}) as Record<string, unknown>;
   const modelsUsed = Object.entries((researchSummary.models ?? {}) as Record<string, number>);
   const webcheck = lastRun("webcheck");
-  const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, gmail_address: null };
+  const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, auto_send: false, gmail_address: null };
   return <Shell>
     <h1>Settings</h1>
     <Flash error={flash.error} notice={flash.notice} />
@@ -91,6 +91,17 @@ export default async function Settings({ searchParams }: { searchParams: Promise
       </form>
       <p className="text-xs">Gmail allows a normal account about {maxDailyLimit} recipients a day, so the app never goes above that. Emails go out one every
         15 seconds. Higher numbers raise the chance of landing in spam; increase slowly (for example 50 → 80 → 120) and watch for bounces.</p>
+      <h3 className="font-semibold">Send automatically</h3>
+      <p>{values.auto_send ? <><span className="badge good">On</span> Approved first emails (Emails → Ready to send) go out by themselves, oldest first,
+        up to {values.daily_limit} a day, until none are left. No browser tab needs to stay open.</>
+        : <><span className="badge warn">Off</span> Approved first emails go out only when you press Send on the Emails page (with the tab kept open).</>}</p>
+      <form action={setAutoSend}>
+        <input type="hidden" name="on" value={values.auto_send ? "" : "on"} />
+        <button className={values.auto_send ? "secondary" : ""}>{values.auto_send ? "Turn off automatic sending" : "Turn on automatic sending"}</button>
+      </form>
+      <p className="text-xs">The scheduled job runs every 15 minutes (it must be connected under Background work) and sends up to 6 emails each time,
+        10 seconds apart, never past the daily limit (slots needed by follow-ups due today are kept for them). Before sending it checks your inbox for
+        unsubscribe requests, and every email gets the same checks as when you press Send.</p>
     </section>
     <section className="panel space-y-3">
       <h2>Gmail</h2>

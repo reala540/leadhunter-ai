@@ -34,7 +34,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const [messages, selected, settings, quota, failed, statusRows, allDrafts, sentTotal, readyFirst, readyFollowUps] = await Promise.all([
     list,
     selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
-    db.from("owner_settings").select("daily_limit,gmail_address,sender_name,business_name,postal_address,gmail_status,gmail_checked_at").maybeSingle(),
+    db.from("owner_settings").select("daily_limit,auto_send,gmail_address,sender_name,business_name,postal_address,gmail_status,gmail_checked_at").maybeSingle(),
     sendingQuota(db),
     db.from("messages").select("id", { count: "exact", head: true }).eq("status", "failed"),
     // Counted by the database (one small request per status) instead of downloading every email's status.
@@ -86,6 +86,10 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
       {/* A background task, 20 conversations per step: one big check went over Cloudflare's free-plan limit. */}
       <BatchRunner label="Check for replies" busyLabel="Checking replies" job="replies" ids={["inbox", ...replyIds]} size={20} className="secondary" />
       </div>
+      {(readyFirst.count ?? 0) > 0 && <p className="text-sm">{settings.data?.auto_send
+        ? <>Automatic sending is on: these go out by themselves every 15 minutes, up to {limit} a day, until none are left.</>
+        : <>Automatic sending is off: press Send and keep this tab open, or <Link href="/settings">turn on automatic sending in Settings</Link> to send up to {limit} a day without the tab.</>}
+        {quota.left === 0 && <> Today&apos;s limit is used up ({quotaText(quota)}); sending continues as slots free up over the next 24 hours.</>}</p>}
       {(readyFollowUps.count ?? 0) > 0 && <p className="text-sm">{readyFollowUps.count!.toLocaleString()} approved follow-up{readyFollowUps.count === 1 ? " is" : "s are"} not sent by this button:
         {" "}{readyFollowUps.count === 1 ? "it goes" : "they go"} out automatically on {readyFollowUps.count === 1 ? "its" : "their"} scheduled day, in the business&apos;s working hours. <Link href="/followups">See the Follow-ups calendar</Link></p>}
     </section>

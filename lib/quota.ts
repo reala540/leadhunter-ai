@@ -7,20 +7,24 @@ type Db = Awaited<ReturnType<typeof requireAdmin>>;
 export const defaultDailyLimit = 50;
 export const maxDailyLimit = 500;
 
-// Today's sending allowance, counted exactly as the database counts it when sending: emails sent in the last 24 hours
-// (or since you restarted the count, if that is more recent). Both My leads and Emails show this same figure.
+// Today's sending allowance, counted by the database exactly as it counts when sending (emails sent in the last 24
+// hours, or since you restarted the count; an email still being sent counts from when it was claimed), plus the slots
+// kept for approved follow-ups due within 24 hours. Both My leads and Emails show this same figure.
 export async function sendingQuota(db: Db) {
-  const { data: settings } = await db.from("owner_settings").select("daily_limit,count_sends_from").maybeSingle();
+  const { data: settings } = await db.from("owner_settings").select("owner_id,daily_limit").maybeSingle();
   const limit = settings?.daily_limit ?? defaultDailyLimit;
-  const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
-  const since = settings?.count_sends_from && settings.count_sends_from > dayAgo ? settings.count_sends_from : dayAgo;
-  const { count } = await db.from("messages").select("id", { count: "exact", head: true }).in("status", ["sending", "sent"]).gt("sent_at", since);
-  const sent = count ?? 0;
-  return { sent, limit, left: Math.max(0, limit - sent) };
+  if (!settings?.owner_id) return { sent: 0, limit, left: limit, kept: 0 };
+  const [{ data: counted }, { data: reserved }] = await Promise.all([
+    db.rpc("sends_counted", { target_owner: settings.owner_id }),
+    db.rpc("followup_slots_kept", { target_owner: settings.owner_id }),
+  ]);
+  const sent = Number(counted ?? 0);
+  const kept = Number(reserved ?? 0);
+  return { sent, limit, kept, left: Math.max(0, limit - sent - kept) };
 }
 
-export const quotaText = (quota: { sent: number; limit: number; left: number }) =>
-  `${quota.sent} of ${quota.limit} sent today · ${quota.left} left`;
+export const quotaText = (quota: { sent: number; limit: number; left: number; kept?: number }) =>
+  `${quota.sent} of ${quota.limit} sent today` + (quota.kept ? ` · ${quota.kept} kept for follow-ups due today` : "") + ` · ${quota.left} left`;
 
 // While sending, the inbox is checked for "Unsubscribe" replies at most every 10 minutes: due when it was never
 // checked, when the last check is 10 minutes old, or when the stored time is unreadable or in the future.

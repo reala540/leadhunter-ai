@@ -6,6 +6,7 @@ import { closingLine, complianceFooter, formatEmailBody, htmlEmail } from "./out
 import { supabaseKey, supabaseUrl } from "./env";
 import { sendTelegram } from "./telegram";
 import { followUpDraft } from "./followups";
+import { sendFirstEmail, settleStuck, type SendSteps, type Stuck } from "./sending";
 
 // The scheduled job (Cloudflare's timer) has no signed-in user. It identifies itself with this key, derived from
 // LEADHUNTER_SECRET: only the app can make it, and the database keeps only its hash (registered by you in Settings).
@@ -42,6 +43,7 @@ export async function runScheduledJob(cron: string, version: Version, source: "c
   }
   if ((data as { gmail_test_waiting?: boolean } | null)?.gmail_test_waiting) await gmailTest(db, key);
   await sendDueFollowUps(db, key);
+  await sendFirstEmailsAutomatically(db, key);
   await prepareFollowUps(db, key);
   console.log(JSON.stringify({ event: "scheduler_ran", cron, ms: Date.now() - started }));
 }
@@ -262,5 +264,74 @@ export async function sendDueFollowUps(db: ReturnType<typeof jobClient>, key: st
     }
   }
   if (outcome.sent) await sendTelegram(`📨 ${outcome.sent} follow-up${outcome.sent === 1 ? "" : "s"} sent.`);
+  return outcome;
+}
+
+// Automatic sending of approved first emails ("Send automatically" in Settings): each run (every 15 minutes) sends up to
+// `perRun` of them, oldest approval first, never past your daily limit (the database counts it, keeping the slots of
+// follow-ups due today). 6 per run reaches 500 a day; the 10-second gap keeps Gmail from asking to slow down. First
+// emails whose result was not recorded are looked up in Gmail Sent first and never sent twice.
+export const autoSendPerRun = 6;
+export async function sendFirstEmailsAutomatically(db: ReturnType<typeof jobClient>, key: string,
+  options: { perRun?: number; gapMs?: number; send?: Parameters<typeof sendFirstEmail>[5] } = {}) {
+  const outcome = { sent: 0, refused: 0, failed: 0, settled: 0, stoppedBy: "" };
+  const { data: senderRows, error } = await db.rpc("scheduler_sender", { scheduler_key: key });
+  if (error) { console.error(JSON.stringify({ event: "auto_send_failed", message: error.message })); return outcome; }
+  const sender = (senderRows as { gmail_address: string | null; gmail_token: string | null; sender_name: string | null; business_name: string | null;
+    postal_address: string | null; auto_send: boolean }[] | null)?.[0];
+  if (!sender?.auto_send) return outcome;
+  const { data: stuckRows } = await db.rpc("scheduler_stuck_first_emails", { scheduler_key: key });
+  const stuck = (stuckRows ?? []) as Stuck[];
+  const { data: dueRows } = await db.rpc("scheduler_first_emails", { scheduler_key: key, how_many: options.perRun ?? autoSendPerRun });
+  const due = (dueRows ?? []) as { message_id: string; to_email: string; website_verdict: string | null }[];
+  if (!stuck.length && !due.length) return outcome;
+  if (!sender.gmail_token || !sender.gmail_address || !sender.sender_name || !sender.postal_address) {
+    outcome.stoppedBy = "Gmail or your sender details (name, postal address) are not set in Settings";
+    return outcome;
+  }
+  let token: string;
+  try {
+    token = await accessToken(decrypt(sender.gmail_token));
+  } catch (failure) {
+    outcome.stoppedBy = tokenProblem(failure).message;
+    console.error(JSON.stringify({ event: "auto_send_login_failed", message: outcome.stoppedBy }));
+    return outcome;
+  }
+  outcome.settled = await settleStuck(stuck, token, (id, gmailMessage, gmailThread) =>
+    db.rpc("scheduler_settle_first_email", { scheduler_key: key, message_id: id, gmail_message: gmailMessage, gmail_thread: gmailThread }));
+  if (!due.length) return outcome;
+
+  // Unsubscribe requests in the inbox first (a failed check sends nothing this run: never assume nobody unsubscribed).
+  try {
+    for (const address of await inboxUnsubscribes(token, Date.now() - 60 * 86_400_000, 1)) {
+      await db.rpc("scheduler_stop_emailing", { scheduler_key: key, address });
+    }
+  } catch {
+    outcome.stoppedBy = "Gmail could not be checked for unsubscribe requests";
+    return outcome;
+  }
+
+  const steps: SendSteps = {
+    claim: (id) => db.rpc("scheduler_claim_message", { scheduler_key: key, message_id: id }),
+    finish: (id, delivered, gmailMessage, gmailThread, failure) => db.rpc("scheduler_finish_message", { scheduler_key: key, message_id: id, delivered,
+      gmail_message: gmailMessage, gmail_thread: gmailThread, failure }),
+    release: (id, failure) => db.rpc("scheduler_release_message", { scheduler_key: key, message_id: id, failure }),
+    cancel: (id, failure) => db.rpc("scheduler_cancel_message", { scheduler_key: key, message_id: id, failure }),
+  };
+  const details = { gmail_address: sender.gmail_address, sender_name: sender.sender_name, business_name: sender.business_name, postal_address: sender.postal_address };
+  const gap = options.gapMs ?? 10_000;
+  for (const [index, item] of due.entries()) {
+    if (index && gap) await new Promise((resolve) => setTimeout(resolve, gap));
+    const result = await sendFirstEmail(steps, token, details, item.message_id, item.website_verdict ?? "", options.send);
+    if (result.result === "sent") { outcome.sent++; continue; }
+    if (result.result === "refused") { outcome.refused++; continue; }
+    if (result.result === "failed") { outcome.failed++; continue; }
+    // A limit, Gmail asking to slow down, a login problem, or an unknown result: stop this run; the next one carries on.
+    outcome.stoppedBy = result.reason;
+    if (result.result === "login") await sendTelegram("⚠️ Automatic sending paused: Gmail login problem. Reconnect Gmail in Settings.");
+    break;
+  }
+  if (outcome.sent) await sendTelegram(`📤 ${outcome.sent} approved email${outcome.sent === 1 ? "" : "s"} sent automatically.`);
+  console.log(JSON.stringify({ event: "auto_send", ...outcome }));
   return outcome;
 }

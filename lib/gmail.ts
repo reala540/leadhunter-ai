@@ -154,6 +154,20 @@ export async function findSentWithId(token: string, to: string, sinceMs: number,
   return matches;
 }
 
+// Emails in Sent to this address since a moment, with their conversation: those carrying the app's label `appId`, or
+// with `appId` null any of them (for emails sent before first emails carried a label: the app never sends two
+// emails to one address, so any email to it since it was approved is that one).
+export async function findSent(token: string, to: string, sinceMs: number, appId: string | null, request: typeof fetch = fetch) {
+  const query = `in:sent to:${to} after:${Math.floor(sinceMs / 1000) - 60}`;
+  const found = await gmailApi("messages?maxResults=20&q=" + encodeURIComponent(query), token, request) as { messages?: { id: string; threadId?: string }[] };
+  const matches: { id: string; threadId: string | null }[] = [];
+  for (const message of found.messages ?? []) {
+    if (appId !== null && (await messageHeaders(token, message.id, [appIdHeader], request))[appIdHeader] !== appId) continue;
+    matches.push({ id: message.id, threadId: message.threadId ?? null });
+  }
+  return matches;
+}
+
 export async function sendEmail(token: string, email: OutgoingEmail, request: typeof fetch = fetch) {
   const sent = await gmailApi("messages/send", token, request, { method: "POST",
     body: JSON.stringify({ raw: buildMime(email), ...(email.threadId ? { threadId: email.threadId } : {}) }) }) as { id?: string; threadId?: string };
