@@ -65,11 +65,25 @@ test("a run without a waiting test records a heartbeat and only prepares follow-
   await withFetch(services.fake, () => runScheduledJob("*/15 * * * *", { id: "abcdef123456", timestamp: "2026-11-24T10:00:00Z" }));
   assert.deepEqual(services.calls.map((call) => new URL(call.url).pathname), ["/rest/v1/rpc/scheduler_heartbeat",
     "/rest/v1/rpc/scheduler_followups_due", "/rest/v1/rpc/scheduler_unresolved_followups", "/rest/v1/rpc/scheduler_sender",
-    "/rest/v1/rpc/scheduler_followups_to_prepare", "/rest/v1/rpc/scheduler_followups_summary"], "nothing due, automatic sending off: no Gmail, no sending");
+    "/rest/v1/rpc/scheduler_followups_to_prepare", "/rest/v1/rpc/scheduler_followups_summary", "/rest/v1/rpc/scheduler_drafts_to_approve"],
+    "nothing due, automatic sending off: no Gmail, no sending");
   const beat = services.calls[0].body as { scheduler_key: string; version: string; source: string };
   assert.equal(beat.scheduler_key, schedulerKey());
   assert.equal(beat.source, "cloudflare");
   assert.match(beat.version, /^abcdef12 deployed 2026-11-24/);
+});
+
+test("runs every 5 minutes take turns: preparing and approving, follow-ups, first emails", async () => {
+  const at = (minute: number) => Date.UTC(2026, 11, 5, 10, minute);
+  const paths = async (minute: number) => {
+    const services = fakeServices({ waiting: false });
+    await withFetch(services.fake, () => runScheduledJob("*/5 * * * *", undefined, "cloudflare", at(minute)));
+    return services.calls.map((call) => new URL(call.url).pathname.replace("/rest/v1/rpc/", "")).slice(1);
+  };
+  assert.deepEqual(await paths(0), ["scheduler_followups_to_prepare", "scheduler_followups_summary", "scheduler_drafts_to_approve"]);
+  assert.deepEqual(await paths(20), ["scheduler_followups_due", "scheduler_unresolved_followups"]);
+  assert.deepEqual(await paths(40), ["scheduler_sender"]);
+  assert.deepEqual(await paths(45), ["scheduler_followups_to_prepare", "scheduler_followups_summary", "scheduler_drafts_to_approve"]);
 });
 
 test("the Gmail test sends one email to yourself only and finds it again in Sent by the app's label", async () => {

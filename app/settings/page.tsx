@@ -6,7 +6,7 @@ import { day } from "../labels";
 import { Shell } from "../shell";
 import { Folded, tally } from "../components/folded";
 import { GmailStatus } from "../components/gmail-status";
-import { addSuppression, checkGmailConnection, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveDailyLimit, saveSettings, setAutoSend, testTelegram } from "../workflow";
+import { addSuppression, checkGmailConnection, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveDailyLimit, savePerRunLimit, saveSettings, setAutoApprove, setAutoSend, testTelegram } from "../workflow";
 import { defaultDailyLimit, maxDailyLimit } from "../../lib/quota";
 import { dualTimeText } from "../../lib/time";
 
@@ -14,7 +14,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const db = await requireAdmin();
   const flash = await searchParams;
   const [settings, suppressions, runs, beats, tests] = await Promise.all([
-    db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,auto_send,gmail_address,gmail_status,gmail_checked_at").maybeSingle(),
+    db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,auto_send,auto_approve,per_run_limit,gmail_address,gmail_status,gmail_checked_at").maybeSingle(),
     db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(1000),
     db.from("enrichment_runs").select("kind,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(30),
     db.from("scheduler_heartbeats").select("source,cron,version,ran_at").order("ran_at", { ascending: false }).limit(1),
@@ -28,7 +28,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const researchSummary = (research?.summary ?? {}) as Record<string, unknown>;
   const modelsUsed = Object.entries((researchSummary.models ?? {}) as Record<string, number>);
   const webcheck = lastRun("webcheck");
-  const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, auto_send: false, gmail_address: null };
+  const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, auto_send: false, auto_approve: false, per_run_limit: 30, gmail_address: null };
   return <Shell>
     <h1>Settings</h1>
     <Flash error={flash.error} notice={flash.notice} />
@@ -59,9 +59,9 @@ export default async function Settings({ searchParams }: { searchParams: Promise
         <li><strong>📅 Follow-ups:</strong> switch them on or off, confirm locations and see the calendar on the <Link href="/followups">Follow-ups</Link> page.</li>
         <li><strong>🌐 Website check:</strong> {webcheck ? <>{webcheck.status === "failed" ? <span className="badge warn">Failed</span> : <span className="badge good">Working</span>}{" "}
           last run {day(webcheck.started_at)}: {webcheck.processed.toLocaleString()} businesses checked</> : "not run yet."}</li>
-        <li className="space-y-2"><strong>⏱ Scheduler (Cloudflare, every 15 minutes):</strong>{" "}
+        <li className="space-y-2"><strong>⏱ Scheduler (Cloudflare, every 5 minutes):</strong>{" "}
           {beat ? <>last run {dualTimeText(beat.ran_at)}{beat.version ? ` · version ${beat.version}` : ""}</> : "no heartbeat yet."}
-          <span className="block text-xs">Tests only for now: it records that it ran and carries out the Gmail test you ask for. It sends nothing else.</span>
+          <span className="block text-xs">Each run takes a turn: preparing and approving drafts, sending follow-ups, then sending first emails (each every 15 minutes). It also carries out the Gmail test you ask for.</span>
           {gmailTest && <span className="block">Gmail test: <span className={"badge " + (gmailTest.status === "passed" ? "good" : gmailTest.status === "failed" ? "warn" : "")}>{gmailTest.status}</span>{" "}
             {dualTimeText(gmailTest.finished_at ?? gmailTest.requested_at)}
             {gmailSteps.length > 0 && <span className="block text-xs">{gmailSteps.map(([step, value]) => `${step}: ${typeof value === "object" && value ? JSON.stringify(value) : String(value)}`).join(" · ")}</span>}</span>}
@@ -99,9 +99,29 @@ export default async function Settings({ searchParams }: { searchParams: Promise
         <input type="hidden" name="on" value={values.auto_send ? "" : "on"} />
         <button className={values.auto_send ? "secondary" : ""}>{values.auto_send ? "Turn off automatic sending" : "Turn on automatic sending"}</button>
       </form>
-      <p className="text-xs">The scheduled job runs every 15 minutes (it must be connected under Background work) and sends up to 6 emails each time,
-        10 seconds apart, never past the daily limit (slots needed by follow-ups due today are kept for them). Before sending it checks your inbox for
-        unsubscribe requests, and every email gets the same checks as when you press Send.</p>
+      <h3 className="font-semibold">Emails per run</h3>
+      <p>Each run of the scheduled job sends up to <strong>{values.per_run_limit}</strong> follow-ups (in their 10:00–16:00 window) and up to{" "}
+        <strong>{values.per_run_limit}</strong> first emails. Follow-ups and first emails each get a run every 15 minutes, so this sets how fast your
+        daily limit of {values.daily_limit} is reached; the daily limit still caps the total.</p>
+      <form action={savePerRunLimit} className="flex flex-wrap items-end gap-3">
+        <label>Emails per run (1–30)<input name="per_run_limit" type="number" min={1} max={30} step={1} defaultValue={values.per_run_limit} required /></label>
+        <button>Save</button>
+      </form>
+      <p className="text-xs">30 is the most one run can send on Cloudflare&apos;s free plan; anything that does not fit goes in the next run. Emails in a run
+        go out 6 seconds apart. Before sending, the job checks your inbox for unsubscribe requests (and, for follow-ups, each conversation for a reply),
+        and every email gets the same checks as when you press Send. The scheduler must be connected (Background work above).</p>
+      <h3 className="font-semibold">Approve automatically</h3>
+      <p>{values.auto_approve ? <><span className="badge good">On</span> Drafts (first emails and follow-ups) are approved by themselves every 15 minutes.</>
+        : <><span className="badge warn">Off</span> Drafts wait for you to approve them on the Emails page.</>}</p>
+      <form action={setAutoApprove}>
+        <input type="hidden" name="on" value={values.auto_approve ? "" : "on"} />
+        <button className={values.auto_approve ? "secondary" : ""}>{values.auto_approve ? "Turn off automatic approval" : "Turn on automatic approval"}</button>
+      </form>
+      <p className="text-xs">Turning this on is your standing confirmation, for every draft, of what you otherwise tick by hand: UK businesses are limited
+        companies (Ltd, PLC, LLP) unless you marked one as a sole trader or partnership, and Canadian and Australian addresses are published by the
+        business with no &ldquo;no marketing&rdquo; note and your offer is relevant to them. You remain responsible for that being true. Every other check
+        still applies (qualified lead, email on record, not unsubscribed, not already emailed, no &ldquo;no marketing&rdquo; notice found); a draft that
+        fails one stays a draft so you can see why.</p>
     </section>
     <section className="panel space-y-3">
       <h2>Gmail</h2>

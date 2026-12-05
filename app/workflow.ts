@@ -698,6 +698,26 @@ export async function setAutoSend(form: FormData) {
     : "Automatic sending is off. Approved emails wait for you to press Send.");
 }
 
+// "Approve automatically" (Settings): the scheduled job approves drafts with the checks of "Confirm & approve all drafts".
+export async function setAutoApprove(form: FormData) {
+  const db = await requireAdmin(true);
+  const on = field(form, "on") === "on";
+  const { error } = await db.from("owner_settings").upsert({ owner_id: owner(), auto_approve: on, updated_at: new Date().toISOString() }, { onConflict: "owner_id" });
+  if (error) return go("/settings", "Could not change automatic approval. Nothing was changed; try again.", "error");
+  return go("/settings", on ? "Automatic approval is on: drafts that pass every check are approved every 15 minutes."
+    : "Automatic approval is off. Drafts wait for your approval.");
+}
+
+// "Emails per run" (Settings): 1 to 30.
+export async function savePerRunLimit(form: FormData) {
+  const db = await requireAdmin(true);
+  const wanted = Number(field(form, "per_run_limit"));
+  if (!Number.isInteger(wanted) || wanted < 1 || wanted > 30) return go("/settings", "Enter a whole number from 1 to 30 for emails per run.", "error");
+  const { error } = await db.rpc("set_per_run_limit", { per_run: wanted });
+  if (error) return go("/settings", "Could not save emails per run. Nothing was changed; try again.", "error");
+  return go("/settings", `Saved: up to ${wanted} email${wanted === 1 ? "" : "s"} per run.`);
+}
+
 export async function disconnectGmail() {
   const db = await requireAdmin(true);
   await db.from("owner_settings").update({ gmail_address: null, gmail_token: null, gmail_access_token: null, gmail_access_expires_at: null,
@@ -711,7 +731,7 @@ export async function testTelegram() {
   return go("/settings", result.ok ? "Telegram test message sent. Check your Telegram." : result.reason, result.ok ? "notice" : "error");
 }
 
-// The scheduled job (Cloudflare's timer, every 15 minutes) proves itself before follow-ups are built: connecting stores
+// The scheduled job (Cloudflare's timer, every 5 minutes) proves itself before follow-ups are built: connecting stores
 // the hash of its key so it can record heartbeats; the Gmail test is carried out by its next run.
 export async function connectScheduler() {
   const db = await requireAdmin(true);
@@ -723,14 +743,14 @@ export async function connectScheduler() {
   }
   const { error } = await db.rpc("scheduler_register", { key_hash: hash });
   if (error) return go("/settings", "Could not connect the scheduler: " + error.message.slice(0, 120), "error");
-  return go("/settings", "Scheduler connected. Its first heartbeat appears within 15 minutes.");
+  return go("/settings", "Scheduler connected. Its first heartbeat appears within 5 minutes.");
 }
 
 export async function requestGmailTest() {
   const db = await requireAdmin(true);
   const { data, error } = await db.rpc("request_gmail_test");
   if (error) return go("/settings", "Could not ask for the Gmail test: " + error.message.slice(0, 120), "error");
-  return go("/settings", data ? "Gmail test requested. The scheduled job runs it within 15 minutes and sends one email to your own address."
+  return go("/settings", data ? "Gmail test requested. The scheduled job runs it within 5 minutes and sends one email to your own address."
     : "A Gmail test is already waiting or running.");
 }
 

@@ -3,6 +3,7 @@ first emails carry a label and are settled from Gmail Sent, and the scheduled jo
 only up to the daily limit."""
 import datetime as dt
 import hashlib
+import json
 import unittest
 
 from test_followups_db import KEY, OWNER, Fixture, as_owner, connect
@@ -122,6 +123,65 @@ class SendingTest(unittest.TestCase):
             other = fx.message(fx.business("Excluded"), "x@x.example", status="approved")
             conn.execute("select public.scheduler_cancel_message(%s, %s, 'Not sent: excluded')", (KEY, other))
             self.assertEqual(conn.execute("select status from public.messages where id = %s", (other,)).fetchone()[0], "cancelled")
+
+
+class BulkAndApprovalTest(unittest.TestCase):
+    def test_first_emails_claimed_and_recorded_in_bulk_with_your_per_run_number(self):
+        with connect() as conn:
+            fx = Fixture(conn)
+            register(conn)
+            conn.execute("update public.owner_settings set auto_send = true, daily_limit = 100, per_run_limit = 3 where owner_id = %s", (OWNER,))
+            ids = [fx.message(fx.business(f"Bulk {index}"), f"x@bulk{index}.example", status="approved") for index in range(5)]
+            due = [row[0] for row in conn.execute("select message_id from public.scheduler_first_emails(%s, 30)", (KEY,)).fetchall()]
+            self.assertEqual(due, ids[:3], "your per-run number")
+            # One already emailed at the same address: refused for good and taken out of the queue by the claim itself.
+            dupe = fx.message(fx.business("Dupe"), "x@bulk0.example", status="approved")
+            rows = conn.execute("select message_id, label, failure from public.scheduler_claim_messages(%s, %s)", (KEY, [ids[0], ids[1], ids[2]])).fetchall()
+            self.assertTrue(all(row[1] and row[2] is None for row in rows))
+            conn.execute("select public.scheduler_finish_messages(%s, %s::jsonb)", (KEY, json.dumps([
+                {"id": str(ids[0]), "outcome": "delivered", "gmail_message": "g0", "gmail_thread": "t0"},
+                {"id": str(ids[1]), "outcome": "failed", "failure": "Invalid To header"},
+                {"id": str(ids[2]), "outcome": "retry", "failure": "slow down"}])))
+            status = dict(conn.execute("select id, status from public.messages where id = any(%s)", (ids + [dupe],)).fetchall())
+            self.assertEqual([status[i] for i in ids[:3]], ["sent", "failed", "approved"])
+            failure = conn.execute("select failure from public.scheduler_claim_messages(%s, %s)", (KEY, [dupe])).fetchone()[0]
+            self.assertRegex(failure, "^Not sent:")
+            self.assertEqual(conn.execute("select status from public.messages where id = %s", (dupe,)).fetchone()[0], "cancelled")
+            as_owner(conn)
+            with self.assertRaisesRegex(Exception, "from 1 to 30"):
+                conn.execute("select public.set_per_run_limit(31)")
+            conn.execute("select public.set_per_run_limit(30)")
+            as_owner(conn, False)
+
+    def test_automatic_approval_facts_and_approval(self):
+        with connect() as conn:
+            fx = Fixture(conn)
+            register(conn)
+            lead = fx.business("Approve Me")
+            conn.execute("update public.businesses set country = 'GB' where id = %s", (lead,))
+            draft = fx.message(lead, "hello@approve.example")
+            facts = "select message_id, country, entity_type, contact_status, suppressed, confirmed_website, conflict from public.scheduler_drafts_to_approve(%s, 300)"
+            self.assertEqual(conn.execute(facts, (KEY,)).fetchall(), [], "off by default")
+            self.assertEqual(conn.execute("select public.scheduler_approve_drafts(%s, %s::jsonb)", (KEY, json.dumps([{"id": str(draft), "eligibility": {}}]))).fetchone()[0], 0)
+            conn.execute("update public.owner_settings set auto_approve = true where owner_id = %s", (OWNER,))
+            row = conn.execute(facts, (KEY,)).fetchone()
+            self.assertEqual(row[:2], (draft, "GB"))
+            self.assertIsNone(row[6])
+            approved = conn.execute("select public.scheduler_approve_drafts(%s, %s::jsonb)", (KEY, json.dumps([{"id": str(draft), "eligibility": {"auto_approved": True}}]))).fetchone()[0]
+            self.assertEqual(approved, 1)
+            self.assertEqual(conn.execute("select status, approved_at is not null, eligibility->>'auto_approved' from public.messages where id = %s", (draft,)).fetchone(),
+                             ("approved", True, "true"))
+
+    def test_followups_claimed_and_recorded_in_bulk(self):
+        with connect() as conn:
+            fx = Fixture(conn)
+            register(conn)
+            # Unknown targets come back as skipped; empty lists do nothing.
+            rows = conn.execute("select followup_id, outcome from public.scheduler_claim_followups(%s, %s, false)", (KEY, ["00000000-0000-4000-8000-000000000000"])).fetchall()
+            self.assertEqual([r[1] for r in rows], ["skip"])
+            self.assertEqual(conn.execute("select public.scheduler_finish_followups(%s, '[]'::jsonb)", (KEY,)).fetchone()[0], 0)
+            conn.execute("select public.scheduler_postpone_followups(%s, '{}'::uuid[], 'x')", (KEY,))
+            self.assertEqual(conn.execute("select count(*) from public.scheduler_followups_due(%s, 30)", (KEY,)).fetchone()[0], 0)
 
 
 if __name__ == "__main__":

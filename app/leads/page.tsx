@@ -39,7 +39,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
     applyStep(todo(), "call").eq("has_phone", true),
     applyStep(todo(), "call").eq("has_phone", false).eq("has_social", true),
     db.from("messages").select("id", head).eq("status", "draft"),
-    db.from("messages").select("id", head).eq("status", "approved"),
+    db.from("messages").select("id", head).eq("status", "approved").eq("sequence_step", 0),
     sendingQuota(db),
     todo(),
   ]);
@@ -105,7 +105,7 @@ export default async function Leads({ searchParams }: { searchParams: Promise<Pa
           <BatchRunner label={`✉ Draft all ${readyIds.length.toLocaleString()}`} busyLabel="Drafting" ids={readyIds} job="draft" size={3}
             className="small" next={{ href: "/outreach?status=draft", label: "Review the drafts →" }} />)}
         {row("3. Drafts waiting for your approval", drafts.count ?? 0, (drafts.count ?? 0) > 0 ? "/outreach?status=draft" : null, null)}
-        {row("4. Approved, waiting to send", <>{approved.count ?? 0} <span className="font-normal">· {quotaText(quota)}</span></>,
+        {row("4. Ready to send", <>{approved.count ?? 0} <span className="font-normal">· {quotaText(quota)}</span></>,
           (approved.count ?? 0) > 0 ? "/outreach" : null, null)}
         {((byPhone.count ?? 0) + (bySocial.count ?? 0)) > 0 && row("No email: call or message instead",
           `${byPhone.count ?? 0} by phone · ${bySocial.count ?? 0} on social media`, "/leads?step=call", null)}

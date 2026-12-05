@@ -18,19 +18,25 @@ import { Pager } from "../components/pager";
 import { PersistentSelection } from "../components/persistent-selection";
 
 export const maxDuration = 60;
-const statusLabels = { draft: "Drafts", approved: "Ready to send", sent: "Sent", sending: "Sending", failed: "Failed", cancelled: "Cancelled" };
+// "Ready to send" is approved first emails (sent by Send, or automatically); "Follow-ups ready" is approved follow-ups,
+// which go out automatically on their scheduled day. Both are "approved" in the database.
+const statusLabels = { draft: "Drafts", approved: "Ready to send", followups: "Follow-ups ready", sent: "Sent", sending: "Sending", failed: "Failed", cancelled: "Cancelled" };
+const rowLabels: Record<string, string> = { draft: "Draft", approved: "Ready to send", sent: "Sent", sending: "Sending", failed: "Failed", cancelled: "Cancelled" };
+const tabs = ["draft", "approved", "followups", "sent", "sending", "failed", "cancelled"] as const;
 const statuses = ["draft", "approved", "sent", "sending", "failed", "cancelled"] as const;
 
 export default async function Outreach({ searchParams }: { searchParams: Promise<{ message?: string; status?: string; error?: string; notice?: string; page?: string }> }) {
   const db = await requireAdmin();
   const params = await searchParams;
   const selectedId = z.uuid().safeParse(params.message);
-  const status = (statuses as readonly string[]).includes(params.status ?? "") ? params.status! : "";
+  const status = (tabs as readonly string[]).includes(params.status ?? "") ? params.status! : "";
   const requestedPage = Number(params.page);
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage <= 10000 ? requestedPage : 1;
   const pageSize = 50;
   let list = db.from("messages").select("id,subject,to_email,status,generated_by,created_at,sent_at,replied_at,sequence_step,businesses(name)", { count: "exact" }).order("created_at", { ascending: false }).order("id").range((page - 1) * pageSize, page * pageSize - 1);
-  if (status) list = list.eq("status", status);
+  if (status === "followups") list = list.eq("status", "approved").gt("sequence_step", 0);
+  else if (status === "approved") list = list.eq("status", "approved").eq("sequence_step", 0);
+  else if (status) list = list.eq("status", status);
   const [messages, selected, settings, quota, failed, statusRows, allDrafts, sentTotal, readyFirst, readyFollowUps] = await Promise.all([
     list,
     selectedId.success ? db.from("messages").select("id,business_id,subject,body,to_email,status,generated_by,eligibility,error,businesses(name,country,website_verdict)").eq("id", selectedId.data).maybeSingle() : null,
@@ -67,6 +73,8 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const publishedDrafts = draftRows.filter((row) => row.sequence_step === 0 && ["CA", "AU"].includes(countryOf(row))).length;
   const statusCounts: Record<string, number> = {};
   statuses.forEach((value, index) => { statusCounts[value] = statusRows[index].count ?? 0; });
+  statusCounts.approved = readyFirst.count ?? 0;
+  statusCounts.followups = readyFollowUps.count ?? 0;
   const message = selected?.data;
   const business = message?.businesses as unknown as { name: string; country: keyof typeof countryRules; website_verdict?: string } | null;
   const eligibility = message?.eligibility as { blockers?: string[]; warnings?: string[]; checked_at?: string } | undefined;
@@ -91,7 +99,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
         : <>Automatic sending is off: press Send and keep this tab open, or <Link href="/settings">turn on automatic sending in Settings</Link> to send up to {limit} a day without the tab.</>}
         {quota.left === 0 && <> Today&apos;s limit is used up ({quotaText(quota)}); sending continues as slots free up over the next 24 hours.</>}</p>}
       {(readyFollowUps.count ?? 0) > 0 && <p className="text-sm">{readyFollowUps.count!.toLocaleString()} approved follow-up{readyFollowUps.count === 1 ? " is" : "s are"} not sent by this button:
-        {" "}{readyFollowUps.count === 1 ? "it goes" : "they go"} out automatically on {readyFollowUps.count === 1 ? "its" : "their"} scheduled day, in the business&apos;s working hours. <Link href="/followups">See the Follow-ups calendar</Link></p>}
+        {" "}{readyFollowUps.count === 1 ? "it goes" : "they go"} out automatically on {readyFollowUps.count === 1 ? "its" : "their"} scheduled day, in the business&apos;s working hours. <Link href="/outreach?status=followups">See them</Link> · <Link href="/followups">Follow-ups calendar</Link></p>}
     </section>
 
     {selected?.error && <p role="alert" className="notice">The message could not be loaded. Refresh to retry.</p>}
@@ -140,7 +148,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
     </section>}
 
     <nav aria-label="Message status" className="flex flex-wrap gap-4">
-      <Link href="/outreach" aria-current={!status ? "page" : undefined}>All</Link>{statuses.map((value) => <Link key={value} aria-current={status === value ? "page" : undefined} href={"/outreach?status=" + value}>{statusLabels[value]} ({statusCounts[value] ?? 0})</Link>)}
+      <Link href="/outreach" aria-current={!status ? "page" : undefined}>All</Link>{tabs.map((value) => <Link key={value} aria-current={status === value ? "page" : undefined} href={"/outreach?status=" + value}>{statusLabels[value]} ({statusCounts[value] ?? 0})</Link>)}
     </nav>
     {messages.error ? <p role="alert" className="notice">Messages could not be loaded.</p> : messages.data.length ?
       <form className="panel overflow-x-auto">
@@ -169,7 +177,7 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
           <th scope="row"><Link href={"/outreach?message=" + row.id}>{row.subject}</Link>
             {row.sequence_step > 0 && <span className="badge ml-1" title="Sent automatically at its scheduled time once approved (see Follow-ups)">Follow-up {row.sequence_step}</span>}</th>
           <td>{(row.businesses as unknown as { name: string } | null)?.name}</td><td>{row.to_email}</td>
-          <td>{statusLabels[row.status as keyof typeof statusLabels]?.replace(/s$/, "") ?? row.status}</td>
+          <td>{row.status === "approved" && row.sequence_step > 0 ? "Follow-up ready" : rowLabels[row.status] ?? row.status}</td>
           <td>{row.sent_at ? day(row.sent_at) : "—"}</td><td>{row.replied_at ? day(row.replied_at) : "—"}</td>
           <td><Link className="button small" href={"/outreach?message=" + row.id}>Open</Link></td>
         </tr>)}</tbody></table></form> : <p className="panel">{status || page > 1 ? "No messages on this page." : <>No messages yet. Open a qualified lead and choose <strong>Draft an email</strong>.</>}</p>}

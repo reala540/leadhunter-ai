@@ -18,6 +18,17 @@ type Claimed = { to_email: string; subject: string; body: string; label: string 
 // recorded: never resent, looked up in Gmail Sent later); blocked (the database could not claim it: still queued).
 export type SendOutcome = { result: "sent" } | { result: "refused" | "daily" | "wait" | "login" | "failed" | "unknown" | "blocked"; reason: string };
 
+// What a Gmail failure means for an email: wait (asked to slow down: nothing sent, back in the queue), daily (a daily
+// limit), login (401/403: nothing sent, back in the queue), failed (Gmail refused this email: nothing sent, recorded),
+// unknown (connection cut, timeout, 5xx: it may have gone; never resent, looked up in Sent later).
+export function classifyFailure(failure: unknown): "wait" | "daily" | "login" | "failed" | "unknown" {
+  if (isDailyLimit(failure)) return "daily";
+  if (isRateLimit(failure)) return "wait";
+  if (failure instanceof GmailError && (failure.status === 401 || failure.status === 403)) return "login";
+  if (failure instanceof GmailError && failure.status >= 400 && failure.status < 500) return "failed";
+  return "unknown";
+}
+
 // Refused for good: it can never be sent, so it leaves the queue instead of blocking the emails behind it.
 export const refusedForGood = (reason: string) => /^Not sent:|Recipient is suppressed|excluded from outreach|Message is not approved|Message not found/.test(reason);
 const cleanReason = (reason: string) => reason.replace(/^.*?(Not sent:|Daily sending limit)/, "$1");

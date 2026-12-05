@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import { encrypt } from "../lib/crypto";
-import { schedulerKey, sendFirstEmailsAutomatically } from "../lib/scheduler";
-import { refusedForGood, sendFirstEmail, settleStuck, type SendSteps } from "../lib/sending";
+import { approveDraftsAutomatically, schedulerKey, sendFirstEmailsAutomatically } from "../lib/scheduler";
+import { classifyFailure, refusedForGood, sendFirstEmail, settleStuck, type SendSteps } from "../lib/sending";
 import { GmailError } from "../lib/gmail";
 
 process.env.LEADHUNTER_SECRET = "s".repeat(48);
@@ -83,12 +83,13 @@ test("stuck first emails are looked up by label, or by address when they have no
 });
 
 // The scheduled job, against a stand-in for Supabase and Gmail (nothing leaves this process).
-async function job(options: { autoSend: boolean; due: number; send?: "ok" | "slow" }) {
+async function job(options: { autoSend: boolean; due: number; send?: "ok" | "slow"; scheduled?: boolean }) {
   const calls: string[] = [];
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
   const original = globalThis.fetch;
   let sent = 0;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  const finished: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     const path = url.replace(/^https:\/\/[^/]+/, "").split("?")[0];
     calls.push(path.replace(/^.*\/rpc\//, "rpc:"));
@@ -97,7 +98,11 @@ async function job(options: { autoSend: boolean; due: number; send?: "ok" | "slo
     if (path.endsWith("/rpc/scheduler_first_emails")) {
       return json(Array.from({ length: options.due }, (_, index) => ({ message_id: "m-" + index, to_email: `x@s${index}.example`, website_verdict: "" })));
     }
-    if (path.endsWith("/rpc/scheduler_claim_message")) return json(claimed);
+    if (path.endsWith("/rpc/scheduler_claim_messages")) {
+      const targets = (JSON.parse(String(init?.body ?? "{}")) as { targets: string[] }).targets;
+      return json(targets.map((id) => ({ message_id: id, ...claimed[0] })));
+    }
+    if (path.endsWith("/rpc/scheduler_finish_messages")) finished.push(...(JSON.parse(String(init?.body ?? "{}")) as { results: Record<string, unknown>[] }).results);
     if (path.includes("/rpc/")) return json(null);
     if (url.startsWith("https://oauth2.googleapis.com/token")) return json({ access_token: "access", expires_in: 3600 });
     if (path.endsWith("/users/me/messages")) return json({ messages: [] });
@@ -111,7 +116,7 @@ async function job(options: { autoSend: boolean; due: number; send?: "ok" | "slo
   try {
     const db = createClient("https://db.example.test", "sb_publishable_test", { auth: { persistSession: false } });
     const outcome = await sendFirstEmailsAutomatically(db, schedulerKey(), { gapMs: 0 });
-    return { outcome, calls, sent };
+    return { outcome, calls, sent, finished };
   } finally { globalThis.fetch = original; }
 }
 
@@ -121,17 +126,65 @@ test("the scheduled job sends nothing while automatic sending is off", async () 
   assert.deepEqual(result.calls, ["rpc:scheduler_sender"]);
 });
 
-test("the scheduled job sends what the database hands it, after checking for unsubscribes", async () => {
-  const result = await job({ autoSend: true, due: 3 });
-  assert.equal(result.outcome.sent, 3);
-  assert.equal(result.calls.filter((call) => call === "rpc:scheduler_finish_message").length, 3);
-  assert.ok(result.calls.indexOf("/gmail/v1/users/me/messages") < result.calls.indexOf("rpc:scheduler_claim_message"), "inbox checked first");
+test("the scheduled job sends what the database hands it, after checking for unsubscribes, in bulk", async () => {
+  const result = await job({ autoSend: true, due: 30 });
+  assert.equal(result.outcome.sent, 30);
+  assert.equal(result.calls.filter((call) => call === "rpc:scheduler_claim_messages").length, 1, "one call claims them all");
+  assert.equal(result.calls.filter((call) => call === "rpc:scheduler_finish_messages").length, 3, "results recorded 10 at a time");
+  assert.equal(result.finished.filter((item) => item.outcome === "delivered").length, 30);
+  assert.ok(result.calls.length <= 47, `fits Cloudflare's free-plan request limit (${result.calls.length} requests)`);
+  assert.ok(result.calls.indexOf("/gmail/v1/users/me/messages") < result.calls.indexOf("rpc:scheduler_claim_messages"), "inbox checked first");
 });
 
-test("the scheduled job stops the run when Gmail asks to slow down (the email stays queued)", async () => {
+test("the scheduled job stops the run when Gmail asks to slow down (the rest go back in the queue)", async () => {
   const result = await job({ autoSend: true, due: 3, send: "slow" });
   assert.equal(result.outcome.sent, 0);
-  assert.equal(result.calls.filter((call) => call === "rpc:scheduler_claim_message").length, 1);
-  assert.equal(result.calls.filter((call) => call === "rpc:scheduler_release_message").length, 1);
+  assert.equal(result.calls.filter((call) => call === "/gmail/v1/users/me/messages/send").length, 1, "no more sends after Gmail said slow down");
+  assert.deepEqual(result.finished.map((item) => item.outcome), ["retry", "retry", "retry"]);
   assert.match(result.outcome.stoppedBy, /HTTP 429/);
+});
+
+test("Gmail failures are classified the same way everywhere", () => {
+  assert.equal(classifyFailure(new GmailError(429, "rateLimitExceeded", "")), "wait");
+  assert.equal(classifyFailure(new GmailError(403, "dailyLimitExceeded", "")), "daily");
+  assert.equal(classifyFailure(new GmailError(401, "", "")), "login");
+  assert.equal(classifyFailure(new GmailError(400, "INVALID_ARGUMENT", "")), "failed");
+  assert.equal(classifyFailure(new TypeError("fetch failed")), "unknown");
+});
+
+test("automatic approval: UK, Canada and Australia are confirmed for you; every other check still applies", async () => {
+  const base = { sequence_step: 0, review_status: "qualified", website_verdict: "no_website_found", entity_type: "unknown", contact_status: "corroborated",
+    contact_source: "website", contact_no_marketing: false, suppressed: false, confirmed_website: null, conflict: null,
+    sender_name: "Chris", sender_business: "", postal_address: "Worldwide" };
+  const drafts = [
+    { ...base, message_id: "uk", country: "GB" },
+    { ...base, message_id: "ca", country: "CA" },
+    { ...base, message_id: "au", country: "AU", sequence_step: 1 },
+    { ...base, message_id: "us", country: "US" },
+    { ...base, message_id: "sole", country: "GB", entity_type: "sole_trader" },
+    { ...base, message_id: "notice", country: "US", contact_no_marketing: true },
+    { ...base, message_id: "dupe", country: "US", conflict: "x@y.example was already emailed (sent)" },
+    { ...base, message_id: "unqualified", country: "US", review_status: "new" },
+  ];
+  let decisions: { id: string; eligibility: Record<string, unknown> }[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url.endsWith("/rpc/scheduler_drafts_to_approve")) return json(drafts);
+    if (url.endsWith("/rpc/scheduler_approve_drafts")) {
+      decisions = (JSON.parse(String(init?.body)) as { decisions: typeof decisions }).decisions;
+      return json(decisions.length);
+    }
+    return json(null);
+  }) as typeof fetch;
+  try {
+    const db = createClient("https://db.example.test", "sb_publishable_test", { auth: { persistSession: false } });
+    const outcome = await approveDraftsAutomatically(db, schedulerKey());
+    assert.deepEqual(decisions.map((item) => item.id), ["uk", "ca", "au", "us"]);
+    assert.deepEqual(outcome, { approved: 4, kept: 4 });
+    assert.equal(decisions[0].eligibility.confirmed_in_bulk, "limited company");
+    assert.equal(decisions[1].eligibility.confirmed_in_bulk, "address published");
+    assert.equal(decisions[0].eligibility.auto_approved, true);
+  } finally { globalThis.fetch = original; }
 });

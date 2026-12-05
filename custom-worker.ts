@@ -9,10 +9,10 @@ type Env = { CF_VERSION_METADATA?: { id?: string; tag?: string; timestamp?: stri
 
 const worker = {
   fetch: handler.fetch,
-  async scheduled(controller: { cron: string }, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }) {
+  async scheduled(controller: { cron: string; scheduledTime?: number }, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }) {
     // The app reads its settings (secrets, Supabase address) from process.env; make sure they are there for the job too.
     for (const [name, value] of Object.entries(env)) if (typeof value === "string" && process.env[name] === undefined) process.env[name] = value;
-    ctx.waitUntil(runScheduledJob(controller.cron, env.CF_VERSION_METADATA));
+    ctx.waitUntil(runScheduledJob(controller.cron, env.CF_VERSION_METADATA, "cloudflare", controller.scheduledTime));
   },
 };
 export default worker;

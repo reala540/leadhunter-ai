@@ -138,6 +138,18 @@ export async function messageHeaders(token: string, id: string, names: string[],
   const message = await gmailApi("messages/" + encodeURIComponent(id) + "?format=metadata&" + query, token, request) as GmailMessage;
   return Object.fromEntries(names.map((name) => [name, header(message.payload?.headers, name.toLowerCase())]));
 }
+// The same headers for many emails in one batch request (emails Gmail cannot return are left out).
+export async function messageHeadersMany(token: string, ids: string[], names: string[], request: typeof fetch = fetch) {
+  const query = names.map((name) => "metadataHeaders=" + encodeURIComponent(name)).join("&");
+  const result = new Map<string, Record<string, string>>();
+  for (let index = 0; index < ids.length; index += 100) {
+    const messages = await batchGet<GmailMessage>(token, ids.slice(index, index + 100).map((id) => "messages/" + encodeURIComponent(id) + "?format=metadata&" + query), request);
+    for (const message of messages) {
+      if (message.id) result.set(message.id, Object.fromEntries(names.map((name) => [name, header(message.payload?.headers, name.toLowerCase())])));
+    }
+  }
+  return result;
+}
 // Finds emails in your Sent folder carrying the app's own label (an "X-LeadHunter-Id" header with a value only the app
 // knows). Gmail replaces the Message-ID the app chooses but keeps this label, so it is how the app can tell, without
 // resending, whether an email it could not record actually went out: it looks at what was sent to that address since

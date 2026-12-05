@@ -31,7 +31,24 @@ function services(options: Options) {
     if (path.endsWith("/rpc/scheduler_unresolved_followups")) return json(options.unresolved
       ? [{ followup_id: "f-9", to_email: "lost@shop.example", label: "fu-lost", claimed_at: new Date(Date.now() - options.unresolved.minutesAgo * 60_000).toISOString() }] : []);
     if (path.endsWith("/rpc/scheduler_gmail_login")) return json([{ gmail_address: "me@example.org", gmail_token: encrypt("refresh-token") }]);
-    if (path.endsWith("/rpc/scheduler_claim_followup")) return json([{ outcome: options.claim ?? (options.mode === "dry_run" ? "dry_run" : "claimed"), label: "fu-abc", detail: null }]);
+    if (path.endsWith("/rpc/scheduler_claim_followups")) return json([{ followup_id: "f-1", outcome: options.claim ?? (options.mode === "dry_run" ? "dry_run" : "claimed"), label: "fu-abc", detail: null }]);
+    // Gmail's batch endpoint: each requested GET answered as its own part.
+    if (path === "/batch/gmail/v1") {
+      const gets = [...String(init?.body ?? "").matchAll(/GET \/gmail\/v1\/users\/me\/([^\r\n]+)/g)].map((match) => match[1].split("?")[0]);
+      const answer = (get: string) => {
+        if (get === "threads/thread-root") {
+          if (options.threadFails) return null;
+          return { id: "thread-root", messages: [{ payload: { headers: [{ name: "From", value: "me@example.org" }] } },
+            ...(options.replied ? [{ payload: { headers: [{ name: "From", value: "Owner <owner@shop.example>" }, { name: "Subject", value: "Re: hi" }] }, snippet: "Sounds good" }] : [])] };
+        }
+        if (get === "messages/g-root") return { id: "g-root", payload: { headers: [{ name: "Message-ID", value: "<root123@mail.gmail.com>" }] } };
+        return null;
+      };
+      if (options.threadFails && gets.some((get) => get.startsWith("threads/"))) return json({ error: { message: "backend error" } }, 500);
+      const parts = gets.map((get, index) => { const value = answer(get); return `--batch_x\r\nContent-Type: application/http\r\nContent-ID: <response-m${index}>\r\n\r\n`
+        + (value ? `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(value)}\r\n` : "HTTP/1.1 404 Not Found\r\n\r\n"); });
+      return new Response(parts.join("") + "--batch_x--", { status: 200, headers: { "Content-Type": "multipart/mixed; boundary=batch_x" } });
+    }
     if (path.includes("/rpc/")) return json(null);
     if (url.startsWith("https://oauth2.googleapis.com/token")) return json({ access_token: "access", expires_in: 3600 });
     if (path.endsWith("/threads/thread-root")) {
@@ -52,7 +69,9 @@ function services(options: Options) {
     return json({ error: "unexpected " + url }, 404);
   }) as typeof fetch;
   const rpc = (name: string) => calls.filter((call) => call.path.endsWith("/rpc/" + name));
-  return { fake, calls, rpc, sent: () => sentRequest, raw: () => sentRequest ? Buffer.from(sentRequest.raw, "base64url").toString("utf8") : "" };
+  // Results recorded in bulk, one entry per follow-up.
+  const finished = () => rpc("scheduler_finish_followups").flatMap((call) => (call.body?.results ?? []) as Record<string, unknown>[]);
+  return { fake, calls, rpc, finished, sent: () => sentRequest, raw: () => sentRequest ? Buffer.from(sentRequest.raw, "base64url").toString("utf8") : "" };
 }
 
 async function run(options: Options) {
@@ -61,7 +80,7 @@ async function run(options: Options) {
   globalThis.fetch = fake.fake;
   try {
     const db = createClient("https://db.example.test", "sb_publishable_test", { auth: { persistSession: false } });
-    const outcome = await sendDueFollowUps(db, schedulerKey());
+    const outcome = await sendDueFollowUps(db, schedulerKey(), { gapMs: 0 });
     return { ...fake, outcome };
   } finally { globalThis.fetch = original; }
 }
@@ -69,9 +88,9 @@ async function run(options: Options) {
 test("dry run: every check is done, nothing is sent", async () => {
   const result = await run({ mode: "dry_run" });
   assert.equal(result.outcome.dryRun, 1);
-  assert.equal(result.rpc("scheduler_claim_followup")[0].body?.dry_run, true);
+  assert.equal(result.rpc("scheduler_claim_followups")[0].body?.dry_run, true);
   assert.equal(result.calls.filter((call) => call.path.endsWith("/messages/send")).length, 0);
-  assert.equal(result.calls.filter((call) => call.path.endsWith("/threads/thread-root")).length, 1, "the reply check still runs");
+  assert.equal(result.calls.filter((call) => call.path === "/batch/gmail/v1").length, 1, "the reply check still runs");
 });
 
 test("live: one reply in the first email's conversation, with the app's label, then recorded", async () => {
@@ -82,7 +101,7 @@ test("live: one reply in the first email's conversation, with the app's label, t
   assert.match(raw, /^X-LeadHunter-Id: fu-abc$/m);
   assert.match(raw, /^In-Reply-To: <root123@mail\.gmail\.com>$/m);
   assert.match(raw, /^Subject: Re: Website for Shop$/m);
-  const finish = result.rpc("scheduler_finish_followup")[0].body!;
+  const finish = result.finished()[0];
   assert.equal(finish.result, "delivered");
   assert.equal(finish.gmail_message, "g-fu");
 });
@@ -90,10 +109,10 @@ test("live: one reply in the first email's conversation, with the app's label, t
 test("a failed reply check postpones (never assumes no reply); a reply cancels", async () => {
   const failed = await run({ mode: "live", threadFails: true });
   assert.equal(failed.outcome.postponed, 1);
-  assert.match(String(failed.rpc("scheduler_postpone_followup")[0].body?.why), /could not be checked for a reply/);
-  assert.equal(failed.rpc("scheduler_claim_followup").length, 0);
+  assert.match(String(failed.rpc("scheduler_postpone_followups")[0].body?.why), /could not be checked for a reply/);
+  assert.equal(failed.rpc("scheduler_claim_followups").length, 0);
   const inbox = await run({ mode: "live", inboxFails: true });
-  assert.match(String(inbox.rpc("scheduler_postpone_followup")[0].body?.why), /unsubscribe requests/);
+  assert.match(String(inbox.rpc("scheduler_postpone_followups")[0].body?.why), /unsubscribe requests/);
   const replied = await run({ mode: "live", replied: true });
   assert.equal(replied.rpc("scheduler_record_thread_state")[0].body?.state, "replied");
   assert.equal(replied.calls.filter((call) => call.path.endsWith("/messages/send")).length, 0);
@@ -101,9 +120,9 @@ test("a failed reply check postpones (never assumes no reply); a reply cancels",
 
 test("Gmail refusing is recorded (not retried); a cut connection leaves it for the Sent check, never resent", async () => {
   const refused = await run({ mode: "live", send: "refused" });
-  assert.equal(refused.rpc("scheduler_finish_followup")[0].body?.result, "failed");
+  assert.equal(refused.finished()[0].result, "failed");
   const cut = await run({ mode: "live", send: "network" });
-  assert.equal(cut.rpc("scheduler_finish_followup").length, 0, "result unknown: nothing recorded, nothing resent");
+  assert.equal(cut.finished().length, 0, "result unknown: nothing recorded, nothing resent");
   assert.equal(cut.calls.filter((call) => call.path.endsWith("/messages/send")).length, 1);
 });
 
