@@ -188,3 +188,12 @@ test("automatic approval: UK, Canada and Australia are confirmed for you; every 
     assert.equal(decisions[0].eligibility.auto_approved, true);
   } finally { globalThis.fetch = original; }
 });
+
+test("UK: an unconfirmed business asks for the limited-company confirmation; one marked as a sole trader says so", async () => {
+  const { checkEligibility } = await import("../lib/eligibility");
+  const base = { country: "GB", reviewStatus: "qualified", websiteVerdict: "no_website_found", suppressed: false, confirmedPublication: false,
+    contact: { status: "corroborated", source: "website", noMarketingNotice: false }, sender: { senderName: "Chris", businessName: "", postalAddress: "Worldwide" } };
+  assert.match(checkEligibility({ ...base, entityType: "unknown" }).blockers.join(), /confirm the business is a corporate subscriber/);
+  assert.match(checkEligibility({ ...base, entityType: "sole_trader" }).blockers.join(), /marked as a sole trader/);
+  assert.equal(checkEligibility({ ...base, entityType: "corporate" }).eligible, true);
+});

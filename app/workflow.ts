@@ -392,7 +392,10 @@ export async function approveMessage(form: FormData) {
   if (!id.success) return go("/outreach", "Invalid message.", "error");
   const { data: message } = await db.from("messages").select("business_id,to_email,status").eq("id", id.data).single();
   if (!message || message.status !== "draft") return go("/outreach", "Only drafts can be approved.", "error");
-  const eligibility = await eligibilityFor(db, message.business_id, message.to_email, form.get("confirm_publication") === "on", id.data);
+  // With "Approve automatically" on, your standing confirmation (UK limited company, Canada/Australia address published)
+  // applies here too.
+  const standing = await standingConfirmation(db);
+  const eligibility = await eligibilityFor(db, message.business_id, message.to_email, standing || form.get("confirm_publication") === "on", id.data, standing);
   if (!eligibility.eligible) return go("/outreach?message=" + id.data, "Not eligible: " + eligibility.blockers.join(" "), "error");
   const { error } = await db.from("messages").update({ status: "approved", eligibility: { ...eligibility, checked_at: new Date().toISOString() } })
     .eq("id", id.data).eq("status", "draft");
@@ -1152,8 +1155,16 @@ export async function approveConfirmedBatch(ids: string[]): Promise<BatchResult>
   return approveDrafts(ids, true);
 }
 
-async function approveDrafts(ids: string[], confirmed: boolean): Promise<BatchResult> {
+// "Approve automatically" in Settings is your standing confirmation for every draft (UK: limited company; Canada and
+// Australia: address published), so every approve button uses it while it is on.
+async function standingConfirmation(db: Db) {
+  const { data } = await db.from("owner_settings").select("auto_approve").maybeSingle();
+  return Boolean(data?.auto_approve);
+}
+
+async function approveDrafts(ids: string[], confirmedByTick: boolean): Promise<BatchResult> {
   const db = await requireAdmin(true);
+  const confirmed = confirmedByTick || await standingConfirmation(db);
   const result: BatchResult = { done: 0, skipped: [] };
   for (const id of batchIds(ids, approveStepSize)) {
     const { data: message } = await db.from("messages").select("business_id,to_email,status,businesses(name,country)").eq("id", id).maybeSingle();

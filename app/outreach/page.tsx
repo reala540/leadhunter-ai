@@ -69,8 +69,10 @@ export default async function Outreach({ searchParams }: { searchParams: Promise
   const replyIds = [...new Set(sentRows.map((row) => row.id))];
   // Drafts that need your confirmation before approving (UK: limited company; Canada/Australia: address published).
   const countryOf = (row: { businesses: unknown }) => (row.businesses as { country: string } | null)?.country ?? "";
-  const ukDrafts = draftRows.filter((row) => row.sequence_step === 0 && countryOf(row) === "GB").length;
-  const publishedDrafts = draftRows.filter((row) => row.sequence_step === 0 && ["CA", "AU"].includes(countryOf(row))).length;
+  // Follow-up drafts too: they go through the same checks (before, they were left out, so "Approve all" ran without
+  // the confirmation and every UK follow-up was refused).
+  const ukDrafts = draftRows.filter((row) => countryOf(row) === "GB").length;
+  const publishedDrafts = draftRows.filter((row) => ["CA", "AU"].includes(countryOf(row))).length;
   const statusCounts: Record<string, number> = {};
   statuses.forEach((value, index) => { statusCounts[value] = statusRows[index].count ?? 0; });
   statusCounts.approved = readyFirst.count ?? 0;

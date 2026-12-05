@@ -42,7 +42,11 @@ export function checkEligibility(input: EligibilityInput): Eligibility {
 
   const country = input.country as keyof typeof countryRules;
   if (country === "GB") {
-    if (input.entityType !== "corporate") blockers.push("UK: confirm the business is a corporate subscriber (Ltd, PLC or LLP). Sole traders and partnerships need prior consent.");
+    if (input.entityType === "sole_trader") {
+      blockers.push("UK: this lead is marked as a sole trader or partnership, which needs prior consent. If it is a limited company (Ltd, PLC or LLP), change Legal entity type on its lead page.");
+    } else if (input.entityType !== "corporate") {
+      blockers.push("UK: confirm the business is a corporate subscriber (Ltd, PLC or LLP). Sole traders and partnerships need prior consent.");
+    }
   } else if (country === "CA" || country === "AU") {
     needsPublicationConfirmation = true;
     if (input.contact && !["source_listed", "corroborated", "confirmed"].includes(input.contact.status)) {
