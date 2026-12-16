@@ -103,6 +103,8 @@ class TimeZoneTest(unittest.TestCase):
         self.assertEqual(decide("US", "Massachusetts", None, 42.3, -71.0)[2], "needs_review", "map location outside the state's zones")
         self.assertEqual(decide("US", "Atlantis", None, None, None)[:3], (None, None, "needs_review"))
         self.assertEqual(decide("GB", "Wales", None, None, None)[:3], ("GB-WLS", "Europe/London", "confirmed"))
+        # A US lead whose map record carries a Canadian province: the province is ignored, the state comes from the region.
+        self.assertEqual(decide("US", "Massachusetts", "CA-ON", None, None)[:3], ("US-MA", "America/New_York", "confirmed"))
 
     def test_leads_in_the_database(self):
         with connect() as conn:
@@ -117,6 +119,11 @@ class TimeZoneTest(unittest.TestCase):
             rows = dict(conn.execute("select id, (time_zone, location_status) from public.businesses where id in (%s, %s)", (ma, tx)).fetchall())
             self.assertEqual(rows[ma], ("America/New_York", "confirmed"))
             self.assertEqual(rows[tx], (None, "needs_review"))
+            # A lead confirmed earlier with another country's province is checked again.
+            conn.execute("update public.businesses set subdivision_code = 'CA-ON', time_zone = 'America/Toronto', location_status = 'confirmed' where id = %s", (ma,))
+            fp.run_timezones(conn, finder=self.finder)
+            fixed = conn.execute("select subdivision_code, time_zone, location_status from public.businesses where id = %s", (ma,)).fetchone()
+            self.assertEqual(fixed, ("US-MA", "America/New_York", "confirmed"))
             conn.execute("delete from public.businesses where owner_id = %s", (OWNER,))
 
 

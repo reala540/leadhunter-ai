@@ -39,6 +39,12 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
   if (!business.data) notFound();
 
   const lead = business.data;
+  // Whether any of this business's addresses is on the never-email list (unsubscribed, bounced...).
+  const addresses = [...new Set([...(messages.data ?? []).map((message) => message.to_email),
+    ...(contacts.data ?? []).filter((contact) => contact.kind === "email").map((contact) => contact.value)]
+    .filter((value): value is string => Boolean(value)).map((value) => value.trim().toLowerCase()))];
+  const blocked = addresses.length
+    ? (await db.from("suppressions").select("email,reason,created_at").in("email", addresses)).data ?? [] : [];
   const website = lead.website ? publicLink(lead.website) : null;
   const verified = lead.verified_website ? publicLink(lead.verified_website) : null;
   const status = lead.website_status as keyof typeof websiteLabels;
@@ -57,6 +63,9 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
     <p><Link href={back}>← {back === "/leads" ? "All leads" : "Back to results"}</Link></p>
     <h1>{lead.name}</h1>
     <Flash error={flash.error} notice={flash.notice} />
+    {blocked.map((row) => <p key={row.email} role="status" className="notice">
+      {row.reason === "unsubscribed" ? "🚫 Unsubscribed" : row.reason === "manual" ? "🚫 Blocked by you" : "⚠️ Address does not work (" + row.reason + ")"}
+      {" on " + new Date(row.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}: {row.email} is never emailed again.</p>)}
     <div className="panel actions" aria-label="Lead actions">
       <a className="button secondary" href={googleLink} target="_blank" rel="noreferrer">Search on Google ↗</a>
       {!researchQueued && <form action={researchLeads}><button name="research" value={lead.id}>🔎 Deep research</button></form>}

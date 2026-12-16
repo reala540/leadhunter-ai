@@ -188,6 +188,49 @@ class JobActsAsOwnerTest(unittest.TestCase):
             again = as_job(conn, "select public.scheduler_places_to_save(%s, 10)", (KEY,))[0][0]
             self.assertEqual(again["places"], [], "a saved business is not found again")
 
+    def test_saving_evidence_checks_only_the_new_leads_and_queues_research_first(self):
+        with connect() as conn:
+            fx = Fixture(conn)
+            register(conn)
+            autopilot(conn)
+            conn.execute("delete from public.places; delete from public.place_checks; delete from public.datasets")
+            dataset = conn.execute("""insert into public.datasets (source, region, region_name, status, record_count, license, attribution, source_url)
+                values ('osm_extract', 'us-test', 'Test', 'active', 2, 'ODbL', 'OSM', 'https://x.example') returning id""").fetchone()[0]
+            leads = {}
+            for name in ("Old Cafe", "New Cafe"):
+                identity = hashlib.sha256(name.encode()).hexdigest()
+                conn.execute("""insert into public.places (dataset_id, source, source_id, source_url, identity, name, category, country, city_name,
+                    address, email, website_status, observed_at, web_status, web_checked_at)
+                    values (%s, 'osm_extract', %s, 'https://www.openstreetmap.org/node/1', %s, %s, 'cafe', 'US', 'Dover', '', %s, 'unknown', now(),
+                    'no_site_found', now())""", (dataset, name, identity, name, name.split()[0].lower() + "@cafe.example"))
+                leads[name] = conn.execute("""insert into public.businesses (owner_id, identity, name, country, region, city, category, address, website_status)
+                    values (%s, %s, %s, 'US', 'Delaware', 'Dover', 'cafe', '', 'unknown') returning id""", (OWNER, identity, name)).fetchone()[0]
+            queued = as_job(conn, "select public.scheduler_save_evidence(%s, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, %s)",
+                            (KEY, [hashlib.sha256(b"New Cafe").hexdigest()]))[0][0]
+            self.assertEqual(queued, 1)
+            verdicts = dict(conn.execute("select name, website_verdict from public.businesses where owner_id = %s", (OWNER,)).fetchall())
+            self.assertEqual(verdicts, {"Old Cafe": "unchecked", "New Cafe": "no_website_found"}, "only the new lead's evidence")
+            # The full sweep (the nightly check, Save selected as leads) still covers every lead.
+            as_owner(conn)
+            conn.execute("select public.repair_lead_evidence()")
+            as_owner(conn, False)
+            self.assertEqual(conn.execute("select website_verdict from public.businesses where id = %s", (leads["Old Cafe"],)).fetchone()[0],
+                             "no_website_found")
+
+    def test_leads_never_queued_for_research_are_queued_by_the_draft_step(self):
+        with connect() as conn:
+            fx = Fixture(conn)
+            register(conn)
+            autopilot(conn)
+            missed, fresh, researched = fx.business("Missed Barber"), fx.business("Fresh Barber"), fx.business("Researched Barber")
+            conn.execute("update public.businesses set discovered_at = now() - interval '2 hours', research_requested_at = null, research_at = null where id = %s", (missed,))
+            conn.execute("update public.businesses set discovered_at = now(), research_requested_at = null, research_at = null where id = %s", (fresh,))
+            conn.execute("update public.businesses set discovered_at = now() - interval '2 hours', research_at = now() where id = %s", (researched,))
+            as_job(conn, "select * from public.scheduler_draft_candidates(%s, 5)", (KEY,))
+            queued = dict(conn.execute("select name, research_requested_at is not null from public.businesses where owner_id = %s", (OWNER,)).fetchall())
+            self.assertTrue(queued["Missed Barber"], "a lead missed earlier is queued")
+            self.assertFalse(queued["Fresh Barber"], "a lead saved minutes ago is left to the step that saved it")
+
     def test_due_follow_ups_are_handed_to_the_job(self):
         # Regression: this call failed on every run ("argument of LIMIT must not contain variables"), so none were sent.
         with connect() as conn:

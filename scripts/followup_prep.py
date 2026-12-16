@@ -167,7 +167,9 @@ def run_holidays(conn, years: list[int]) -> dict:
 
 def decide_location(country: str, region: str, place_code: str | None, lat: float | None, lon: float | None, finder) -> tuple:
     """(subdivision_code, time_zone, status, note) for one lead. Pure apart from `finder`, so it can be tested."""
-    code = place_code if place_code in PLACES else None
+    # The map record's code counts only when it belongs to the lead's country: a business near a border can carry the
+    # neighbouring country's province (a New York lead was once given CA-ON and held for want of Canadian-US holidays).
+    code = place_code if place_code in PLACES and place_code.startswith(f"{country}-") else None
     if code is None:
         wanted = (region or "").strip().lower()
         code = next((key for key, place in PLACES.items() if key.startswith(country + "-") and place["name"].lower() == wanted), None)
@@ -196,7 +198,8 @@ def run_timezones(conn, finder=None) -> dict:
         select b.id, b.country, b.region, p.subdivision_code, p.lat, p.lon
         from public.businesses b
         left join lateral (select subdivision_code, lat, lon from public.places where identity = b.identity limit 1) p on true
-        where b.location_status is distinct from 'confirmed' or b.time_zone is null""").fetchall()
+        where b.location_status is distinct from 'confirmed' or b.time_zone is null
+           or b.subdivision_code not like b.country || '-%'""").fetchall()
     counts: dict[str, int] = defaultdict(int)
     newly_needs_review = []
     for lead_id, country, region, place_code, lat, lon in leads:

@@ -4,7 +4,7 @@ import { integrationStatus } from "../../lib/config";
 import { Flash } from "../flash";
 import { day } from "../labels";
 import { Shell } from "../shell";
-import { Folded, tally } from "../components/folded";
+import { Folded } from "../components/folded";
 import { GmailStatus } from "../components/gmail-status";
 import { addSuppression, checkGmailConnection, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveDailyLimit, saveFollowupShare, savePerRunLimit, saveSettings, setAutoApprove, setAutoSend, testTelegram } from "../workflow";
 import { defaultDailyLimit, maxDailyLimit } from "../../lib/quota";
@@ -13,13 +13,18 @@ import { dualTimeText } from "../../lib/time";
 export default async function Settings({ searchParams }: { searchParams: Promise<{ error?: string; notice?: string }> }) {
   const db = await requireAdmin();
   const flash = await searchParams;
-  const [settings, suppressions, runs, beats, tests] = await Promise.all([
+  const reasons = ["unsubscribed", "bounced", "undeliverable", "complaint", "manual"] as const;
+  const [settings, suppressions, runs, beats, tests, reasonCounts] = await Promise.all([
     db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,auto_send,auto_approve,per_run_limit,followup_share,gmail_address,gmail_status,gmail_checked_at").maybeSingle(),
     db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(1000),
     db.from("enrichment_runs").select("kind,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(30),
     db.from("scheduler_heartbeats").select("source,cron,version,ran_at").order("ran_at", { ascending: false }).limit(1),
     db.from("scheduler_tests").select("status,requested_at,finished_at,result").order("requested_at", { ascending: false }).limit(1),
+    // Counted in the database: the list below shows the latest 1,000 only.
+    Promise.all(reasons.map((reason) => db.from("suppressions").select("email", { count: "exact", head: true }).eq("reason", reason))),
   ]);
+  const byReason = reasons.map((reason, index) => [reason, reasonCounts[index].count ?? 0] as const).filter(([, n]) => n > 0);
+  const blockedTotal = byReason.reduce((total, [, n]) => total + n, 0);
   const beat = beats.data?.[0];
   const gmailTest = tests.data?.[0];
   const gmailSteps = Object.entries((gmailTest?.result ?? {}) as Record<string, unknown>);
@@ -156,13 +161,15 @@ export default async function Settings({ searchParams }: { searchParams: Promise
       <p className="text-sm">Addresses the app will never email (bounced, unsubscribed or added by you). This happens automatically.</p>
       {suppressions.error ? <p role="alert" className="notice">The suppression list could not be loaded. Refresh to retry.</p> : suppressions.data?.length ?
         // Folded away by default so a long list does not fill the page; scrolls inside when open.
-        <Folded count={suppressions.data.length} label={suppressions.data.length === 1 ? "blocked address" : "blocked addresses"}
-          detail={tally(suppressions.data.map((row) => row.reason))}>
+        <>
+        <p className="text-sm"><strong>{blockedTotal.toLocaleString()} blocked</strong>: {byReason.map(([reason, n]) => `${n.toLocaleString()} ${reason}`).join(" · ")}
+          {blockedTotal > suppressions.data.length && ` (the list shows the latest ${suppressions.data.length.toLocaleString()})`}</p>
+        <Folded count={suppressions.data.length} label={suppressions.data.length === 1 ? "blocked address" : "blocked addresses"}>
           <ul className="space-y-1">{suppressions.data.map((row) => <li key={row.email} className="flex flex-wrap items-center gap-3">
             {row.email} <span className="badge">{row.reason}</span> {day(row.created_at)}
             {row.reason === "manual" && <form action={removeSuppression}><input type="hidden" name="email" value={row.email} /><button className="secondary">Remove</button></form>}
           </li>)}</ul>
-        </Folded> : <p>No suppressed addresses.</p>}
+        </Folded></> : <p>No suppressed addresses.</p>}
     </section>
   </Shell>;
 }
