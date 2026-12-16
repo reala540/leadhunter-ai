@@ -20,16 +20,16 @@ jobs:
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
           set default_transaction_read_only = on;
-          \echo '== F1 first-email drafts created per hour today (UTC)'
-          select date_trunc('hour', created_at) as hour, generated_by, status, count(*) from public.messages
-           where sequence_step = 0 and created_at > current_date group by 1, 2, 3 order by 1, 2, 3;
-          \echo '== F2 leads skipped per hour today'
-          select date_trunc('hour', autopilot_skipped_at) as hour, count(*) from public.businesses where autopilot_skipped_at > current_date group by 1 order by 1;
-          \echo '== F3 leads saved per hour today'
-          select date_trunc('hour', discovered_at) as hour, review_status, count(*) from public.businesses where discovered_at > current_date group by 1, 2 order by 1;
-          \echo '== F4 settings last changed / summary alert time'
-          select updated_at, autopilot_alerts->'daily summary' as summary_alert from public.owner_settings;
-          \echo '== F5 runs per slot minute today after 14:45 (minute mod 15)'
-          select (extract(minute from ran_at)::int % 15) as slot_minute, count(*) from public.scheduler_heartbeats
-           where ran_at > current_date + interval '14 hours 45 minutes' group by 1 order by 1;
+          \echo '== G1 leads never queued for research'
+          select b.discovered_at::date as found, b.review_status, b.website_verdict, b.stage,
+                 exists (select 1 from public.places p where p.identity = b.identity) as in_catalogue,
+                 (select p.research_status from public.places p where p.identity = b.identity limit 1) as place_research,
+                 (select max(j.created_at)::date from public.discovery_jobs j where j.owner_id = b.owner_id and j.created_at::date = b.discovered_at::date) as job_day,
+                 (select count(*) from public.business_sources s where s.business_id = b.id) as sources,
+                 count(*)
+            from public.businesses b
+           where b.research_at is null and b.research_requested_at is null and b.stage = 'prospect' and b.review_status in ('new', 'qualified')
+           group by 1, 2, 3, 4, 5, 6, 7, 8 order by 1;
+          \echo '== G2 discovery jobs today'
+          select created_at::timestamp(0), provider, status, scanned, imported, deduplicated, excluded from public.discovery_jobs where created_at > current_date order by 1;
           SQL
