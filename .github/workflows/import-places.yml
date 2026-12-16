@@ -72,9 +72,23 @@ jobs:
           python-version: "3.12"
       - name: Install Python packages
         run: pip install "shapely>=2.0" "psycopg[binary]>=3.1" "pyarrow>=15"
+      - name: Move the full catalogue to the catalogue database (once; then a no-op)
+        if: ${{ !inputs.dry_run }}
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          CATALOGUE_DATABASE_URL: ${{ secrets.CATALOGUE_DATABASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -z "$CATALOGUE_DATABASE_URL" ] || [ -z "$DATABASE_URL" ]; then
+            echo "::warning::CATALOGUE_DATABASE_URL secret is not set: the catalogue stays in the app database."
+          else
+            python scripts/move_catalogue.py
+          fi
       - name: Import
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          CATALOGUE_DATABASE_URL: ${{ secrets.CATALOGUE_DATABASE_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           REGION: ${{ matrix.region }}

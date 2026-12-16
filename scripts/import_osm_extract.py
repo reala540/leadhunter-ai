@@ -4,7 +4,8 @@
 Pipeline: download + checksum -> osmium tags-filter (business categories + admin boundaries) ->
 osmium export (GeoJSON sequence) -> keep businesses inside the region boundary, assign county and
 city from OSM boundaries -> match Overture Maps Places and add Overture businesses OpenStreetMap lacks ->
-keep only possible prospects (no website of their own, open, not a chain) -> load into Supabase in one
+keep only possible prospects (no website of their own, open, not a chain) -> save every one to the catalogue
+database (Neon, scripts/catalogue.py) -> load those with an email address into Supabase in one
 transaction and activate only if the load is complete. A failed or suspiciously small load leaves the
 previous active dataset untouched.
 
@@ -32,6 +33,7 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import urlparse
 
+import catalogue
 from shapely import STRtree
 from shapely.geometry import Point, shape
 
@@ -489,6 +491,18 @@ def load(database_url: str, region_key: str, region: dict, places: list[dict], t
              source_records)).fetchone()[0]
         log(f"Dataset {dataset_id} loading")
         try:
+            everything = len(places)
+            if catalogue.catalogue_url():
+                # The full catalogue goes to the catalogue database; the app database keeps only the businesses
+                # that can be emailed (and any that are already leads).
+                saved = catalogue.save_region(catalogue.catalogue_url(), region_key, dataset_id, places)
+                log(f"Catalogue database: {saved} businesses saved for {region_key}")
+                places = catalogue.for_app(places, catalogue.lead_identities(conn, [p["identity"] for p in places]))
+                log(f"App database: keeping {len(places)} of {everything} (with an email address, or already a lead)")
+                if not places:
+                    raise RuntimeError("No business in this region has an email address")
+            else:
+                log("::warning::CATALOGUE_DATABASE_URL is not set: storing every business in the app database")
             with conn.transaction():
                 # Serialize catalogue writes and leave headroom for lead data and enrichment.
                 conn.execute("select pg_advisory_xact_lock(hashtext('leadhunter.catalogue_import'))")
@@ -504,7 +518,8 @@ def load(database_url: str, region_key: str, region: dict, places: list[dict], t
                     total = cursor.execute("select public.activate_dataset(%s::uuid, %s::numeric)", (dataset_id, min_ratio)).fetchone()[0]
             log(f"Activated dataset {dataset_id} with {total} places")
             from notify import telegram
-            telegram(f"📥 New businesses imported: {region.get('name', region_key)} now has {total:,} possible prospects.")
+            telegram(f"📥 New businesses imported: {region.get('name', region_key)} now has {total:,} possible prospects"
+                     + (f" with an email address ({everything:,} in the full catalogue)." if catalogue.catalogue_url() else "."))
             return total
         except Exception as error:
             conn.execute("select public.fail_dataset(%s::uuid, %s::text)", (dataset_id, str(error)[:1000]))
