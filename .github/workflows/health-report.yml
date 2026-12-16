@@ -1,0 +1,38 @@
+name: Health report (read-only, counts only)
+
+# The repository is public: this prints counts and scrambled codes only, never addresses or names.
+on:
+  push:
+    branches: [claude/practical-lamport-wewh9z]
+    paths: [.github/workflows/health-report.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
+          set default_transaction_read_only = on;
+          \echo '== V1 prospects never queued for research (should be 0 after 23:12 UTC)'
+          select count(*) from public.businesses where stage = 'prospect' and review_status in ('new', 'qualified') and research_at is null
+             and research_requested_at is null and discovered_at < now() - interval '20 minutes';
+          \echo '== V2 research queue waiting'
+          select count(*) from public.businesses where research_requested_at is not null and (research_at is null or research_at < research_requested_at);
+          \echo '== V3 locations: mismatched country codes (should be 0) and needing review'
+          select count(*) filter (where subdivision_code not like country || '-%') as mismatched, count(*) filter (where location_status = 'needs_review') as needs_review
+            from public.businesses;
+          \echo '== V4 held follow-ups'
+          select left(reason, 50), count(*) from public.followups where status = 'held' group by 1;
+          \echo '== V5 last background runs'
+          select max(ran_at) from public.scheduler_heartbeats;
+          \echo '== V6 drafts made since the deploy, and messages by status'
+          select count(*) from public.messages where sequence_step = 0 and created_at > '2026-12-16 22:59';
+          select status, count(*) from public.messages group by 1 order by 1;
+          SQL
