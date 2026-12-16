@@ -188,6 +188,23 @@ class JobActsAsOwnerTest(unittest.TestCase):
             again = as_job(conn, "select public.scheduler_places_to_save(%s, 10)", (KEY,))[0][0]
             self.assertEqual(again["places"], [], "a saved business is not found again")
 
+    def test_due_follow_ups_are_handed_to_the_job(self):
+        # Regression: this call failed on every run ("argument of LIMIT must not contain variables"), so none were sent.
+        with connect() as conn:
+            fx = Fixture(conn)
+            register(conn)
+            fx.enable()
+            conn.execute("update public.owner_settings set followups_sending = 'live', per_run_limit = 5 where owner_id = %s", (OWNER,))
+            lead = fx.business("Due Barber")
+            root = fx.message(lead, "due@due.example", status="sent", sent_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8))
+            message = fx.message(lead, "due@due.example", step=1, parent=root, status="approved")
+            conn.execute("delete from public.followups where root_message_id = %s", (root,))
+            conn.execute("""insert into public.followups (owner_id, business_id, root_message_id, step, counted_from, window_start, window_end, status, message_id)
+                values (%s, %s, %s, 1, now() - interval '8 days', now() - interval '1 hour', now() + interval '3 hours', 'approved', %s)""",
+                         (OWNER, lead, root, message))
+            due = as_job(conn, "select message_id from public.scheduler_followups_due(%s, 30)", (KEY,))
+            self.assertEqual(due, [(message,)])
+
     def test_alerts_and_the_daily_summary_are_sent_once(self):
         with connect() as conn:
             Fixture(conn)

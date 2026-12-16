@@ -3,7 +3,9 @@ do $$ begin create role authenticated; exception when duplicate_object then null
 do $$ begin create role anon; exception when duplicate_object then null; end $$;
 create schema auth;
 create table auth.users (id uuid primary key);
+-- As in Supabase: the user id from either form of the request's claims.
 create function auth.uid() returns uuid language sql stable as $$
-  select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+  select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),
+                  (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid;
 $$;
 grant usage on schema auth to authenticated, anon;

@@ -112,6 +112,40 @@ language sql stable security definer set search_path = '' as $$
     and f.window_end > now() and f.window_start < now() + interval '24 hours';
 $$;
 
+-- Fix: the due follow-ups were limited by a column of the query (os.per_run_limit), which PostgreSQL refuses ("argument
+-- of LIMIT must not contain variables"), so since Dec 5 every run failed and no follow-up was sent. Same function, with
+-- the per-run number read first.
+create or replace function public.scheduler_followups_due(scheduler_key text, how_many integer)
+returns table (followup_id uuid, message_id uuid, step smallint, to_email text, subject text, body text, unsubscribe_token uuid,
+               root_message_id uuid, root_thread text, root_gmail_message text, website_verdict text, business_name text,
+               mode text, gmail_address text, gmail_token text, sender_name text, sender_business text, postal_address text)
+language plpgsql security definer set search_path = '' as $$
+declare
+  owner uuid := public.scheduler_owner(scheduler_key);
+  target record;
+  per_run integer;
+begin
+  if owner is null then raise exception 'Unknown scheduler key' using errcode = '42501'; end if;
+  if not exists (select 1 from public.owner_settings where owner_id = owner and followups_enabled and followups_sending <> 'off') then return; end if;
+  select os.per_run_limit into per_run from public.owner_settings os where os.owner_id = owner;
+  for target in select id, status from public.followups where owner_id = owner and status in ('drafted', 'approved') and window_end <= now() loop
+    perform public.roll_followup_forward(target.id, case target.status when 'drafted' then 'Waiting for your approval'
+      else 'Missed its sending window (the scheduled job did not reach it in time)' end);
+  end loop;
+  return query
+    select f.id, m.id, f.step, m.to_email, m.subject, m.body, m.unsubscribe_token, r.id, r.gmail_thread_id, r.gmail_message_id,
+           b.website_verdict, b.name, os.followups_sending, os.gmail_address, os.gmail_token, os.sender_name, os.business_name, os.postal_address
+    from public.followups f
+    join public.messages m on m.id = f.message_id
+    join public.messages r on r.id = f.root_message_id
+    join public.businesses b on b.id = f.business_id
+    join public.owner_settings os on os.owner_id = f.owner_id
+    where f.owner_id = owner and f.status = 'approved' and m.status = 'approved'
+      and f.window_start <= now() and now() < f.window_end
+    order by f.window_start, f.id limit least(greatest(how_many, 0), coalesce(per_run, 30));
+end;
+$$;
+
 -- Follow-ups: the same final check as before, plus their share of the daily limit.
 create or replace function public.scheduler_claim_followup(scheduler_key text, target uuid, dry_run boolean)
 returns table (outcome text, label text, detail text)
