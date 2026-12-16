@@ -1,0 +1,66 @@
+name: Health report (read-only, counts only)
+
+# The repository is public: this prints counts and scrambled codes only, never addresses or names.
+on:
+  push:
+    branches: [claude/practical-lamport-wewh9z]
+    paths: [.github/workflows/health-report.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
+          set default_transaction_read_only = on;
+          \echo '== A1 suppressions by reason'
+          select reason, count(*) from public.suppressions group by 1 order by 1;
+          \echo '== A2 each unsubscribe-ish record (code = scrambled address)'
+          select left(md5(lower(trim(s.email))), 6) as code, s.reason, s.created_at, s.email <> lower(trim(s.email)) as odd_case,
+                 (select count(*) from public.messages m where lower(trim(m.to_email)) = lower(trim(s.email))) as emails,
+                 (select string_agg(distinct m.status, ',') from public.messages m where lower(trim(m.to_email)) = lower(trim(s.email))) as statuses,
+                 (select count(*) from public.messages m where lower(trim(m.to_email)) = lower(trim(s.email)) and m.sent_at > s.created_at) as sent_after
+            from public.suppressions s where s.reason <> 'undeliverable' and s.reason <> 'bounced' order by s.created_at;
+          \echo '== A3 contact_history closed reasons'
+          select closed_reason, count(*) from public.contact_history group by 1 order by 1;
+          \echo '== A4 follow-up states and reasons'
+          select status, left(coalesce(reason, ''), 60) as reason, count(*) from public.followups group by 1, 2 order by 1, 3 desc;
+          \echo '== A5 lead events mentioning unsubscribe'
+          select kind, count(*) from public.lead_events where detail::text ilike '%unsubscri%' group by 1;
+          \echo '== A6 messages whose error mentions unsubscribe'
+          select status, count(*) from public.messages where error ilike '%unsubscri%' group by 1;
+          \echo '== A7 sent emails to an address after it was blocked (should be 0)'
+          select count(*) from public.messages m join public.suppressions s on lower(trim(s.email)) = lower(trim(m.to_email)) and s.owner_id = m.owner_id
+           where m.sent_at > s.created_at;
+          \echo '== B1 settings'
+          select daily_limit, per_run_limit, followup_share, autopilot, auto_approve, auto_send, followups_enabled, followups_sending, gmail_status,
+                 gmail_checked_at, unsubscribes_checked_at from public.owner_settings;
+          \echo '== B2 messages by status and step'
+          select status, sequence_step, count(*) from public.messages group by 1, 2 order by 1, 2;
+          \echo '== B3 sent per day (UTC), last 8 days'
+          select sent_at::date as day, count(*) filter (where sequence_step = 0) as first, count(*) filter (where sequence_step > 0) as followup
+            from public.messages where sent_at > now() - interval '8 days' group by 1 order by 1;
+          \echo '== B4 why drafts are still drafts'
+          select left(coalesce(error, eligibility::text, ''), 120) as why, count(*) from public.messages where status = 'draft' group by 1 order by 2 desc limit 12;
+          \echo '== B5 failed / cancelled reasons'
+          select status, left(coalesce(error, ''), 100) as why, count(*) from public.messages where status in ('failed', 'cancelled') group by 1, 2 order by 3 desc limit 15;
+          \echo '== B6 heartbeats: last run per job'
+          select source, cron, max(ran_at) as last_run, count(*) filter (where ran_at > now() - interval '1 day') as runs_24h
+            from public.scheduler_heartbeats group by 1, 2 order by 3 desc;
+          \echo '== B7 follow-ups due'
+          select status, count(*) filter (where scheduled_date < current_date) as overdue, count(*) filter (where scheduled_date = current_date) as today,
+                 count(*) filter (where scheduled_date > current_date) as later from public.followups group by 1;
+          \echo '== B8 leads'
+          select review_status, stage, count(*) from public.businesses group by 1, 2 order by 1, 2;
+          select left(coalesce(autopilot_skip_reason, '-'), 80) as skipped, count(*) from public.businesses where autopilot_skipped_at is not null group by 1 order by 2 desc limit 10;
+          \echo '== B9 database'
+          select pg_size_pretty(pg_database_size(current_database())), (select count(*) from public.places) as places,
+                 (select count(*) from public.datasets where status = 'active') as regions;
+          SQL
