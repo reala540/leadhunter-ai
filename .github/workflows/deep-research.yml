@@ -1,11 +1,16 @@
 name: Deep research
 
 # AI models search Google for each business's own website (scripts/deep_research.py). Runs every night after the
-# website check, and on request from the app (Deep research buttons) for just the businesses you asked about.
+# website check, every hour for the businesses queued by Autopilot, and on request from the app (Deep research buttons)
+# for just the businesses you asked about.
 # Keys are repository secrets: GEMINI_API_KEY (or several in GEMINI_API_KEYS, comma-separated), OPENROUTER_API_KEY,
 # CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN, and the search services SERPER_API_KEY, SERPAPI_API_KEY, TAVILY_API_KEY
 # (Google results). Missing ones are skipped.
 on:
+  # Every hour: the businesses Autopilot (or you) queued, so new leads are researched the same hour (a quick check
+  # first: when nothing is queued the run stops within seconds).
+  schedule:
+    - cron: "23 * * * *"
   workflow_run:
     workflows: ["Check business websites"]
     types: [completed]
@@ -48,17 +53,28 @@ jobs:
       SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
       TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
     steps:
+      - name: Anything queued?
+        id: queue
+        if: github.event_name == 'schedule'
+        run: |
+          waiting=$(psql "$DATABASE_URL" -Atc "select (select count(*) from public.businesses where research_requested_at is not null and (research_at is null or research_at < research_requested_at)) + (select count(*) from public.places where research_requested_at is not null and (research_at is null or research_at < research_requested_at))")
+          echo "Queued for research: $waiting"
+          echo "waiting=$waiting" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: github.event_name != 'schedule' || steps.queue.outputs.waiting != '0'
       - uses: actions/setup-python@v5
+        if: github.event_name != 'schedule' || steps.queue.outputs.waiting != '0'
         with:
           python-version: "3.12"
       - name: Install Python packages
+        if: github.event_name != 'schedule' || steps.queue.outputs.waiting != '0'
         run: pip install "psycopg[binary]>=3.1" "aiohttp>=3.9" "phonenumbers>=8.13" "brotli>=1.1"
       - name: Research websites
+        if: github.event_name != 'schedule' || steps.queue.outputs.waiting != '0'
         env:
-          QUEUED_ONLY: ${{ inputs.queued_only || false }}
+          QUEUED_ONLY: ${{ github.event_name == 'schedule' || inputs.queued_only || false }}
           DIAGNOSE: ${{ inputs.diagnose || false }}
-          LIMIT: ${{ inputs.limit || '300' }}
+          LIMIT: ${{ inputs.limit || (github.event_name == 'schedule' && '100') || '300' }}
         run: |
           if [ "$DIAGNOSE" = "true" ]; then python scripts/deep_research.py --diagnose; exit 0; fi
           args=(--limit "$LIMIT")

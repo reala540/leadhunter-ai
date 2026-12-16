@@ -8,6 +8,7 @@ import { sendTelegram } from "./telegram";
 import { followUpDraft } from "./followups";
 import { classifyFailure, refusedForGood, settleStuck, type Stuck } from "./sending";
 import { checkEligibility } from "./eligibility";
+import { checkConversations, dailySummary, draftAutomatically, draftsPerRun, findAndSave } from "./autopilot";
 
 // The scheduled job (Cloudflare's timer) has no signed-in user. It identifies itself with this key, derived from
 // LEADHUNTER_SECRET: only the app can make it, and the database keeps only its hash (registered by you in Settings).
@@ -40,6 +41,9 @@ export async function runScheduledJob(cron: string, version: Version, source: "c
   return scheduledTime === undefined ? runJob(cron, version, source) : counted(() => runJob(cron, version, source, scheduledTime));
 }
 
+export const slots = ["prepare", "followups", "first", "check", "build"] as const;
+export const slotAt = (scheduledTime: number) => slots[Math.floor(new Date(scheduledTime).getUTCMinutes() / 3) % slots.length];
+
 async function runJob(cron: string, version: Version, source: "cloudflare" | "github", scheduledTime?: number) {
   const started = Date.now();
   const db = jobClient();
@@ -58,16 +62,31 @@ async function runJob(cron: string, version: Version, source: "cloudflare" | "gi
     console.error(JSON.stringify({ event: "scheduler_heartbeat_failed", message: error.message }));
     return;
   }
-  // Runs every 5 minutes, taking turns so each run stays inside Cloudflare's free-plan limit of about 50 outside
-  // requests: preparing and approving (:00, :15, :30, :45), follow-ups (:05, :20...), first emails (:10, :25...).
+  // Runs every 3 minutes, taking turns so each run stays inside Cloudflare's free-plan limit of about 50 outside
+  // requests; each step comes round every 15 minutes: preparing and approving (:00, :15...), follow-ups (:03, :18...),
+  // first emails (:06, :21...), checking replies and bounces (:09, :24...), finding and drafting (:12, :27...).
   // Without a scheduled time (a manual run), everything runs.
-  const slot = scheduledTime === undefined ? "all" : (["prepare", "followups", "first"] as const)[Math.floor(new Date(scheduledTime).getUTCMinutes() / 5) % 3];
-  if ((data as { gmail_test_waiting?: boolean } | null)?.gmail_test_waiting) await gmailTest(db, key);
-  if (slot === "all" || slot === "followups") await sendDueFollowUps(db, key);
-  if (slot === "all" || slot === "first") await sendFirstEmailsAutomatically(db, key);
+  const slot = scheduledTime === undefined ? "all" : slotAt(scheduledTime);
+  // One step failing (a database or Gmail error) never stops the others.
+  const step = async (name: string, work: () => Promise<unknown>) => {
+    try { await work(); } catch (failure) {
+      console.error(JSON.stringify({ event: "scheduler_step_failed", step: name, message: failure instanceof Error ? failure.message.slice(0, 200) : "unknown" }));
+    }
+  };
+  if ((data as { gmail_test_waiting?: boolean } | null)?.gmail_test_waiting) await step("gmail test", () => gmailTest(db, key));
+  if (slot === "all" || slot === "followups") await step("follow-ups", () => sendDueFollowUps(db, key));
+  if (slot === "all" || slot === "first") await step("first emails", () => sendFirstEmailsAutomatically(db, key));
   if (slot === "all" || slot === "prepare") {
-    await prepareFollowUps(db, key);
-    await approveDraftsAutomatically(db, key);
+    await step("prepare follow-ups", () => prepareFollowUps(db, key));
+    await step("approve", () => approveDraftsAutomatically(db, key));
+  }
+  if (slot === "all" || slot === "check") {
+    await step("check conversations", () => checkConversations(db, key));
+    await step("daily summary", () => dailySummary(db, key));
+  }
+  if (slot === "all" || slot === "build") {
+    await step("find", () => findAndSave(db, key));
+    await step("draft", () => draftAutomatically(db, key, draftsPerRun, requestsLeft));
   }
   console.log(JSON.stringify({ event: "scheduler_ran", cron, slot, ms: Date.now() - started }));
 }

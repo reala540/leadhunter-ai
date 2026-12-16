@@ -274,3 +274,25 @@ export async function inboxUnsubscribes(token: string, sinceMs: number, pages = 
   }
   return [...found];
 }
+
+// Addresses that bounce notices in the inbox name ("Address not found", "Delivery incomplete", "Message not delivered"):
+// the X-Failed-Recipients header, or the address in the notice's first words. Only addresses you emailed are acted on
+// (the database checks), so an address quoted in some other notice changes nothing.
+export async function inboxBounces(token: string, sinceMs: number, request: typeof fetch = fetch): Promise<string[]> {
+  const query = `from:(mailer-daemon OR postmaster) after:${Math.floor(sinceMs / 1000)}`;
+  const list = await gmailApi("messages?" + new URLSearchParams({ q: query, maxResults: "100" }), token, request) as { messages?: { id: string }[] };
+  const ids = (list.messages ?? []).map((message) => message.id);
+  if (!ids.length) return [];
+  const notices = await batchGet<GmailMessage>(token, ids.map((id) => `messages/${encodeURIComponent(id)}?format=metadata` +
+    "&metadataHeaders=X-Failed-Recipients&metadataHeaders=From"), request);
+  const found = new Set<string>();
+  for (const notice of notices) {
+    if (!/mailer-daemon|postmaster/i.test(header(notice.payload?.headers, "from"))) continue;
+    const listed = header(notice.payload?.headers, "x-failed-recipients") + " " + (notice.snippet ?? "");
+    for (const address of listed.match(/[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? []) {
+      const clean = address.toLowerCase();
+      if (!/mailer-daemon|postmaster|googlemail\.com$/.test(clean)) found.add(clean);
+    }
+  }
+  return [...found];
+}

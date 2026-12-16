@@ -4,8 +4,11 @@ import { prospectVerdicts } from "../../lib/verify";
 import { money } from "../labels";
 import { Shell } from "../shell";
 import { BackgroundWork } from "../components/background-work";
+import { Autopilot } from "../components/autopilot";
+import { Flash } from "../flash";
 
-export default async function Dashboard() {
+export default async function Dashboard({ searchParams }: { searchParams: Promise<{ error?: string; notice?: string }> }) {
+  const flash = await searchParams;
   const db = await requireAdmin();
   const count = (query: PromiseLike<{ count: number | null; error: unknown }>) => query;
   const head = { count: "exact", head: true } as const;
@@ -38,6 +41,8 @@ export default async function Dashboard() {
   ];
   return <Shell>
     <h1>Home</h1>
+    <Flash error={flash.error} notice={flash.notice} />
+    <Autopilot db={db} />
     <BackgroundWork db={db} />
     {metrics.some(({ error }) => error) && <p role="alert" className="notice">Some numbers could not be loaded. Refresh to retry.</p>}
     <section aria-labelledby="steps" className="space-y-3">

@@ -1,5 +1,5 @@
 // Cloudflare entry point: the app as built by OpenNext (every web request) plus the scheduled job, which Cloudflare's
-// timer runs every 15 minutes (see "triggers" in wrangler.jsonc). See lib/scheduler.ts for what the job does.
+// timer runs every 3 minutes (see "triggers" in wrangler.jsonc). See lib/scheduler.ts for what the job does.
 // Bundled by Wrangler after `opennextjs-cloudflare build` (it is left out of tsconfig: .open-next does not exist before
 // the build).
 import { default as handler } from "./.open-next/worker.js";

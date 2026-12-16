@@ -6,7 +6,7 @@ import { day } from "../labels";
 import { Shell } from "../shell";
 import { Folded, tally } from "../components/folded";
 import { GmailStatus } from "../components/gmail-status";
-import { addSuppression, checkGmailConnection, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveDailyLimit, savePerRunLimit, saveSettings, setAutoApprove, setAutoSend, testTelegram } from "../workflow";
+import { addSuppression, checkGmailConnection, connectScheduler, disconnectGmail, removeSuppression, requestGmailTest, saveDailyLimit, saveFollowupShare, savePerRunLimit, saveSettings, setAutoApprove, setAutoSend, testTelegram } from "../workflow";
 import { defaultDailyLimit, maxDailyLimit } from "../../lib/quota";
 import { dualTimeText } from "../../lib/time";
 
@@ -14,7 +14,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const db = await requireAdmin();
   const flash = await searchParams;
   const [settings, suppressions, runs, beats, tests] = await Promise.all([
-    db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,auto_send,auto_approve,per_run_limit,gmail_address,gmail_status,gmail_checked_at").maybeSingle(),
+    db.from("owner_settings").select("sender_name,business_name,postal_address,offer,daily_limit,auto_send,auto_approve,per_run_limit,followup_share,gmail_address,gmail_status,gmail_checked_at").maybeSingle(),
     db.from("suppressions").select("email,reason,created_at").order("created_at", { ascending: false }).limit(1000),
     db.from("enrichment_runs").select("kind,status,processed,summary,started_at,finished_at,error").order("started_at", { ascending: false }).limit(30),
     db.from("scheduler_heartbeats").select("source,cron,version,ran_at").order("ran_at", { ascending: false }).limit(1),
@@ -28,7 +28,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const researchSummary = (research?.summary ?? {}) as Record<string, unknown>;
   const modelsUsed = Object.entries((researchSummary.models ?? {}) as Record<string, number>);
   const webcheck = lastRun("webcheck");
-  const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, auto_send: false, auto_approve: false, per_run_limit: 30, gmail_address: null };
+  const values = settings.data ?? { sender_name: "", business_name: "", postal_address: "", offer: "", daily_limit: 50, auto_send: false, auto_approve: false, per_run_limit: 30, followup_share: 40, gmail_address: null };
   return <Shell>
     <h1>Settings</h1>
     <Flash error={flash.error} notice={flash.notice} />
@@ -59,9 +59,9 @@ export default async function Settings({ searchParams }: { searchParams: Promise
         <li><strong>📅 Follow-ups:</strong> switch them on or off, confirm locations and see the calendar on the <Link href="/followups">Follow-ups</Link> page.</li>
         <li><strong>🌐 Website check:</strong> {webcheck ? <>{webcheck.status === "failed" ? <span className="badge warn">Failed</span> : <span className="badge good">Working</span>}{" "}
           last run {day(webcheck.started_at)}: {webcheck.processed.toLocaleString()} businesses checked</> : "not run yet."}</li>
-        <li className="space-y-2"><strong>⏱ Scheduler (Cloudflare, every 5 minutes):</strong>{" "}
+        <li className="space-y-2"><strong>⏱ Scheduler (Cloudflare, every 3 minutes):</strong>{" "}
           {beat ? <>last run {dualTimeText(beat.ran_at)}{beat.version ? ` · version ${beat.version}` : ""}</> : "no heartbeat yet."}
-          <span className="block text-xs">Each run takes a turn: preparing and approving drafts, sending follow-ups, then sending first emails (each every 15 minutes). It also carries out the Gmail test you ask for.</span>
+          <span className="block text-xs">Each run takes a turn: preparing and approving drafts, sending follow-ups, sending first emails, checking replies and bounces, then (with Autopilot on) finding and drafting. Each comes round every 15 minutes. It also carries out the Gmail test you ask for.</span>
           {gmailTest && <span className="block">Gmail test: <span className={"badge " + (gmailTest.status === "passed" ? "good" : gmailTest.status === "failed" ? "warn" : "")}>{gmailTest.status}</span>{" "}
             {dualTimeText(gmailTest.finished_at ?? gmailTest.requested_at)}
             {gmailSteps.length > 0 && <span className="block text-xs">{gmailSteps.map(([step, value]) => `${step}: ${typeof value === "object" && value ? JSON.stringify(value) : String(value)}`).join(" · ")}</span>}</span>}
@@ -110,6 +110,14 @@ export default async function Settings({ searchParams }: { searchParams: Promise
       <p className="text-xs">30 is the most one run can send on Cloudflare&apos;s free plan; anything that does not fit goes in the next run. Emails in a run
         go out 6 seconds apart. Before sending, the job checks your inbox for unsubscribe requests (and, for follow-ups, each conversation for a reply),
         and every email gets the same checks as when you press Send. The scheduler must be connected (Background work above).</p>
+      <h3 className="font-semibold">New emails first</h3>
+      <p>While new emails are waiting to be sent, follow-ups use at most <strong>{values.followup_share}%</strong> of your daily limit
+        ({Math.floor(values.daily_limit * values.followup_share / 100)} of {values.daily_limit}); new emails get the rest. With no new email waiting,
+        follow-ups may use the whole limit. Follow-ups over the share move to their next working day.</p>
+      <form action={saveFollowupShare} className="flex flex-wrap items-end gap-3">
+        <label>Follow-ups&apos; share (%)<input name="followup_share" type="number" min={0} max={100} step={1} defaultValue={values.followup_share} required /></label>
+        <button>Save</button>
+      </form>
       <h3 className="font-semibold">Approve automatically</h3>
       <p>{values.auto_approve ? <><span className="badge good">On</span> Drafts (first emails and follow-ups) are approved by themselves every 15 minutes.</>
         : <><span className="badge warn">Off</span> Drafts wait for you to approve them on the Emails page.</>}</p>

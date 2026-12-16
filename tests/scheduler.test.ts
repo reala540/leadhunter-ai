@@ -27,6 +27,8 @@ function fakeServices(options: { waiting: boolean; sendFails?: boolean; dropLabe
     if (url.endsWith("/rpc/scheduler_followups_due") || url.endsWith("/rpc/scheduler_unresolved_followups")) return json([]);
     if (url.endsWith("/rpc/scheduler_save_followup_draft")) return json(true);
     if (url.endsWith("/rpc/scheduler_followups_summary")) return json(null);
+    // Autopilot off: the database has nothing for it.
+    if (/\/rpc\/scheduler_(places_to_save|draft_candidates|autopilot_summary)$/.test(url)) return json(null);
     if (url.startsWith("https://oauth2.googleapis.com/token")) return json({ access_token: "access", expires_in: 3600 });
     if (url.includes("/threads/thread-1")) return json({ messages: [{ payload: { headers: [{ name: "From", value: "me@example.org" }] } }] });
     if (url.endsWith("/messages/send")) {
@@ -65,7 +67,9 @@ test("a run without a waiting test records a heartbeat and only prepares follow-
   await withFetch(services.fake, () => runScheduledJob("*/15 * * * *", { id: "abcdef123456", timestamp: "2026-11-24T10:00:00Z" }));
   assert.deepEqual(services.calls.map((call) => new URL(call.url).pathname), ["/rest/v1/rpc/scheduler_heartbeat",
     "/rest/v1/rpc/scheduler_followups_due", "/rest/v1/rpc/scheduler_unresolved_followups", "/rest/v1/rpc/scheduler_sender",
-    "/rest/v1/rpc/scheduler_followups_to_prepare", "/rest/v1/rpc/scheduler_followups_summary", "/rest/v1/rpc/scheduler_drafts_to_approve"],
+    "/rest/v1/rpc/scheduler_followups_to_prepare", "/rest/v1/rpc/scheduler_followups_summary", "/rest/v1/rpc/scheduler_drafts_to_approve",
+    "/rest/v1/rpc/scheduler_sender", "/rest/v1/rpc/scheduler_autopilot_summary", "/rest/v1/rpc/scheduler_places_to_save",
+    "/rest/v1/rpc/scheduler_draft_candidates"],
     "nothing due, automatic sending off: no Gmail, no sending");
   const beat = services.calls[0].body as { scheduler_key: string; version: string; source: string };
   assert.equal(beat.scheduler_key, schedulerKey());
@@ -73,17 +77,20 @@ test("a run without a waiting test records a heartbeat and only prepares follow-
   assert.match(beat.version, /^abcdef12 deployed 2026-11-24/);
 });
 
-test("runs every 5 minutes take turns: preparing and approving, follow-ups, first emails", async () => {
+test("runs every 3 minutes take turns: preparing and approving, follow-ups, first emails, checking, finding and drafting", async () => {
   const at = (minute: number) => Date.UTC(2026, 11, 5, 10, minute);
   const paths = async (minute: number) => {
     const services = fakeServices({ waiting: false });
-    await withFetch(services.fake, () => runScheduledJob("*/5 * * * *", undefined, "cloudflare", at(minute)));
+    await withFetch(services.fake, () => runScheduledJob("*/3 * * * *", undefined, "cloudflare", at(minute)));
     return services.calls.map((call) => new URL(call.url).pathname.replace("/rest/v1/rpc/", "")).slice(1);
   };
   assert.deepEqual(await paths(0), ["scheduler_followups_to_prepare", "scheduler_followups_summary", "scheduler_drafts_to_approve"]);
-  assert.deepEqual(await paths(20), ["scheduler_followups_due", "scheduler_unresolved_followups"]);
-  assert.deepEqual(await paths(40), ["scheduler_sender"]);
-  assert.deepEqual(await paths(45), ["scheduler_followups_to_prepare", "scheduler_followups_summary", "scheduler_drafts_to_approve"]);
+  assert.deepEqual(await paths(3), ["scheduler_followups_due", "scheduler_unresolved_followups"]);
+  assert.deepEqual(await paths(6), ["scheduler_sender"]);
+  assert.deepEqual(await paths(9), ["scheduler_sender", "scheduler_autopilot_summary"]);
+  assert.deepEqual(await paths(12), ["scheduler_places_to_save", "scheduler_draft_candidates"]);
+  assert.deepEqual(await paths(15), ["scheduler_followups_to_prepare", "scheduler_followups_summary", "scheduler_drafts_to_approve"]);
+  assert.deepEqual(await paths(57), ["scheduler_places_to_save", "scheduler_draft_candidates"]);
 });
 
 test("the Gmail test sends one email to yourself only and finds it again in Sent by the app's label", async () => {

@@ -3,7 +3,6 @@
 import { findingLabels } from "./labels";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import { z } from "zod";
 import { requireAdmin } from "../lib/auth";
 import { decrypt, encrypt } from "../lib/crypto";
@@ -20,6 +19,7 @@ import { applyStoredFilters, placesView, orderStored, loadDatasets, loadLocation
 import { isHostedSite, isThirdPartyHost, verdictLabels, verifyBusiness, type LeadFacts, type VerificationResult } from "../lib/verify";
 import { adminId } from "../lib/env";
 import { startResearchRun } from "../lib/research";
+import { evidenceFor, type SavedLead } from "../lib/evidence";
 import { defaultDailyLimit, maxDailyLimit, unsubscribeCheckDue } from "../lib/quota";
 import subdivisionZones from "../data/subdivision_zones.json";
 import { schedulerKeyHash } from "../lib/scheduler";
@@ -711,6 +711,39 @@ export async function setAutoApprove(form: FormData) {
     : "Automatic approval is off. Drafts wait for your approval.");
 }
 
+// Home → Autopilot. On: the scheduled job finds new businesses, has them deep-researched, drafts, approves (every country,
+// as "Confirm & approve all" does), sends first emails and follow-ups up to your daily limit, and checks replies and
+// bounces, reporting on Telegram. Off: finding, drafting, automatic approval and automatic sending of first emails stop.
+export async function setAutopilot(form: FormData) {
+  const db = await requireAdmin(true);
+  const on = field(form, "on") === "on";
+  if (on) {
+    const [settings, beats] = await Promise.all([senderSettings(db),
+      db.from("scheduler_heartbeats").select("ran_at").gte("ran_at", new Date(Date.now() - 3_600_000).toISOString()).limit(1)]);
+    const missing = [
+      !settings.gmail_token || !settings.gmail_address ? "connect Gmail" : "",
+      !settings.sender_name || !settings.postal_address ? "enter your sender name and postal address" : "",
+      !beats.data?.length ? "connect the scheduler (Background work; it has not run in the last hour)" : "",
+    ].filter(Boolean);
+    if (missing.length) return go("/dashboard", "Autopilot needs you to " + missing.join(", ") + " in Settings first.", "error");
+  }
+  const { error } = await db.rpc("set_autopilot", { enabled: on });
+  if (error) return go("/dashboard", "Could not switch Autopilot " + (on ? "on" : "off") + ". Nothing was changed; try again.", "error");
+  if (on) await notify("🤖 Autopilot is on. I will find, research, draft, approve and send on my own, and tell you here about replies, bounces and anything that needs you.");
+  return go("/dashboard", on ? "Autopilot is on. It works every few minutes and reports on Telegram; you can close the app."
+    : "Autopilot is off. Nothing new is found, drafted, approved or sent automatically; approved follow-ups still go out on their days.");
+}
+
+// "New emails first" (Settings): the share of the daily limit follow-ups may use while new emails are waiting.
+export async function saveFollowupShare(form: FormData) {
+  const db = await requireAdmin(true);
+  const wanted = Number(field(form, "followup_share"));
+  if (!Number.isInteger(wanted) || wanted < 0 || wanted > 100) return go("/settings", "Enter a whole number from 0 to 100 for the follow-ups' share.", "error");
+  const { error } = await db.from("owner_settings").update({ followup_share: wanted, updated_at: new Date().toISOString() }).eq("owner_id", owner());
+  if (error) return go("/settings", "Could not save the follow-ups' share. Nothing was changed; try again.", "error");
+  return go("/settings", `Saved: while new emails are waiting, follow-ups use at most ${wanted}% of your daily limit.`);
+}
+
 // "Emails per run" (Settings): 1 to 30.
 export async function savePerRunLimit(form: FormData) {
   const db = await requireAdmin(true);
@@ -734,7 +767,7 @@ export async function testTelegram() {
   return go("/settings", result.ok ? "Telegram test message sent. Check your Telegram." : result.reason, result.ok ? "notice" : "error");
 }
 
-// The scheduled job (Cloudflare's timer, every 5 minutes) proves itself before follow-ups are built: connecting stores
+// The scheduled job (Cloudflare's timer, every 3 minutes) proves itself before follow-ups are built: connecting stores
 // the hash of its key so it can record heartbeats; the Gmail test is carried out by its next run.
 export async function connectScheduler() {
   const db = await requireAdmin(true);
@@ -746,14 +779,14 @@ export async function connectScheduler() {
   }
   const { error } = await db.rpc("scheduler_register", { key_hash: hash });
   if (error) return go("/settings", "Could not connect the scheduler: " + error.message.slice(0, 120), "error");
-  return go("/settings", "Scheduler connected. Its first heartbeat appears within 5 minutes.");
+  return go("/settings", "Scheduler connected. Its first heartbeat appears within 3 minutes.");
 }
 
 export async function requestGmailTest() {
   const db = await requireAdmin(true);
   const { data, error } = await db.rpc("request_gmail_test");
   if (error) return go("/settings", "Could not ask for the Gmail test: " + error.message.slice(0, 120), "error");
-  return go("/settings", data ? "Gmail test requested. The scheduled job runs it within 5 minutes and sends one email to your own address."
+  return go("/settings", data ? "Gmail test requested. The scheduled job runs it within 15 minutes and sends one email to your own address."
     : "A Gmail test is already waiting or running.");
 }
 
@@ -913,65 +946,16 @@ export async function saveBatch(ids: string[]): Promise<BatchResult> {
     note: outcome.researching ? "Deep research starts automatically for the new leads." : undefined };
 }
 
-// Saved leads keep the overnight check result and every contact the sources listed, so the website
-// is not checked twice and phone numbers, emails and social profiles are ready on the lead page.
-const prospectToVerdict: Record<string, string> = {
-  has_website: "owned", likely_prospect: "no_website_found", social_only: "third_party_only", broken_website: "unreachable", needs_review: "ambiguous",
-  website_upgrade: "upgrade",
-};
+// Saved leads keep the overnight check result and every contact the sources listed (lib/evidence.ts).
 async function carryOverEvidence(db: Db, places: Place[]): Promise<boolean> {
   const { data: leads } = await db.from("businesses").select("id,identity,website_verdict,review_status").in("identity", places.map((place) => place.identity));
-  const byIdentity = new Map((leads ?? []).map((lead) => [lead.identity, lead]));
-  const contacts: Record<string, unknown>[] = [];
-  const checks: Record<string, unknown>[] = [];
-  // Collected and sent in one request at the end: Cloudflare allows only about 50 requests per page.
-  const changes: { id: string; verdict: string | null; url: string | null; checked_at: string | null; closed: boolean;
-    research_at: string | null; research_status: string | null }[] = [];
-  for (const place of places) {
-    const lead = byIdentity.get(place.identity);
-    if (!lead) continue;
-    const verdict = prospectToVerdict[place.prospect_status];
-    const closed = place.prospect_status === "closed" && lead.review_status === "new";
-    // The deep-research result comes along too: researched with no website found means qualified, ready to draft.
-    if ((verdict && lead.website_verdict === "unchecked") || closed || place.research_at) {
-      changes.push({ id: lead.id, verdict: verdict && lead.website_verdict === "unchecked" ? verdict : null, url: place.web_url,
-        checked_at: place.web_checked_at, closed, research_at: place.research_at, research_status: place.research_status });
-    }
-    if (verdict && lead.website_verdict === "unchecked") {
-      checks.push({ owner_id: owner(), business_id: lead.id, kind: "website", method: "bulk_check", url: place.web_url, verdict: verdict.slice(0, 40),
-        reasoning: [`Overnight check ${place.web_checked_at?.slice(0, 10) ?? ""}: ${place.web_reason ?? "no website found"}`,
-          place.overture_checked_at ? (place.overture_name ? `Overture Maps lists "${place.overture_name}"` +
-            (place.overture_websites?.length ? ` with website ${place.overture_websites[0]}` : " without a website of its own") +
-            (place.overture_socials?.length ? ` and ${place.overture_socials.length} social profile(s).` : ".") : "No matching Overture Maps record.") : ""]
-          .concat(place.web_improvements?.length ? ["Basic free-builder website. Improvements: " + place.web_improvements.join(" ")] : [])
-          .filter(Boolean).join(" ").slice(0, 2000), signals: place.web_improvements?.length ? { improvements: place.web_improvements } : {} });
-    }
-    const add = (kind: string, value: string | null | undefined, source: string) => {
-      if (!value) return;
-      let normalized = value.trim();
-      if (kind === "phone") {
-        const parsed = parsePhoneNumberFromString(normalized, (place.country || "US") as CountryCode);
-        if (!parsed?.isValid()) return;
-        normalized = parsed.number;
-      } else if (kind === "email") {
-        normalized = normalized.toLowerCase();
-        if (!z.email().safeParse(normalized).success) return;
-      } else if (!/^https?:\/\//i.test(normalized)) return;
-      if (!contacts.some((contact) => contact.business_id === lead.id && contact.kind === kind && contact.value === normalized)) {
-        contacts.push({ owner_id: owner(), business_id: lead.id, kind, value: normalized.slice(0, 2048), source, source_url: kind === "social" ? normalized : place.source_url });
-      }
-    };
-    add("phone", place.phone, "listing");
-    add("email", place.email, "listing");
-    if (place.website_status === "third_party_only") add("social", place.website, "listing");
-    (place.overture_phones ?? []).forEach((phone) => add("phone", phone, "overture"));
-    (place.overture_emails ?? []).forEach((email) => add("email", email, "overture"));
-    (place.overture_socials ?? []).forEach((social) => add("social", social, "overture"));
-  }
+  const { changes, contacts, checks } = evidenceFor(places, (leads ?? []) as SavedLead[]);
+  // Sent in one request each: Cloudflare allows only about 50 requests per page.
   const results = await Promise.all([
     changes.length ? db.rpc("apply_lead_verdicts", { changes }) : null,
-    contacts.length ? db.from("business_contacts").upsert(contacts, { onConflict: "owner_id,business_id,kind,value", ignoreDuplicates: true }) : null,
-    checks.length ? db.from("verification_checks").insert(checks) : null,
+    contacts.length ? db.from("business_contacts").upsert(contacts.map((contact) => ({ owner_id: owner(), ...contact })),
+      { onConflict: "owner_id,business_id,kind,value", ignoreDuplicates: true }) : null,
+    checks.length ? db.from("verification_checks").insert(checks.map((check) => ({ owner_id: owner(), ...check }))) : null,
   ]);
   for (const result of results) {
     if (result?.error) {
