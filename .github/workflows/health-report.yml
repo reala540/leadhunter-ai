@@ -20,26 +20,21 @@ jobs:
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
           set default_transaction_read_only = on;
-          \echo '== D1 the address emailed "after" being blocked: all emails to it'
-          select left(md5(lower(m.to_email)), 6) as code, m.sequence_step, m.status, m.created_at::timestamp(0), m.sent_at::timestamp(0)
-            from public.messages m where left(md5(lower(trim(m.to_email))), 6) = '67201d';
-          \echo '== D2 holiday coverage for Canada'
-          select subdivision, string_agg(year::text, ',' order by year) from public.holiday_coverage where country = 'CA' group by 1 order by 1;
-          select max(year) as latest_year, count(*) from public.holiday_coverage;
-          \echo '== D3 held follow-ups'
-          select f.status, f.scheduled_date, f.updated_at::timestamp(0), left(f.reason, 60), b.subdivision_code, b.country
-            from public.followups f join public.businesses b on b.id = f.business_id where f.status = 'held';
-          \echo '== D4 leads still "new" by age, and why'
-          select date_trunc('day', discovered_at)::date as found, count(*), count(*) filter (where email is null or email = '') as no_email,
-                 count(*) filter (where autopilot_skipped_at is not null) as skipped
-            from public.businesses where review_status = 'new' group by 1 order by 1;
-          \echo '== D5 qualified leads never emailed'
-          select (email is null or email = '') as no_email, autopilot_skipped_at is not null as skipped,
-                 exists (select 1 from public.messages m where m.business_id = b.id) as has_message, website_verdict, count(*)
-            from public.businesses b where review_status = 'qualified' and stage = 'prospect' group by 1, 2, 3, 4 order by 5 desc;
-          \echo '== D6 why leads were skipped (addresses hidden)'
-          select regexp_replace(regexp_replace(autopilot_skip_reason, '[^ ]+@[^ ]+', '<email>', 'g'), '\([a-z0-9.-]+\.[a-z]+\)', '(<domain>)', 'g') as why, count(*)
-            from public.businesses where autopilot_skipped_at is not null group by 1 order by 2 desc limit 15;
-          \echo '== D7 autopilot alerts stored'
-          select jsonb_object_keys(autopilot_alerts) from public.owner_settings where jsonb_typeof(autopilot_alerts) = 'object' limit 40;
+          \echo '== E1 leads waiting for a draft: research state'
+          select review_status, (email is null or email = '') as no_email, research_at is not null as researched,
+                 research_requested_at is not null as queued, (research_at < research_requested_at) as requeued, count(*)
+            from public.businesses b where stage = 'prospect' and review_status in ('new', 'qualified')
+             and not exists (select 1 from public.messages m where m.business_id = b.id)
+           group by 1, 2, 3, 4, 5 order by 1, 6 desc;
+          \echo '== E2 contacts on leads without a message'
+          select b.review_status, c.kind, c.status, count(distinct b.id) from public.businesses b join public.business_contacts c on c.business_id = b.id
+           where b.stage = 'prospect' and not exists (select 1 from public.messages m where m.business_id = b.id) and c.kind = 'email'
+           group by 1, 2, 3 order by 1, 4 desc;
+          \echo '== E3 latest verification verdicts on "new" leads'
+          select v.method, v.verdict, count(*) from public.businesses b
+            join lateral (select * from public.verification_checks v where v.business_id = b.id order by v.checked_at desc limit 1) v on true
+           where b.review_status = 'new' group by 1, 2 order by 3 desc limit 12;
+          \echo '== E4 the US lead with an Ontario code'
+          select b.country, b.region, b.subdivision_code, b.time_zone, b.location_status from public.businesses b
+           where b.id in (select business_id from public.followups where reason like 'Held: no holiday data%');
           SQL
