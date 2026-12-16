@@ -20,30 +20,26 @@ jobs:
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
           set default_transaction_read_only = on;
-          \echo '== C1 each unsubscribe: lead state, history, follow-ups (code = scrambled address)'
-          select left(md5(s.email), 6) as code, s.created_at::timestamp(0) as blocked_at,
-                 (select string_agg(distinct b.review_status || '/' || b.stage, ',') from public.businesses b
-                   where b.id in (select m.business_id from public.messages m where lower(m.to_email) = s.email)) as lead,
-                 (select string_agg(coalesce(c.closed_reason, 'open'), ',') from public.contact_history c where c.email = s.email) as history,
-                 (select string_agg(f.status || ':' || coalesce(left(f.reason, 20), ''), ',') from public.followups f
-                   where f.business_id in (select m.business_id from public.messages m where lower(m.to_email) = s.email)) as followups,
-                 (select string_agg(m.sequence_step || ':' || m.status || '@' || coalesce(m.sent_at::timestamp(0)::text, '-'), ' ' order by m.sequence_step)
-                    from public.messages m where lower(m.to_email) = s.email) as emails,
-                 (select count(*) from public.messages m where lower(m.to_email) = s.email and m.replied_at is not null) as replied
-            from public.suppressions s where s.reason = 'unsubscribed' order by s.created_at;
-          \echo '== C2 emails sent after their address was blocked'
-          select left(md5(s.email), 6) as code, s.reason, s.created_at::timestamp(0) as blocked_at, m.sequence_step, m.sent_at::timestamp(0) as sent_at,
-                 m.claimed_at::timestamp(0) as claimed_at, m.approved_at::timestamp(0) as approved_at
-            from public.messages m join public.suppressions s on s.email = lower(trim(m.to_email)) and s.owner_id = m.owner_id
-           where m.sent_at > s.created_at;
-          \echo '== C3 sends per day since Dec 1 (UTC)'
-          select d::date as day, (select count(*) from public.messages m where m.sent_at::date = d::date) as sent
-            from generate_series('2026-12-01'::date, current_date, interval '1 day') d;
-          \echo '== C4 background job per day since Dec 8: runs and what they reported'
-          select ran_at::date as day, count(*) as runs, string_agg(distinct left(regexp_replace(coalesce(details->>'error', details->>'status', ''), '[^ ]+@[^ ]+', '<email>', 'g'), 80), ' | ') as notes
-            from public.scheduler_heartbeats where ran_at >= '2026-12-08' group by 1 order by 1;
-          \echo '== C5 heartbeat detail keys'
-          select distinct jsonb_object_keys(details) from public.scheduler_heartbeats where ran_at > now() - interval '9 days' and jsonb_typeof(details) = 'object';
-          \echo '== C6 approved first emails by day approved'
-          select approved_at::date as day, count(*) from public.messages where sequence_step = 0 and approved_at > '2026-12-05' group by 1 order by 1;
+          \echo '== D1 the address emailed "after" being blocked: all emails to it'
+          select left(md5(lower(m.to_email)), 6) as code, m.sequence_step, m.status, m.created_at::timestamp(0), m.sent_at::timestamp(0)
+            from public.messages m where left(md5(lower(trim(m.to_email))), 6) = '67201d';
+          \echo '== D2 holiday coverage for Canada'
+          select subdivision, string_agg(year::text, ',' order by year) from public.holiday_coverage where country = 'CA' group by 1 order by 1;
+          select max(year) as latest_year, count(*) from public.holiday_coverage;
+          \echo '== D3 held follow-ups'
+          select f.status, f.scheduled_date, f.updated_at::timestamp(0), left(f.reason, 60), b.subdivision_code, b.country
+            from public.followups f join public.businesses b on b.id = f.business_id where f.status = 'held';
+          \echo '== D4 leads still "new" by age, and why'
+          select date_trunc('day', discovered_at)::date as found, count(*), count(*) filter (where email is null or email = '') as no_email,
+                 count(*) filter (where autopilot_skipped_at is not null) as skipped
+            from public.businesses where review_status = 'new' group by 1 order by 1;
+          \echo '== D5 qualified leads never emailed'
+          select (email is null or email = '') as no_email, autopilot_skipped_at is not null as skipped,
+                 exists (select 1 from public.messages m where m.business_id = b.id) as has_message, website_verdict, count(*)
+            from public.businesses b where review_status = 'qualified' and stage = 'prospect' group by 1, 2, 3, 4 order by 5 desc;
+          \echo '== D6 why leads were skipped (addresses hidden)'
+          select regexp_replace(regexp_replace(autopilot_skip_reason, '[^ ]+@[^ ]+', '<email>', 'g'), '\([a-z0-9.-]+\.[a-z]+\)', '(<domain>)', 'g') as why, count(*)
+            from public.businesses where autopilot_skipped_at is not null group by 1 order by 2 desc limit 15;
+          \echo '== D7 autopilot alerts stored'
+          select jsonb_object_keys(autopilot_alerts) from public.owner_settings where jsonb_typeof(autopilot_alerts) = 'object' limit 40;
           SQL
