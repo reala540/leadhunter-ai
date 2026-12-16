@@ -20,21 +20,16 @@ jobs:
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
           set default_transaction_read_only = on;
-          \echo '== E1 leads waiting for a draft: research state'
-          select review_status, (email is null or email = '') as no_email, research_at is not null as researched,
-                 research_requested_at is not null as queued, (research_at < research_requested_at) as requeued, count(*)
-            from public.businesses b where stage = 'prospect' and review_status in ('new', 'qualified')
-             and not exists (select 1 from public.messages m where m.business_id = b.id)
-           group by 1, 2, 3, 4, 5 order by 1, 6 desc;
-          \echo '== E2 contacts on leads without a message'
-          select b.review_status, c.kind, c.status, count(distinct b.id) from public.businesses b join public.business_contacts c on c.business_id = b.id
-           where b.stage = 'prospect' and not exists (select 1 from public.messages m where m.business_id = b.id) and c.kind = 'email'
-           group by 1, 2, 3 order by 1, 4 desc;
-          \echo '== E3 latest verification verdicts on "new" leads'
-          select v.method, v.verdict, count(*) from public.businesses b
-            join lateral (select * from public.verification_checks v where v.business_id = b.id order by v.checked_at desc limit 1) v on true
-           where b.review_status = 'new' group by 1, 2 order by 3 desc limit 12;
-          \echo '== E4 the US lead with an Ontario code'
-          select b.country, b.region, b.subdivision_code, b.time_zone, b.location_status from public.businesses b
-           where b.id in (select business_id from public.followups where reason like 'Held: no holiday data%');
+          \echo '== F1 first-email drafts created per hour today (UTC)'
+          select date_trunc('hour', created_at) as hour, generated_by, status, count(*) from public.messages
+           where sequence_step = 0 and created_at > current_date group by 1, 2, 3 order by 1, 2, 3;
+          \echo '== F2 leads skipped per hour today'
+          select date_trunc('hour', autopilot_skipped_at) as hour, count(*) from public.businesses where autopilot_skipped_at > current_date group by 1 order by 1;
+          \echo '== F3 leads saved per hour today'
+          select date_trunc('hour', discovered_at) as hour, review_status, count(*) from public.businesses where discovered_at > current_date group by 1, 2 order by 1;
+          \echo '== F4 settings last changed / summary alert time'
+          select updated_at, autopilot_alerts->'daily summary' as summary_alert from public.owner_settings;
+          \echo '== F5 runs per slot minute today after 14:45 (minute mod 15)'
+          select (extract(minute from ran_at)::int % 15) as slot_minute, count(*) from public.scheduler_heartbeats
+           where ran_at > current_date + interval '14 hours 45 minutes' group by 1 order by 1;
           SQL
