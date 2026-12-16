@@ -1,0 +1,33 @@
+name: Database size report (read-only)
+
+on:
+  push:
+    branches: [claude/practical-lamport-wewh9z]
+    paths: [.github/workflows/db-stats.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  stats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report sizes (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          set default_transaction_read_only = on;
+          select pg_size_pretty(pg_database_size(current_database())) as database_size;
+          select c.relname, pg_size_pretty(pg_total_relation_size(c.oid)) as total, pg_total_relation_size(c.oid) as bytes
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace
+           where n.nspname = 'public' and c.relkind in ('r','m') order by 3 desc limit 15;
+          select d.status, count(distinct d.id) as datasets, count(p.id) as places,
+                 count(p.id) filter (where p.has_email) as with_email,
+                 count(p.id) filter (where p.contact_rank = 1) as phone_only
+            from public.datasets d left join public.places p on p.dataset_id = d.id group by 1;
+          select p.prospect_status, count(*), count(*) filter (where p.has_email) as with_email from public.places p group by 1 order by 2 desc;
+          select count(*) as businesses from public.businesses;
+          select count(*) as place_checks from public.place_checks;
+          SQL
