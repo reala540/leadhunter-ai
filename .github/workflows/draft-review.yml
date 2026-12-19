@@ -37,6 +37,9 @@ jobs:
             'subject', m.subject, 'body', m.body, 'name', b.name, 'city', b.city, 'region', b.region, 'country', b.country,
             'category', b.category, 'verdict', b.website_verdict, 'verified_website', b.verified_website, 'website', b.website))
           from picked p join public.messages m on m.id = p.id join public.businesses b on b.id = m.business_id;
+          select json_build_object('per_day', (select json_object_agg(d, x) from (select created_at::date::text as d,
+            json_build_object('ai', count(*) filter (where generated_by = 'ai'), 'template', count(*) filter (where generated_by <> 'ai')) as x
+            from public.messages where sequence_step = 0 and created_at > '2026-11-20' group by 1) y));
           select json_build_object('by_generator', (select json_object_agg(k, n) from (select coalesce(generated_by, '?') || '/' || sequence_step || '/' || status as k, count(*) as n
             from public.messages group by 1) x));
           SQL
