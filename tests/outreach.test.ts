@@ -251,18 +251,24 @@ test("drafts never repeat a business type the business's own name contradicts", 
   const facts = { name: "48th Street Tanning Salon", city: "Murray", category: "laundry", verdict: "no_website_found", website: null,
     listedWebsite: null, checkedAt: null, senderName: "Sam", senderBusiness: "", offer: "" };
   assert.match(templateDraft(facts).body, /couldn't find a website for your business in Murray/);
+  assert.match(templateDraft({ ...facts, name: "A to Z Auto", category: "car repair" }).body, /your car repair shop in Murray/);
   assert.doesNotMatch(templateDraft(facts).body, /laundry/);
 });
 
-test("the AI is told what the facts mean, in plain words", () => {
+test("the AI is given one correct, natural sentence about the business, with no codes or web addresses", () => {
+  const recent = new Date(Date.now() - 2 * 86_400_000).toISOString();
   const facts = { name: "9 Twenty Cafe", city: "Lincoln", category: "cafe", verdict: "third_party_only", website: "https://www.facebook.com/103475212504301",
-    listedWebsite: null, checkedAt: "2026-12-09T10:00:00Z", senderName: "Sam", senderBusiness: "Sam Sites", offer: "Websites from $100." };
-  const seen = aiFacts(facts);
-  assert.equal(seen.page, "Facebook");
-  assert.equal(seen.type, "cafe");
-  assert.equal(seen.checkedOn, "December 9");
-  assert.match(seen.websiteFinding, /only online page is on the platform/);
-  assert.doesNotMatch(JSON.stringify(seen), /third_party_only|https?:/, "no codes or links for the AI to copy");
+    listedWebsite: null, checkedAt: recent, senderName: "Sam", senderBusiness: "Sam Sites", offer: "Websites from $100." };
+  assert.equal(aiFacts(facts).observation, "I came across 9 Twenty Cafe in Lincoln, but the only page I could find for you was on Facebook rather than your own website.");
+  assert.doesNotMatch(JSON.stringify(aiFacts(facts)), /third_party_only|https?:|facebook\.com/, "no codes or links for the AI to copy");
+  const noPage = { ...facts, website: null };
+  assert.equal(aiFacts(noPage).observation, "I came across 9 Twenty Cafe in Lincoln, but I couldn't find a website of your own.");
+  const shop = { ...facts, name: "One Way Auto Body", city: "Grants Pass", category: "car repair", verdict: "no_website_found", website: null };
+  assert.equal(aiFacts(shop).observation, "I was looking for One Way Auto Body online and couldn't find a website for your car repair shop in Grants Pass.");
+  const down = { ...facts, verdict: "unreachable", website: null, listedWebsite: "https://www.kublaikhanatx.com/" };
+  assert.equal(aiFacts(down).observation, `When I tried to visit your website on ${new Date(recent).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" })}, it didn't load.`);
+  assert.equal(aiFacts({ ...down, checkedAt: "2026-01-01T00:00:00Z" }).observation, "When I tried to visit your website recently, it didn't load.", "an old check is 'recently'");
+  assert.match(templateDraft(down).body, /When I tried to visit kublaikhanatx\.com on /, "the template names the address it tried");
 });
 
 test("AI drafts that break a rule are thrown away", () => {
@@ -305,5 +311,5 @@ test("a rejected AI draft goes to the next provider, then the template", async (
   delete process.env.GEMINI_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
   assert.equal(fallback.generatedBy, "template");
-  assert.match(fallback.body, /When I tried to visit tacomoreatx\.com on December 1, it didn't load\./);
+  assert.match(fallback.body, /When I tried to visit tacomoreatx\.com recently, it didn't load\./);
 });

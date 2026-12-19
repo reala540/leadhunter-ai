@@ -1,6 +1,6 @@
 name: Draft review export (encrypted)
 
-# The repository is public: everything is encrypted with .github/review/public.pem before it is printed.
+# The repository is public: everything is encrypted with .github/review/public.pem before it is printed. (run 2)
 on:
   push:
     branches: [claude/practical-lamport-wewh9z]

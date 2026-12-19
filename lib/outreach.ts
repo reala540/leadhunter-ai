@@ -40,6 +40,41 @@ export function categoryFor(name: string, category: string) {
 }
 const friendlyDay = (value: string | null) => value ? new Date(value).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" }) : "";
 
+// What to call the business in a sentence ("your car repair shop", not "your car repair").
+const nouns: Record<string, string> = {
+  "car repair": "car repair shop", "veterinary": "veterinary clinic", "hairdresser": "hair salon", "barber": "barbershop", "tailor": "tailor shop",
+  "plumber": "plumbing business", "painter": "painting business", "electrician": "electrical business", "carpenter": "carpentry business",
+  "clothes": "clothing store", "fast food": "restaurant", "florist": "flower shop", "dentist": "dental practice", "butcher": "butcher shop",
+  "laundry": "laundry", "car wash": "car wash", "beauty salon": "beauty salon", "restaurant": "restaurant", "cafe": "cafe", "bakery": "bakery",
+  "pub": "pub", "bar": "bar", "gym": "gym", "shoes": "shoe store", "jewelry": "jewelry store", "optician": "optician", "pharmacy": "pharmacy",
+};
+export function businessNoun(name: string, category: string) {
+  const kind = categoryFor(name, category);
+  if (!kind) return "business";
+  return nouns[kind] ?? (/(shop|store|salon|studio|clinic|business|service)s?$/.test(kind) ? kind : kind + " business");
+}
+// A check date is named only while it is recent; an older one reads "recently".
+const checkedWhen = (checkedAt: string | null, now = Date.now()) =>
+  checkedAt && now - new Date(checkedAt).getTime() < 10 * 86_400_000 ? "on " + friendlyDay(checkedAt) : "recently";
+
+// The one thing noticed about the business, as a correct, natural sentence. The template uses it as it is; the AI
+// rewords it in its own words but may add nothing to it.
+export function observationFor(facts: DraftFacts, now = Date.now(), withAddress = true) {
+  const noun = businessNoun(facts.name, facts.category);
+  const listed = withAddress ? host(facts.listedWebsite) : "";
+  const page = platformName(facts.website || facts.listedWebsite);
+  const when = checkedWhen(facts.checkedAt, now);
+  switch (facts.verdict) {
+    case "no_website_found": return `I was looking for ${facts.name} online and couldn't find a website for your ${noun} in ${facts.city}.`;
+    case "third_party_only": return page
+      ? `I came across ${facts.name} in ${facts.city}, but the only page I could find for you was on ${page} rather than your own website.`
+      : `I came across ${facts.name} in ${facts.city}, but I couldn't find a website of your own.`;
+    case "unreachable": return `When I tried to visit ${listed || "your website"} ${when}, it didn't load.`;
+    case "parked": return `When I checked ${listed || "your web address"} ${when}, it showed a parked or for-sale page rather than your website.`;
+    default: return `I came across ${facts.name} in ${facts.city} while looking at local ${noun === "business" ? "businesses" : noun + "s"}.`;
+  }
+}
+
 // Upgrade leads have a website: the email names what could be better and never says it couldn't be found.
 function upgradeDraft(facts: DraftFacts) {
   const site = host(facts.website) || "your website";
@@ -55,16 +90,7 @@ function upgradeDraft(facts: DraftFacts) {
 
 export function templateDraft(facts: DraftFacts) {
   if (facts.verdict === "upgrade") return upgradeDraft(facts);
-  const day = facts.checkedAt ? "on " + friendlyDay(facts.checkedAt) : "recently";
-  const kind = categoryFor(facts.name, facts.category) || "business";
-  const listed = host(facts.listedWebsite);
-  const page = platformName(facts.website || facts.listedWebsite);
-  const observation = {
-    no_website_found: `I was looking for ${facts.name} online and couldn't find a website for your ${kind} in ${facts.city}.`,
-    third_party_only: `I came across ${facts.name} in ${facts.city}, but the only page I could find for you was on ${page || "a social media platform"} rather than your own website.`,
-    unreachable: `When I tried to visit ${listed || "the website listed for " + facts.name} ${day}, it didn't load.`,
-    parked: `When I checked ${listed || "the website listed for " + facts.name} ${day}, it showed a parked or for-sale page.`,
-  }[facts.verdict] ?? `I came across ${facts.name} in ${facts.city} while researching local ${kind === "business" ? "" : kind + " "}businesses.`;
+  const observation = observationFor(facts);
   const offer = facts.offer || "I build simple, affordable websites for small local businesses — mobile-friendly, quick to launch, and easy for customers to find.";
   return {
     subject: `A website for ${facts.name}`.slice(0, 200),
@@ -78,13 +104,11 @@ const draftSchema = z.object({ subject: z.string().min(3).max(120), body: z.stri
 
 const systemPrompt = "You write short, honest, one-to-one cold emails offering website design to small local businesses. " +
   "Use only the facts provided. Never invent reviews, statistics, prices, deadlines, mutual connections or claims about the business. " +
-  "Never guess what the business sells, how it looks, its history or its customers. Mention the type of business only as given in " +
-  "\"type\"; when \"type\" is empty, say \"your business\". Mention no place other than the given city. " +
-  "\"websiteFinding\" says what was found about its website: describe exactly that and nothing more. " +
-  "Never name a website, page or platform unless \"page\" gives it, and then by that name only. " +
-  "Never write a web address, link or URL (no http, no www, no domain names): say \"your website\" or \"your Facebook page\". " +
-  "Never say \"today\", \"right now\" or \"at the moment\" about the website: the check was done earlier; say \"when I checked\" with " +
-  "\"checkedOn\" if given, else \"recently\". " +
+  "Never guess what the business sells, how it looks, its history or its customers. " +
+  "\"observation\" is the one thing you noticed about the business: say it in the first person in your own natural words, keeping " +
+  "every fact in it (the business type, the platform, the date) and adding nothing; mention no other place, platform or website. " +
+  "Never write a web address, link or URL (no http, no www, no domain names). " +
+  "Never say \"today\", \"right now\" or \"at the moment\" about the website: it was checked earlier. " +
   "The \"offer\" is the sender's own text: keep its meaning and any price exactly as written. " +
   "Plain text, under 120 words, friendly and specific, one clear question at the end, no links, no emojis. " +
   "Lay the body out like a professional email, with a blank line (\\n\\n) between parts: the greeting on its own line " +
@@ -196,20 +220,11 @@ export const aiProviders: Provider[] = [
 // if every configured provider fails, the template is used.
 const missingWebsiteClaim = /couldn'?t find|could not find|can'?t find|no website|don'?t have a website|do not have a website|without a website|lack(s|ing)? a website/i;
 
-// The facts as the AI sees them: plain words instead of the app's codes.
-const findings: Record<string, string> = {
-  no_website_found: "No website of its own was found online.",
-  third_party_only: "No website of its own was found; its only online page is on the platform named in \"page\".",
-  unreachable: "It has a website, but it did not load when it was checked.",
-  parked: "Its web address shows a parked or for-sale page instead of a real website.",
-  upgrade: "It has a basic website on a free website builder; \"improvements\" lists what could be better.",
-};
+// The facts as the AI sees them: one correct sentence about the business instead of the app's codes.
 export function aiFacts(facts: DraftFacts) {
   return {
-    business: facts.name, city: facts.city, type: categoryFor(facts.name, facts.category),
-    websiteFinding: findings[facts.verdict] ?? "Its website situation is not known: do not mention it.",
-    page: facts.verdict === "third_party_only" ? platformName(facts.website || facts.listedWebsite) || "" : "",
-    checkedOn: friendlyDay(facts.checkedAt), improvements: facts.verdict === "upgrade" ? facts.improvements ?? [] : [],
+    business: facts.name, city: facts.city, observation: facts.verdict === "upgrade" ? "" : observationFor(facts, Date.now(), false),
+    improvements: facts.verdict === "upgrade" ? facts.improvements ?? [] : [],
     sender: facts.senderName, senderBusiness: facts.senderBusiness, offer: facts.offer,
   };
 }
