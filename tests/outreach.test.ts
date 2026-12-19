@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { decrypt, encrypt } from "../lib/crypto";
 import { checkEligibility, type EligibilityInput } from "../lib/eligibility";
 import { buildMime } from "../lib/gmail";
-import { complianceFooter, generateDraft, greetingOf, greetingOptions, subjectOptions, templateDraft, withOpening } from "../lib/outreach";
+import { aiFacts, categoryFor, complianceFooter, draftProblem, generateDraft, greetingOf, greetingOptions, subjectOptions, templateDraft, withOpening } from "../lib/outreach";
 
 const base: EligibilityInput = {
   country: "US", reviewStatus: "qualified", websiteVerdict: "no_website_found", entityType: "unknown",
@@ -55,7 +55,7 @@ test("drafts are grounded in verified facts and fall back to templates without A
     listedWebsite: "https://www.facebook.com/rosies", checkedAt: "2026-11-18T00:00:00Z", senderName: "Sam", senderBusiness: "Sam Sites", offer: "" };
   const draft = await generateDraft(facts);
   assert.equal(draft.generatedBy, "template");
-  assert.match(draft.body, /facebook\.com/);
+  assert.match(draft.body, /only page I could find for you was on Facebook rather/);
   assert.match(templateDraft({ ...facts, verdict: "no_website_found" }).body, /couldn't find a website/);
   assert.match(complianceFooter({ senderName: "Sam", businessName: "Sam Sites", postalAddress: "1 Main St" }), /Sam, Sam Sites\n1 Main St/);
   const personal = complianceFooter({ senderName: "Sam", businessName: "", postalAddress: "PO Box 12, Austin TX" });
@@ -240,4 +240,70 @@ test("follow-up wording: your approved texts, rotating, one greeting, no busines
   assert.equal(second.size, 3, "three Follow-up 2 versions");
   assert.ok([...first].some((text) => text.includes("I wanted to follow up on my previous email about helping Chauncy's Automotive establish a professional online presence.")));
   assert.equal(followUpSubject("RE: hello"), "RE: hello");
+});
+
+test("drafts never repeat a business type the business's own name contradicts", () => {
+  assert.equal(categoryFor("48th Street Tanning Salon", "laundry"), "", "a tanning salon is not a laundry");
+  assert.equal(categoryFor("A Twist of Lemon Boutique", "florist"), "");
+  assert.equal(categoryFor("A to Z Auto", "car repair"), "car repair");
+  assert.equal(categoryFor("Rosie's", "car_repair"), "car repair", "codes become plain words");
+  assert.equal(categoryFor("Sue's Place Barber & Beauty", "hairdresser"), "hairdresser");
+  const facts = { name: "48th Street Tanning Salon", city: "Murray", category: "laundry", verdict: "no_website_found", website: null,
+    listedWebsite: null, checkedAt: null, senderName: "Sam", senderBusiness: "", offer: "" };
+  assert.match(templateDraft(facts).body, /couldn't find a website for your business in Murray/);
+  assert.doesNotMatch(templateDraft(facts).body, /laundry/);
+});
+
+test("the AI is told what the facts mean, in plain words", () => {
+  const facts = { name: "9 Twenty Cafe", city: "Lincoln", category: "cafe", verdict: "third_party_only", website: "https://www.facebook.com/103475212504301",
+    listedWebsite: null, checkedAt: "2026-12-09T10:00:00Z", senderName: "Sam", senderBusiness: "Sam Sites", offer: "Websites from $100." };
+  const seen = aiFacts(facts);
+  assert.equal(seen.page, "Facebook");
+  assert.equal(seen.type, "cafe");
+  assert.equal(seen.checkedOn, "December 9");
+  assert.match(seen.websiteFinding, /only online page is on the platform/);
+  assert.doesNotMatch(JSON.stringify(seen), /third_party_only|https?:/, "no codes or links for the AI to copy");
+});
+
+test("AI drafts that break a rule are thrown away", () => {
+  const base = { name: "Kublai Khan", city: "Austin", category: "restaurant", verdict: "unreachable", website: null, listedWebsite: "https://www.kublaikhanatx.com/",
+    checkedAt: "2026-12-01T00:00:00Z", senderName: "Sam", senderBusiness: "Sam Sites", offer: "See my work at samsites.com." };
+  const ok = { subject: "An idea for Kublai Khan", body: "Hi,\n\nWhen I checked recently, your website did not load.\n\nSee my work at samsites.com.\n\nWould you like a preview?" };
+  assert.equal(draftProblem(ok, base), null, "your own address from the offer is allowed");
+  assert.match(draftProblem({ ...ok, body: "I tried https://www.kublaikhanatx.com/ and it failed." }, base) ?? "", /web address/);
+  assert.match(draftProblem({ ...ok, body: "Your website kublaikhanatx.com is down." }, base) ?? "", /web address/);
+  assert.match(draftProblem({ ...ok, body: "Your website appears to be unreachable right now." }, base) ?? "", /right now/);
+  assert.match(draftProblem({ ...ok, body: "Hi [Business], your site is down." }, base) ?? "", /placeholder/);
+  const social = { ...base, verdict: "third_party_only", website: "https://www.facebook.com/1", listedWebsite: null };
+  assert.equal(draftProblem({ ...ok, body: "I noticed you rely on a Facebook page." }, social), null);
+  assert.match(draftProblem({ ...ok, body: "I noticed you rely on an Instagram page." }, social) ?? "", /instagram/);
+  assert.match(draftProblem({ ...ok, body: "I saw your Facebook page." }, { ...base, verdict: "no_website_found", listedWebsite: null }) ?? "", /facebook/);
+  const tanning = { ...base, name: "48th Street Tanning Salon", category: "laundry", verdict: "no_website_found", listedWebsite: null };
+  assert.match(draftProblem({ ...ok, body: "A website for your laundry services in Murray." }, tanning) ?? "", /laundry/);
+});
+
+test("a rejected AI draft goes to the next provider, then the template", async () => {
+  const facts = { name: "Taco More", city: "Austin", category: "restaurant", verdict: "unreachable", website: null, listedWebsite: "http://www.tacomoreatx.com/",
+    checkedAt: "2026-12-01T00:00:00Z", senderName: "Sam", senderBusiness: "", offer: "" };
+  process.env.GEMINI_API_KEY = "test";
+  process.env.OPENROUTER_API_KEY = "test";
+  const bad = JSON.stringify({ subject: "An idea for Taco More", body: "Hi,\n\nYour website http://www.tacomoreatx.com/ isn't working right now.\n\nWould you like a new one?" });
+  const good = JSON.stringify({ subject: "An idea for Taco More", body: "Hi,\n\nWhen I checked on December 1, your website did not load.\n\nWould you like to see a simple new one?" });
+  const prompts: string[] = [];
+  const geminiBad: typeof fetch = async (url, init) => {
+    prompts.push(String(init?.body));
+    return String(url).includes("googleapis") ? Response.json({ candidates: [{ content: { parts: [{ text: bad }] } }] })
+      : Response.json({ choices: [{ message: { content: good } }] });
+  };
+  const draft = await generateDraft(facts, geminiBad);
+  assert.equal(draft.generatedBy, "ai");
+  assert.match(draft.body, /When I checked on December 1/);
+  assert.doesNotMatch(prompts[0], /unreachable"|tacomoreatx/, "the AI sees the finding in words and no web address");
+  const bothBad: typeof fetch = async (url) => String(url).includes("googleapis") ? Response.json({ candidates: [{ content: { parts: [{ text: bad }] } }] })
+    : Response.json({ choices: [{ message: { content: bad } }] });
+  const fallback = await generateDraft(facts, bothBad);
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+  assert.equal(fallback.generatedBy, "template");
+  assert.match(fallback.body, /When I tried to visit tacomoreatx\.com on December 1, it didn't load\./);
 });

@@ -9,6 +9,37 @@ export interface DraftFacts {
 
 const host = (url: string | null) => { try { return url ? new URL(url).hostname.replace(/^www\./, "") : ""; } catch { return ""; } };
 
+// "facebook.com" reads better as "Facebook" in an email.
+const platforms: Record<string, string> = { "facebook.com": "Facebook", "m.facebook.com": "Facebook", "instagram.com": "Instagram", "yelp.com": "Yelp",
+  "tiktok.com": "TikTok", "linktr.ee": "Linktree", "tripadvisor.com": "Tripadvisor", "nextdoor.com": "Nextdoor", "x.com": "X", "twitter.com": "X",
+  "business.site": "a Google Business page", "g.page": "a Google Business page", "linkedin.com": "LinkedIn", "youtube.com": "YouTube" };
+export const platformName = (url: string | null) => { const domain = host(url); return platforms[domain] ?? domain; };
+
+// The kind of business from the map data, in plain words ("car_repair" -> "car repair"). Map data is sometimes wrong
+// ("48th Street Tanning Salon" listed as a laundry): when the business's own name says it is something else, the
+// category is left out rather than repeated in the email.
+const nameKinds: [RegExp, RegExp][] = [
+  [/\btann(ing)?\b|\bnails?\b|\bspa\b|\bsalon\b|\bbeauty\b|\blash(es)?\b|\bbrows?\b/i, /beauty|hair|barber|nail|spa|salon|tann|massage|cosmetic/i],
+  [/\bbarber|\bhair\b|\bcutz?\b|\bcuts\b/i, /hair|barber|beauty|salon/i],
+  [/\bauto\b|\bautomotive\b|\bcollision\b|\btires?\b|\btyres?\b|\bmuffler|\bbody shop|\btransmission/i, /car|auto|tyre|tire|vehicle|motor/i],
+  [/\bpizza|\btaco|\bgrill\b|\bburgers?\b|\bkitchen\b|\bdiner\b|\bbbq\b|\bsushi\b|\bwings?\b|\bcafe\b|\bcoffee\b|\bbakery\b|\bdeli\b|\bpub\b|\btavern\b|\bsaloon\b/i,
+    /restaurant|food|cafe|coffee|bakery|pub|bar|confection|deli|butcher|ice cream|pastry/i],
+  [/\blaundr|\bcleaners\b|\blaundromat/i, /laundry|dry clean/i],
+  [/\bflorist|\bflowers?\b|\bfloral\b/i, /florist|garden/i],
+  [/\bdental\b|\bdentist|\borthodont/i, /dentist|doctor|clinic/i],
+  [/\bvet\b|\bveterinar|\banimal hospital|\bpet\b/i, /veterinar|pet|animal/i],
+  [/\bboutique\b|\bapparel\b|\bclothing\b|\bsneakers?\b|\bfashion\b/i, /cloth|boutique|fashion|shoe|tailor|gift/i],
+  [/\bfitness\b|\bgym\b|\byoga\b|\bcrossfit\b|\bpilates\b/i, /fitness|gym|sport|yoga/i],
+  [/\btattoo/i, /tattoo/i],
+];
+export function categoryFor(name: string, category: string) {
+  const plain = (category ?? "").replace(/_/g, " ").trim();
+  if (!plain) return "";
+  for (const [named, fits] of nameKinds) if (named.test(name) && !fits.test(plain)) return "";
+  return plain;
+}
+const friendlyDay = (value: string | null) => value ? new Date(value).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" }) : "";
+
 // Upgrade leads have a website: the email names what could be better and never says it couldn't be found.
 function upgradeDraft(facts: DraftFacts) {
   const site = host(facts.website) || "your website";
@@ -24,14 +55,16 @@ function upgradeDraft(facts: DraftFacts) {
 
 export function templateDraft(facts: DraftFacts) {
   if (facts.verdict === "upgrade") return upgradeDraft(facts);
-  const day = facts.checkedAt ? new Date(facts.checkedAt).toISOString().slice(0, 10) : "recently";
+  const day = facts.checkedAt ? "on " + friendlyDay(facts.checkedAt) : "recently";
+  const kind = categoryFor(facts.name, facts.category) || "business";
   const listed = host(facts.listedWebsite);
+  const page = platformName(facts.website || facts.listedWebsite);
   const observation = {
-    no_website_found: `I was looking for ${facts.name} online and couldn't find a website for your ${facts.category} in ${facts.city}.`,
-    third_party_only: `I came across ${facts.name} in ${facts.city}, but the only page I could find for you was on ${listed || "a social media platform"} rather than your own website.`,
-    unreachable: `I tried to visit ${listed || "the website listed for " + facts.name} on ${day}, but it didn't load.`,
-    parked: `I noticed that ${listed || "the website listed for " + facts.name} currently shows a parked or for-sale page.`,
-  }[facts.verdict] ?? `I came across ${facts.name} in ${facts.city} while researching local ${facts.category} businesses.`;
+    no_website_found: `I was looking for ${facts.name} online and couldn't find a website for your ${kind} in ${facts.city}.`,
+    third_party_only: `I came across ${facts.name} in ${facts.city}, but the only page I could find for you was on ${page || "a social media platform"} rather than your own website.`,
+    unreachable: `When I tried to visit ${listed || "the website listed for " + facts.name} ${day}, it didn't load.`,
+    parked: `When I checked ${listed || "the website listed for " + facts.name} ${day}, it showed a parked or for-sale page.`,
+  }[facts.verdict] ?? `I came across ${facts.name} in ${facts.city} while researching local ${kind === "business" ? "" : kind + " "}businesses.`;
   const offer = facts.offer || "I build simple, affordable websites for small local businesses — mobile-friendly, quick to launch, and easy for customers to find.";
   return {
     subject: `A website for ${facts.name}`.slice(0, 200),
@@ -45,13 +78,21 @@ const draftSchema = z.object({ subject: z.string().min(3).max(120), body: z.stri
 
 const systemPrompt = "You write short, honest, one-to-one cold emails offering website design to small local businesses. " +
   "Use only the facts provided. Never invent reviews, statistics, prices, deadlines, mutual connections or claims about the business. " +
+  "Never guess what the business sells, how it looks, its history or its customers. Mention the type of business only as given in " +
+  "\"type\"; when \"type\" is empty, say \"your business\". Mention no place other than the given city. " +
+  "\"websiteFinding\" says what was found about its website: describe exactly that and nothing more. " +
+  "Never name a website, page or platform unless \"page\" gives it, and then by that name only. " +
+  "Never write a web address, link or URL (no http, no www, no domain names): say \"your website\" or \"your Facebook page\". " +
+  "Never say \"today\", \"right now\" or \"at the moment\" about the website: the check was done earlier; say \"when I checked\" with " +
+  "\"checkedOn\" if given, else \"recently\". " +
+  "The \"offer\" is the sender's own text: keep its meaning and any price exactly as written. " +
   "Plain text, under 120 words, friendly and specific, one clear question at the end, no links, no emojis. " +
   "Lay the body out like a professional email, with a blank line (\\n\\n) between parts: the greeting on its own line " +
   "(\"Hi <business> team,\"; the app may swap it for another greeting); a short paragraph on what you noticed about the business; a short paragraph with the offer; the closing " +
   "question on its own; then \"Best regards,\" with the sender name and business each on their own line below it. Never one long paragraph. " +
   "Do not add an unsubscribe line or postal address; those are appended automatically. " +
-  "If verdict is \"upgrade\", the business already has a basic website: never say you couldn't find a website; mention one or two of " +
-  "the listed improvements (and nothing else about their site) and offer a free preview of an upgraded version. " +
+  "When \"improvements\" is not empty, the business already has a basic website: never say you couldn't find a website; mention one or two " +
+  "of the listed improvements (and nothing else about their site) and offer a free preview of an upgraded version. " +
   'Reply with only a JSON object: {"subject": "...", "body": "..."}';
 
 // Lays out any email body like a professional email, whoever wrote it (AI, template or you): greeting on its own
@@ -155,6 +196,46 @@ export const aiProviders: Provider[] = [
 // if every configured provider fails, the template is used.
 const missingWebsiteClaim = /couldn'?t find|could not find|can'?t find|no website|don'?t have a website|do not have a website|without a website|lack(s|ing)? a website/i;
 
+// The facts as the AI sees them: plain words instead of the app's codes.
+const findings: Record<string, string> = {
+  no_website_found: "No website of its own was found online.",
+  third_party_only: "No website of its own was found; its only online page is on the platform named in \"page\".",
+  unreachable: "It has a website, but it did not load when it was checked.",
+  parked: "Its web address shows a parked or for-sale page instead of a real website.",
+  upgrade: "It has a basic website on a free website builder; \"improvements\" lists what could be better.",
+};
+export function aiFacts(facts: DraftFacts) {
+  return {
+    business: facts.name, city: facts.city, type: categoryFor(facts.name, facts.category),
+    websiteFinding: findings[facts.verdict] ?? "Its website situation is not known: do not mention it.",
+    page: facts.verdict === "third_party_only" ? platformName(facts.website || facts.listedWebsite) || "" : "",
+    checkedOn: friendlyDay(facts.checkedAt), improvements: facts.verdict === "upgrade" ? facts.improvements ?? [] : [],
+    sender: facts.senderName, senderBusiness: facts.senderBusiness, offer: facts.offer,
+  };
+}
+
+// An AI draft that breaks a rule is thrown away (the next provider, then the template, writes it instead).
+const otherWebsiteWords = /\b(facebook|instagram|yelp|tiktok|linktree|tripadvisor|nextdoor|linkedin|youtube|google business)\b/i;
+export function draftProblem(draft: { subject: string; body: string }, facts: DraftFacts): string | null {
+  const text = draft.subject + "\n" + draft.body;
+  // Your own offer or business name may carry your web address; any other address is not allowed.
+  const yours = (facts.offer + " " + facts.senderBusiness).toLowerCase();
+  const addresses = text.match(/https?:\/\/\S+|\bwww\.\S+|\b[a-z0-9-]+\.(?:com|net|org|site|io|co|us|biz|info|shop|store)\b/gi) ?? [];
+  if (addresses.some((address) => !yours.includes(address.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "")))) return "contains a web address";
+  if (/\[[^\]]*\]|\{[^}]*\}|<[^>]+>/.test(text)) return "contains a placeholder";
+  if (/\b(right now|today|at the moment|this morning|this week)\b/i.test(draft.body) && ["unreachable", "parked"].includes(facts.verdict))
+    return "says the website is down right now (it was checked earlier)";
+  if (facts.verdict === "upgrade" && missingWebsiteClaim.test(text)) return "says an upgrade lead has no website";
+  const named = otherWebsiteWords.exec(text)?.[1]?.toLowerCase().replace(" business", "");
+  const page = platformName(facts.website || facts.listedWebsite).toLowerCase();
+  if (named && !(facts.verdict === "third_party_only" && page.includes(named))) return `mentions ${named}, which the facts do not`;
+  const kind = categoryFor(facts.name, facts.category);
+  if (!kind && facts.category && new RegExp(`\\b${facts.category.replace(/_/g, " ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(draft.body)
+    && !new RegExp(facts.category.replace(/_/g, " "), "i").test(facts.name)) return `calls it a ${facts.category.replace(/_/g, " ")}, which its name contradicts`;
+  if (draft.body.split(/\s+/).length > 170) return "too long";
+  return null;
+}
+
 // Subjects and greetings rotate: the app (not the AI) picks one of these professional versions for every draft, so
 // emails do not all start the same way. Regenerating always picks a different subject and greeting.
 const newWebsiteSubjects = [
@@ -209,12 +290,13 @@ export function withOpening(draft: { subject: string; body: string }, facts: Pic
 // previous: the draft being regenerated (its subject and greeting are not reused).
 export async function generateDraft(facts: DraftFacts, request: typeof fetch = fetch, regenerate = false,
   previous?: { subject: string; body: string }, random: () => number = Math.random): Promise<{ subject: string; body: string; generatedBy: "template" | "ai" }> {
-  const prompt = "Facts (JSON):\n" + JSON.stringify(facts) + (regenerate ? "\nWrite a fresh take with a different opening and closing question." : "");
+  const prompt = "Facts (JSON):\n" + JSON.stringify(aiFacts(facts)) + (regenerate ? "\nWrite a fresh take with a different opening and closing question." : "");
   for (const provider of aiProviders.filter((candidate) => candidate.configured())) {
     try {
       const draft = parseDraft(await provider.run(prompt, request));
-      if (draft && facts.verdict === "upgrade" && missingWebsiteClaim.test(draft.subject + " " + draft.body)) {
-        console.error(JSON.stringify({ event: "ai_draft_rejected", provider: provider.name, reason: "upgrade lead described as having no website" }));
+      const problem = draft && draftProblem(draft, facts);
+      if (problem) {
+        console.error(JSON.stringify({ event: "ai_draft_rejected", provider: provider.name, reason: problem }));
         continue;
       }
       if (draft) { const opened = withOpening(draft, facts, previous, random); return { ...opened, body: formatEmailBody(opened.body), generatedBy: "ai" }; }

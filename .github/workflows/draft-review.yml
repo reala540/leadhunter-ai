@@ -1,7 +1,6 @@
 name: Draft review export (encrypted)
 
-# The repository is public: the drafts are encrypted with .github/review/public.pem before anything is printed.
-# Only the matching private key (never in this repository) can read the output.
+# The repository is public: everything is encrypted with .github/review/public.pem before it is printed.
 on:
   push:
     branches: [claude/practical-lamport-wewh9z]
@@ -11,42 +10,46 @@ permissions:
   contents: read
 
 jobs:
-  export:
+  live:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Export and encrypt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Write drafts for 30 real leads with the current generator
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           set -euo pipefail
           umask 077
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At > drafts.json <<'SQL'
+          if [ -z "${GEMINI_API_KEY:-}" ] && [ -n "${GEMINI_API_KEYS:-}" ]; then export GEMINI_API_KEY="${GEMINI_API_KEYS%%,*}"; fi
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At > leads.json <<'SQL'
           set default_transaction_read_only = on;
-          with picked as (
-            (select m.id from public.messages m join public.businesses b on b.id = m.business_id
-              where m.sequence_step = 0 and m.generated_by = 'ai' order by m.created_at desc limit 350)
-            union (select m.id from public.messages m where m.sequence_step = 0 and m.generated_by <> 'ai' order by m.created_at desc limit 120)
-            union (select m.id from public.messages m join public.businesses b on b.id = m.business_id
-              where m.sequence_step = 0 and b.website_verdict in ('upgrade', 'unreachable', 'parked', 'ambiguous'))
-            union (select m.id from public.messages m where m.sequence_step > 0 order by m.created_at desc limit 40)
+          with s as (select sender_name, business_name as sender_business, offer from public.owner_settings limit 1),
+          picked as (
+            (select b.* from public.businesses b where b.website_verdict = 'third_party_only' and b.review_status = 'qualified' order by b.discovered_at desc limit 9)
+            union all (select b.* from public.businesses b where b.website_verdict = 'no_website_found' and b.review_status = 'qualified' order by b.discovered_at desc limit 8)
+            union all (select b.* from public.businesses b where b.website_verdict = 'unreachable' order by b.discovered_at desc limit 7)
+            union all (select b.* from public.businesses b where b.name ~* 'tanning|boutique|auto|salon|pizza|taco' and b.review_status = 'qualified'
+              order by b.discovered_at desc limit 6)
           )
-          select json_agg(json_build_object(
-            'id', left(m.id::text, 8), 'step', m.sequence_step, 'status', m.status, 'by', m.generated_by, 'created', m.created_at,
-            'subject', m.subject, 'body', m.body, 'name', b.name, 'city', b.city, 'region', b.region, 'country', b.country,
-            'category', b.category, 'verdict', b.website_verdict, 'verified_website', b.verified_website, 'website', b.website))
-          from picked p join public.messages m on m.id = p.id join public.businesses b on b.id = m.business_id;
-          select json_build_object('per_day', (select json_object_agg(d, x) from (select created_at::date::text as d,
-            json_build_object('ai', count(*) filter (where generated_by = 'ai'), 'template', count(*) filter (where generated_by <> 'ai')) as x
-            from public.messages where sequence_step = 0 and created_at > '2026-11-20' group by 1) y));
-          select json_build_object('by_generator', (select json_object_agg(k, n) from (select coalesce(generated_by, '?') || '/' || sequence_step || '/' || status as k, count(*) as n
-            from public.messages group by 1) x));
+          select json_agg(json_build_object('name', p.name, 'city', p.city, 'category', p.category, 'verdict', p.website_verdict,
+            'verified_website', p.verified_website, 'website', p.website, 'verified_at', p.verified_at,
+            'sender_name', s.sender_name, 'sender_business', s.sender_business, 'offer', s.offer)) from picked p, s;
           SQL
+          sed -n 2p leads.json > leads1.json
+          npx tsx .github/review/live-drafts.mts leads1.json drafts.json
           gzip -9 drafts.json
           openssl rand -out key.bin 32
           openssl enc -aes-256-cbc -pbkdf2 -salt -in drafts.json.gz -out drafts.enc -pass file:key.bin
           openssl pkeyutl -encrypt -pubin -inkey .github/review/public.pem -pkeyopt rsa_padding_mode:oaep -in key.bin -out key.enc
           echo "KEY-BEGIN"; base64 -w0 key.enc; echo; echo "KEY-END"
           echo "DATA-BEGIN"; base64 -w0 drafts.enc; echo; echo "DATA-END"
-          rm -f key.bin drafts.json.gz
+          rm -f key.bin drafts.json.gz leads.json leads1.json
