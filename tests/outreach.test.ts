@@ -261,6 +261,7 @@ test("the AI is given one correct, natural sentence about the business, with no 
     listedWebsite: null, checkedAt: recent, senderName: "Sam", senderBusiness: "Sam Sites", offer: "Websites from $100." };
   assert.equal(aiFacts(facts).observation, "I came across 9 Twenty Cafe in Lincoln, but the only page I could find for you was on Facebook rather than your own website.");
   assert.doesNotMatch(JSON.stringify(aiFacts(facts)), /third_party_only|https?:|facebook\.com/, "no codes or links for the AI to copy");
+  assert.match(aiFacts({ ...facts, city: "Town of Monico" }).observation, /in Monico, but/, "'Town of' is dropped");
   const noPage = { ...facts, website: null };
   assert.equal(aiFacts(noPage).observation, "I came across 9 Twenty Cafe in Lincoln, but I couldn't find a website of your own.");
   const shop = { ...facts, name: "One Way Auto Body", city: "Grants Pass", category: "car repair", verdict: "no_website_found", website: null };

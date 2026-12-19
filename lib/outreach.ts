@@ -59,7 +59,11 @@ const checkedWhen = (checkedAt: string | null, now = Date.now()) =>
 
 // The one thing noticed about the business, as a correct, natural sentence. The template uses it as it is; the AI
 // rewords it in its own words but may add nothing to it.
-export function observationFor(facts: DraftFacts, now = Date.now(), withAddress = true) {
+// "Town of Monico" (as map data names some places) reads "Monico" in an email.
+export const placeName = (city: string) => (city ?? "").replace(/^(town|city|village|township|borough) of\s+/i, "").trim();
+
+export function observationFor(input: DraftFacts, now = Date.now(), withAddress = true) {
+  const facts = { ...input, city: placeName(input.city) };
   const noun = businessNoun(facts.name, facts.category);
   const listed = withAddress ? host(facts.listedWebsite) : "";
   const page = platformName(facts.website || facts.listedWebsite);
@@ -223,7 +227,7 @@ const missingWebsiteClaim = /couldn'?t find|could not find|can'?t find|no websit
 // The facts as the AI sees them: one correct sentence about the business instead of the app's codes.
 export function aiFacts(facts: DraftFacts) {
   return {
-    business: facts.name, city: facts.city, observation: facts.verdict === "upgrade" ? "" : observationFor(facts, Date.now(), false),
+    business: facts.name, city: placeName(facts.city), observation: facts.verdict === "upgrade" ? "" : observationFor(facts, Date.now(), false),
     improvements: facts.verdict === "upgrade" ? facts.improvements ?? [] : [],
     sender: facts.senderName, senderBusiness: facts.senderBusiness, offer: facts.offer,
   };
