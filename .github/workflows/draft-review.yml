@@ -24,11 +24,11 @@ jobs:
           umask 077
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At > leads.json <<'SQL'
           set default_transaction_read_only = on;
-          select json_agg(x) from (
+          select json_agg(x)::jsonb from (
             select b.name, b.city, b.region, b.category, b.website_verdict, b.verified_website, b.phone
               from public.businesses b where b.review_status = 'qualified' and b.stage = 'prospect' and b.research_at is not null
               order by random() limit 15) x;
-          select json_build_object('cache', (select json_object_agg(provider, n) from (select provider, count(*) n from public.search_cache group by 1) y),
+          select jsonb_build_object('cache', (select json_object_agg(provider, n) from (select provider, count(*) n from public.search_cache group by 1) y),
             'cache_with_panel', (select count(*) from public.search_cache where results->>'panel' is not null));
           SQL
           sed -n 2p leads.json > leads1.json
