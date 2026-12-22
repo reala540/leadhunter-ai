@@ -1,0 +1,40 @@
+name: Health report (read-only, counts only)
+
+on:
+  push:
+    branches: [claude/practical-lamport-wewh9z]
+    paths: [.github/workflows/health-report.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
+          set default_transaction_read_only = on;
+          \echo '== unsubscribes by day, and whether their reply is recorded'
+          select s.created_at::date as day, count(*) as unsubscribed,
+                 count(*) filter (where exists (select 1 from public.messages m where lower(m.to_email) = s.email and m.replied_at is not null)) as reply_recorded
+            from public.suppressions s where s.reason = 'unsubscribed' group by 1 order by 1;
+          \echo '== leads of unsubscribers: review status / stage'
+          select b.review_status, b.stage, count(distinct b.id) from public.suppressions s
+            join public.messages m on lower(m.to_email) = s.email join public.businesses b on b.id = m.business_id
+           where s.reason = 'unsubscribed' group by 1, 2;
+          \echo '== replies recorded (messages) and leads at stage replied'
+          select (select count(*) from public.messages where replied_at is not null) as replies, (select count(*) from public.businesses where stage = 'replied') as stage_replied;
+          \echo '== conversations: how recently checked (sent first emails, last 60 days, not replied, not blocked)'
+          select case when thread_checked_at is null then 'never' when thread_checked_at > now() - interval '6 hours' then '< 6 h'
+                      when thread_checked_at > now() - interval '24 hours' then '6-24 h' when thread_checked_at > now() - interval '3 days' then '1-3 days'
+                      else '> 3 days' end as checked, count(*)
+            from public.messages m where m.status = 'sent' and m.sequence_step = 0 and m.replied_at is null and m.sent_at > now() - interval '60 days'
+             and not exists (select 1 from public.suppressions s where s.email = lower(m.to_email)) group by 1 order by 1;
+          \echo '== bounces by day (last 10)'
+          select created_at::date, count(*) from public.suppressions where reason in ('bounced', 'undeliverable') and created_at > now() - interval '10 days' group by 1 order by 1;
+          SQL
