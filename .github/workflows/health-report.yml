@@ -20,22 +20,21 @@ jobs:
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
           set default_transaction_read_only = on;
-          \echo '== sends per day, all steps, since Dec 17'
-          select sent_at::date, sequence_step, count(*) from public.messages where sent_at > '2026-12-17' group by 1, 2 order by 1, 2;
-          \echo '== last send, last heartbeat'
-          select max(sent_at) as last_sent, (select max(ran_at) from public.scheduler_heartbeats) as last_run,
-                 (select count(*) from public.scheduler_heartbeats where ran_at > now() - interval '1 day') as runs_24h from public.messages;
-          \echo '== gmail and settings'
-          select gmail_status, gmail_checked_at, gmail_access_expires_at, daily_limit, per_run_limit, auto_send, followups_sending, count_sends_from
-            from public.owner_settings;
-          \echo '== messages by status now'
-          select status, sequence_step, count(*) from public.messages group by 1, 2 order by 1, 2;
-          \echo '== failed / stuck since Dec 19 (reasons, addresses hidden)'
-          select status, left(regexp_replace(coalesce(error, ''), '[^ ]+@[^ ]+', '<email>', 'g'), 120) as why, count(*)
-            from public.messages where (status in ('failed', 'sending') or error is not null) and coalesce(claimed_at, created_at) > '2026-12-19'
-           group by 1, 2 order by 3 desc limit 15;
-          \echo '== alerts recorded'
-          select key, value from public.owner_settings, jsonb_each_text(coalesce(autopilot_alerts, '{}')) order by value desc limit 12;
-          \echo '== sends counted in the last 24h by the limit'
-          select public.sends_counted(owner_id) from public.owner_settings;
+          select owner_id as owner from public.owner_settings limit 1 \gset
+          \echo '== role time limits'
+          select rolname, rolconfig from pg_roles where rolname in ('anon', 'authenticated', 'authenticator');
+          \echo '== how long the find query takes (as the job would run it)'
+          begin read only;
+          select set_config('request.jwt.claim.sub', :'owner', true), set_config('request.jwt.claims', json_build_object('sub', :'owner', 'role', 'authenticated')::text, true);
+          set local role authenticated;
+          set local statement_timeout = '60s';
+          explain (analyze, timing off, summary on, costs off)
+            select p.id from public.new_places p join public.datasets d on d.id = p.dataset_id and d.status = 'active'
+            where p.has_email and p.prospect_status in ('likely_prospect', 'social_only', 'broken_website') and p.research_status is distinct from 'website'
+            order by p.contact_rank, p.prospect_rank, p.name, p.id limit 50;
+          rollback;
+          \echo '== places that could still be found'
+          select count(*) from public.places p join public.datasets d on d.id = p.dataset_id and d.status = 'active'
+            where p.has_email and p.prospect_status in ('likely_prospect', 'social_only', 'broken_website') and p.research_status is distinct from 'website'
+              and not exists (select 1 from public.businesses b where b.identity = p.identity);
           SQL
