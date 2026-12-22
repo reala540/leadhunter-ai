@@ -10,34 +10,51 @@ permissions:
   contents: read
 
 jobs:
-  probe:
+  osm:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        region: [rhode-island, oregon]
     steps:
       - uses: actions/checkout@v4
-      - name: Probe Google's business details for 15 leads
+      - run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "shapely>=2.0"
+      - name: Count map details (public data, counts only)
+        run: |
+          mkdir -p work
+          curl -sSfL --retry 3 -o work/extract.osm.pbf "https://download.geofabrik.de/north-america/us/${{ matrix.region }}-latest.osm.pbf"
+          python3 .github/review/osm_tags.py work ${{ matrix.region }}
+  cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cached search snippets for leads whose only page is on Facebook (encrypted)
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
-          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
         run: |
           set -euo pipefail
           umask 077
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At > leads.json <<'SQL'
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At > out.json <<'SQL'
           set default_transaction_read_only = on;
-          select json_agg(x)::jsonb from (
-            select b.name, b.city, b.region, b.category, b.website_verdict, b.verified_website, b.phone
-              from public.businesses b where b.review_status = 'qualified' and b.stage = 'prospect' and b.research_at is not null
-              order by random() limit 15) x;
-          select jsonb_build_object('cache', (select json_object_agg(provider, n) from (select provider, count(*) n from public.search_cache group by 1) y),
-            'cache_with_panel', (select count(*) from public.search_cache where results->>'panel' is not null));
+          select jsonb_agg(x) from (
+            select b.name, b.city, b.category, b.verified_website, r->>'title' as title, r->>'snippet' as snippet, c.provider
+              from public.businesses b
+              join public.search_cache c on c.query like '"' || replace(b.name, '"', '') || '"%'
+              cross join lateral jsonb_array_elements(c.results->'results') r
+             where b.website_verdict = 'third_party_only' and b.verified_website like '%facebook.com%'
+               and r->>'url' like '%facebook.com%'
+             limit 120) x;
           SQL
-          sed -n 2p leads.json > leads1.json
-          python3 .github/review/probe.py leads1.json probe.json
-          sed -n 3p leads.json > cache.json
-          tar czf bundle.tgz probe.json cache.json
+          sed -n 2p out.json > snippets.json
+          gzip -9 snippets.json
           openssl rand -out key.bin 32
-          openssl enc -aes-256-cbc -pbkdf2 -salt -in bundle.tgz -out bundle.enc -pass file:key.bin
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in snippets.json.gz -out data.enc -pass file:key.bin
           openssl pkeyutl -encrypt -pubin -inkey .github/review/public.pem -pkeyopt rsa_padding_mode:oaep -in key.bin -out key.enc
           echo "KEY-BEGIN"; base64 -w0 key.enc; echo; echo "KEY-END"
-          echo "DATA-BEGIN"; base64 -w0 bundle.enc; echo; echo "DATA-END"
-          rm -f key.bin bundle.tgz probe.json leads*.json cache.json
+          echo "DATA-BEGIN"; base64 -w0 data.enc; echo; echo "DATA-END"
+          rm -f key.bin snippets.json.gz out.json
