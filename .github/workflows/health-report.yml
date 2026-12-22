@@ -1,0 +1,29 @@
+name: Health report (read-only, counts only)
+
+on:
+  push:
+    branches: [claude/practical-lamport-wewh9z]
+    paths: [.github/workflows/health-report.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
+          set default_transaction_read_only = on;
+          \echo '== replies recorded, leads at Replied, of which unsubscribed'
+          select (select count(*) from public.messages where replied_at is not null) as replies,
+                 (select count(*) from public.businesses where stage = 'replied') as stage_replied,
+                 (select count(*) from public.businesses where stage = 'replied' and review_status = 'do_not_contact') as replied_unsubscribed,
+                 (select count(*) from public.suppressions where reason = 'unsubscribed') as unsubscribes;
+          \echo '== replies recorded per day'
+          select replied_at::date, count(*) from public.messages where replied_at is not null group by 1 order by 1;
+          SQL
