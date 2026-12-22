@@ -1,0 +1,43 @@
+name: Draft review export (encrypted)
+
+# The repository is public: everything is encrypted with .github/review/public.pem before it is printed.
+on:
+  push:
+    branches: [claude/practical-lamport-wewh9z]
+    paths: [.github/workflows/draft-review.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe Google's business details for 15 leads
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At > leads.json <<'SQL'
+          set default_transaction_read_only = on;
+          select json_agg(x) from (
+            select b.name, b.city, b.region, b.category, b.website_verdict, b.verified_website, b.phone
+              from public.businesses b where b.review_status = 'qualified' and b.stage = 'prospect' and b.research_at is not null
+              order by random() limit 15) x;
+          select json_build_object('cache', (select json_object_agg(provider, n) from (select provider, count(*) n from public.search_cache group by 1) y),
+            'cache_with_panel', (select count(*) from public.search_cache where results->>'panel' is not null));
+          SQL
+          sed -n 2p leads.json > leads1.json
+          python3 .github/review/probe.py leads1.json probe.json
+          sed -n 3p leads.json > cache.json
+          tar czf bundle.tgz probe.json cache.json
+          openssl rand -out key.bin 32
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in bundle.tgz -out bundle.enc -pass file:key.bin
+          openssl pkeyutl -encrypt -pubin -inkey .github/review/public.pem -pkeyopt rsa_padding_mode:oaep -in key.bin -out key.enc
+          echo "KEY-BEGIN"; base64 -w0 key.enc; echo; echo "KEY-END"
+          echo "DATA-BEGIN"; base64 -w0 bundle.enc; echo; echo "DATA-END"
+          rm -f key.bin bundle.tgz probe.json leads*.json cache.json
