@@ -20,16 +20,14 @@ jobs:
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
           set default_transaction_read_only = on;
           select now();
-          \echo '== gmail'
-          select gmail_status, gmail_checked_at, gmail_access_expires_at, updated_at from public.owner_settings;
-          \echo '== sent in the last 3 hours, by step'
-          select sequence_step, count(*), max(sent_at) from public.messages where sent_at > now() - interval '3 hours' group by 1;
-          \echo '== first emails waiting / redrafted since the rewrite'
-          select status, generated_by, count(*) from public.messages where sequence_step = 0 and status in ('draft', 'approved', 'sending')
-            group by 1, 2 order by 1, 2;
-          select count(*) as new_drafts_since_rewrite from public.messages where sequence_step = 0 and created_at > '2026-12-22 06:40';
-          \echo '== failures since the rewrite (addresses hidden)'
-          select status, left(regexp_replace(coalesce(error, ''), '[^ ]+@[^ ]+', '<email>', 'g'), 100), count(*) from public.messages
-           where status in ('failed', 'sending') and coalesce(claimed_at, created_at) > '2026-12-22' group by 1, 2;
-          select key, value from public.owner_settings, jsonb_each_text(coalesce(autopilot_alerts, '{}')) order by value desc limit 5;
+          \echo '== sent today (UTC) by hour and step'
+          select date_trunc('hour', sent_at) as hour, sequence_step, count(*) from public.messages where sent_at > current_date group by 1, 2 order by 1, 2;
+          \echo '== counted against the limit (last 24h) and the follow-up cap'
+          select public.sends_counted(owner_id) as counted, daily_limit, followup_share, public.followups_counted(owner_id) as followups_counted,
+                 public.followup_cap(owner_id) as followup_cap from public.owner_settings;
+          \echo '== drafts made per hour today'
+          select date_trunc('hour', created_at) as hour, generated_by, count(*) from public.messages where sequence_step = 0 and created_at > current_date
+           group by 1, 2 order by 1, 2;
+          \echo '== background runs per hour today'
+          select date_trunc('hour', ran_at) as hour, count(*) from public.scheduler_heartbeats where ran_at > current_date group by 1 order by 1;
           SQL
