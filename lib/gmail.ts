@@ -221,16 +221,58 @@ async function batchGet<T>(token: string, paths: string[], request: typeof fetch
   return results;
 }
 
+// An automatic reply ("Out of office", "Thank you for your email, we will get back to you") is not a reply from the
+// business: mail systems mark them with standard headers, and their subjects follow a few well-known patterns.
+const autoSubject = /^(automatic reply|auto(matic)?[- ]?(reply|response|answer)|autoreply|out of (the )?office|away from (the )?office|on vacation|vacation reply|i am away|i'?m away|delivery status notification|undeliverable)/i;
+// Acknowledgements ("Thank you for contacting us") are automatic only as a new subject, not in a "Re:" reply.
+const acknowledgement = /^(thank you for (your|contacting)|thanks for (your|contacting)|we have received your|we received your)/i;
+export function isAutoReply(headers: Header[] | undefined, subject: string) {
+  const auto = header(headers, "auto-submitted").toLowerCase();
+  if (auto && auto !== "no") return true;
+  if (header(headers, "x-autoreply") || header(headers, "x-autorespond") || header(headers, "x-autoresponse")) return true;
+  if (/auto_reply|auto-reply/i.test(header(headers, "precedence"))) return true;
+  const bare = subject.replace(/^(re|fwd?|aw):\s*/i, "").trim();
+  return autoSubject.test(bare) || (bare === subject.trim() && acknowledgement.test(bare));
+}
+
 export type ThreadState = "no_reply" | "replied" | "bounced" | "unsubscribed";
 function stateOf(messages: GmailMessage[], ownAddress: string): ThreadState {
   const replies = messages.slice(1).map((message) => ({ from: header(message.payload?.headers, "from").toLowerCase(),
-    subject: header(message.payload?.headers, "subject"), snippet: message.snippet ?? "" }));
+    subject: header(message.payload?.headers, "subject"), snippet: message.snippet ?? "", auto: isAutoReply(message.payload?.headers, header(message.payload?.headers, "subject")) }));
   if (replies.some((reply) => /mailer-daemon|postmaster/.test(reply.from))) return "bounced";
-  const theirs = replies.filter((reply) => reply.from && !reply.from.includes(ownAddress.toLowerCase()));
+  const theirs = replies.filter((reply) => reply.from && !reply.from.includes(ownAddress.toLowerCase()) && !reply.auto);
   if (theirs.some((reply) => asksToUnsubscribe(reply.subject, reply.snippet))) return "unsubscribed";
   return theirs.length ? "replied" : "no_reply";
 }
-const threadPath = (threadId: string) => "threads/" + encodeURIComponent(threadId) + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject";
+const replyHeaders = ["From", "Subject", "Auto-Submitted", "X-Autoreply", "X-Autorespond", "X-Autoresponse", "Precedence"]
+  .map((name) => "&metadataHeaders=" + name).join("");
+const threadPath = (threadId: string) => "threads/" + encodeURIComponent(threadId) + "?format=metadata" + replyHeaders;
+
+// Everything that reached the inbox recently (not from you, not a bounce notice), so a reply is noticed within one run
+// wherever it lands: in the email's own conversation or, when the business writes back separately (another subject,
+// a phone app that breaks the conversation), as an email from the address you wrote to. Up to `pages` x 100 emails.
+export type InboxMessage = { threadId: string; from: string; subject: string; snippet: string; auto: boolean };
+export async function inboxMessages(token: string, sinceMs: number, ownAddress: string, pages = 3, request: typeof fetch = fetch): Promise<InboxMessage[]> {
+  const found: InboxMessage[] = [];
+  let pageToken = "";
+  for (let page = 0; page < pages; page++) {
+    const query = `in:inbox after:${Math.floor(sinceMs / 1000)} -from:me -from:(mailer-daemon OR postmaster)`;
+    const list = await gmailApi("messages?" + new URLSearchParams({ q: query, maxResults: "100", ...(pageToken ? { pageToken } : {}) }), token, request) as
+      { messages?: { id: string }[]; nextPageToken?: string };
+    const ids = (list.messages ?? []).map((message) => message.id);
+    if (!ids.length) break;
+    const messages = await batchGet<GmailMessage>(token, ids.map((id) => `messages/${encodeURIComponent(id)}?format=metadata` + replyHeaders), request);
+    for (const message of messages) {
+      const from = senderAddress(header(message.payload?.headers, "from"));
+      const subject = header(message.payload?.headers, "subject");
+      if (!message.threadId || !from.includes("@") || from === ownAddress.toLowerCase()) continue;
+      found.push({ threadId: message.threadId, from, subject, snippet: message.snippet ?? "", auto: isAutoReply(message.payload?.headers, subject) });
+    }
+    if (!list.nextPageToken) break;
+    pageToken = list.nextPageToken;
+  }
+  return found;
+}
 
 export async function threadState(token: string, threadId: string, ownAddress: string, request: typeof fetch = fetch): Promise<ThreadState> {
   const thread = await gmailApi(threadPath(threadId), token, request) as { messages?: GmailMessage[] };

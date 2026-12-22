@@ -10,7 +10,7 @@ import { checkEligibility } from "../lib/eligibility";
 import { accessTokenWithExpiry, inboxUnsubscribes, threadStates, tokenProblem } from "../lib/gmail";
 import { sendFirstEmail, settleStuck, type SendSteps, type Stuck } from "../lib/sending";
 import { resolvesPublicly, safeFetchPage } from "../lib/net";
-import { generateDraft } from "../lib/outreach";
+import { type BusinessDetails, generateDraft } from "../lib/outreach";
 import { cleanUrl, googleSearch, groundingEnabled, searchConfigured, secondOpinion, secondOpinionConfigured, webSearch } from "../lib/search";
 import { notify, sendTelegram } from "../lib/telegram";
 import { resolveFilters } from "../lib/locations";
@@ -300,7 +300,7 @@ async function eligibilityFor(db: Db, businessId: string, email: string, confirm
 // previous: the draft being regenerated, so the new one gets a different subject and greeting.
 async function draftForLead(db: Db, businessId: string, previous?: { subject: string; body: string }) {
   const [{ data: lead }, settings] = await Promise.all([
-    db.from("businesses").select("name,city,category,website_verdict,verified_website,website,verified_at").eq("id", businessId).single(),
+    db.from("businesses").select("name,city,category,website_verdict,verified_website,website,verified_at,details").eq("id", businessId).single(),
     senderSettings(db),
   ]);
   if (!lead) return null;
@@ -313,7 +313,7 @@ async function draftForLead(db: Db, businessId: string, previous?: { subject: st
   return generateDraft({
     name: lead.name, city: lead.city, category: lead.category, verdict: lead.website_verdict, website: lead.verified_website,
     listedWebsite: lead.website, checkedAt: lead.verified_at, senderName: settings.sender_name, senderBusiness: settings.business_name, offer: settings.offer,
-    improvements,
+    improvements, details: (lead.details ?? undefined) as BusinessDetails | undefined,
   }, undefined, Boolean(previous), previous);
 }
 

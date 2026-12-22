@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { decrypt, encrypt } from "../lib/crypto";
 import { checkEligibility, type EligibilityInput } from "../lib/eligibility";
 import { buildMime } from "../lib/gmail";
-import { aiFacts, categoryFor, complianceFooter, draftProblem, generateDraft, greetingOf, greetingOptions, subjectOptions, templateDraft, withOpening } from "../lib/outreach";
+import { aiFacts, categoryFor, detailFor, detailLabels, specificNoun, complianceFooter, draftProblem, generateDraft, greetingOf, greetingOptions, subjectOptions, templateDraft, withOpening } from "../lib/outreach";
 
 const base: EligibilityInput = {
   country: "US", reviewStatus: "qualified", websiteVerdict: "no_website_found", entityType: "unknown",
@@ -313,4 +313,46 @@ test("a rejected AI draft goes to the next provider, then the template", async (
   delete process.env.OPENROUTER_API_KEY;
   assert.equal(fallback.generatedBy, "template");
   assert.match(fallback.body, /When I tried to visit tacomoreatx\.com recently, it didn't load\./);
+});
+
+test("richer drafts: the most precise kind of business the map records, checked against the name and the category", () => {
+  const noun = (name: string, category: string, details: Record<string, unknown>) => specificNoun({ name, category, details });
+  assert.equal(noun("Taco More", "restaurant", { cuisine: ["mexican"] }), "Mexican restaurant");
+  assert.equal(noun("Al Wadi Coffeehouse", "cafe", { overture_category: "middle_eastern_restaurant" }), "Middle Eastern cafe");
+  assert.equal(noun("Tony's", "fast_food", { cuisine: ["pizza"] }), "pizza place");
+  assert.equal(noun("El GTO Tires", "car_repair", { shop: "tyres" }), "tire shop");
+  assert.equal(noun("A&M Nails Spa", "beauty_salon", { beauty: "nails" }), "nail salon");
+  assert.equal(noun("48th Street Tanning Salon", "laundry", { overture_category: "tanning_salon" }), "tanning salon", "Overture corrects a wrong map category");
+  assert.equal(noun("Joe's Auto", "car_repair", { overture_category: "mexican_restaurant" }), "car repair shop", "a mismatched Overture record is ignored");
+  assert.equal(noun("Plain Cafe", "cafe", {}), "cafe");
+  assert.equal(noun("Rosie's", "restaurant", { cuisine: ["curry_house_unknown"] }), "restaurant", "unknown cuisines are not used");
+});
+
+test("richer drafts: one sentence on what a website could show, only from what is recorded", () => {
+  const base = { name: "Taco More", category: "restaurant", verdict: "no_website_found" };
+  assert.equal(detailFor({ ...base, details: { cuisine: ["mexican"], takeaway: true, delivery: true, hours: true } }),
+    "A simple website could put your menu, takeaway options, delivery options and opening hours in front of people searching nearby on their phones.");
+  assert.equal(detailFor({ ...base, details: {} }), "A simple website could put your menu in front of people searching nearby on their phones.");
+  assert.equal(detailFor({ ...base, verdict: "unreachable", details: { takeaway: true } }), "", "not for a business that has a website");
+  assert.equal(detailFor({ name: "El GTO Tires", category: "car_repair", verdict: "third_party_only", details: { hours: true } }),
+    "A simple website could show your services and opening hours to drivers looking for help nearby.");
+  assert.equal(detailFor({ name: "Bob's Plumbing", category: "plumber", verdict: "no_website_found", details: {} }), "", "nothing recorded, nothing said");
+  assert.deepEqual(detailLabels({ cuisine: ["mexican"], shop: "tyres", takeaway: true, hours: true }), ["Mexican cuisine", "tire shop", "takeaway", "lists opening hours"]);
+});
+
+test("richer drafts: the AI may not add dishes, services or opening times the map does not record", () => {
+  const facts = { name: "Taco More", city: "Salem", category: "restaurant", verdict: "no_website_found", website: null, listedWebsite: null, checkedAt: null,
+    senderName: "Sam", senderBusiness: "", offer: "I build websites.", details: { cuisine: ["mexican"], takeaway: true } };
+  assert.match(aiFacts(facts).observation, /your Mexican restaurant in Salem/);
+  assert.match(aiFacts(facts).detail, /your menu and takeaway options/);
+  const ok = { subject: "Taco More", body: "Hi,\n\nI couldn't find a website for your Mexican restaurant in Salem. A site could show your menu and takeaway options.\n\nInterested?" };
+  assert.equal(draftProblem(ok, facts), null);
+  assert.match(draftProblem({ ...ok, body: ok.body + " Your pizza looks great." }, facts) ?? "", /pizza/);
+  assert.match(draftProblem({ ...ok, body: ok.body + " Show your delivery area." }, facts) ?? "", /delivery/);
+  assert.match(draftProblem({ ...ok, body: ok.body + " Show your patio too." }, facts) ?? "", /patio/);
+  assert.match(draftProblem({ ...ok, body: ok.body + " Open until 9pm." }, facts) ?? "", /opening times/);
+  assert.equal(draftProblem({ ...ok, body: ok.body + " Happy to chat over coffee, and I can deliver a preview this week." }, facts), null);
+  assert.equal(draftProblem({ subject: "x", body: "Hi,\n\nYour nail salon could list gel polish colors.\n\nInterested?" },
+    { ...facts, name: "A&M Nails", category: "beauty_salon", details: { beauty: "nails" } }), null);
+  assert.match(templateDraft(facts).body, /your Mexican restaurant in Salem\. A simple website could put your menu and takeaway options in front of/);
 });

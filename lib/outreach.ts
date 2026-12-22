@@ -1,10 +1,15 @@
 import { z } from "zod";
 
+// What the map records about a business beyond its contacts (OpenStreetMap tags and Overture Maps' category).
+export type BusinessDetails = { cuisine?: string[]; shop?: string; craft?: string; beauty?: string; takeaway?: boolean; delivery?: boolean;
+  outdoor_seating?: boolean; drive_through?: boolean; hours?: boolean; overture_category?: string };
+
 export interface DraftFacts {
   name: string; city: string; category: string; verdict: string; website: string | null; listedWebsite: string | null;
   checkedAt: string | null; senderName: string; senderBusiness: string; offer: string;
   // Website-upgrade leads: the specific improvements found on their free-builder site.
   improvements?: string[];
+  details?: BusinessDetails;
 }
 
 const host = (url: string | null) => { try { return url ? new URL(url).hostname.replace(/^www\./, "") : ""; } catch { return ""; } };
@@ -53,6 +58,103 @@ export function businessNoun(name: string, category: string) {
   if (!kind) return "business";
   return nouns[kind] ?? (/(shop|store|salon|studio|clinic|business|service)s?$/.test(kind) ? kind : kind + " business");
 }
+// ---------- Details from the map: a precise kind of business, and what a website could show ----------
+const nationalities = new Set(["american", "mexican", "italian", "chinese", "thai", "indian", "japanese", "korean", "vietnamese", "greek", "french",
+  "mediterranean", "middle_eastern", "caribbean", "cuban", "peruvian", "salvadoran", "ethiopian", "lebanese", "turkish", "spanish", "german",
+  "irish", "filipino", "hawaiian", "cajun", "southern", "latin_american", "tex-mex", "asian", "african", "polish", "russian", "brazilian",
+  "colombian", "venezuelan", "puerto_rican", "jamaican", "nepalese", "pakistani", "afghan", "persian", "moroccan", "honduran", "guatemalan",
+  "dominican", "korean_bbq", "szechuan", "cantonese", "sichuan", "taiwanese", "malaysian", "indonesian", "burmese", "bangladeshi", "somali",
+  "nigerian", "ghanaian", "egyptian", "israeli", "armenian", "georgian", "ukrainian", "portuguese", "argentinian", "chilean", "ecuadorian"]);
+const foodNouns: Record<string, string> = {
+  pizza: "pizza place", coffee_shop: "coffee shop", coffee: "coffee shop", donut: "donut shop", burger: "burger place", sandwich: "sandwich shop",
+  ice_cream: "ice cream shop", bagel: "bagel shop", chicken: "chicken restaurant", seafood: "seafood restaurant", steak_house: "steakhouse",
+  bbq: "barbecue restaurant", barbecue: "barbecue restaurant", sushi: "sushi restaurant", tacos: "taco shop", taco: "taco shop",
+  breakfast: "breakfast spot", diner: "diner", tea: "tea shop", bubble_tea: "bubble tea shop", juice: "juice bar", noodle: "noodle restaurant",
+  ramen: "ramen restaurant", dessert: "dessert shop", wings: "wings restaurant", kebab: "kebab shop", fish_and_chips: "fish and chips shop",
+  vegetarian: "vegetarian restaurant", vegan: "vegan restaurant", soul_food: "soul food restaurant", hot_dog: "hot dog shop", crepe: "crepe shop",
+  pho: "pho restaurant", dumplings: "dumpling restaurant", bakery: "bakery", cake: "bakery", pastry: "pastry shop", smoothie: "smoothie bar",
+};
+const tradeNouns: Record<string, string> = {
+  nails: "nail salon", lashes: "lash studio", waxing: "waxing studio", skin_care: "skin care studio", tanning: "tanning salon", brows: "brow studio",
+  tyres: "tire shop", car_parts: "auto parts store", tattoo: "tattoo studio", massage: "massage studio", bridal: "bridal shop", boutique: "boutique",
+  shoes: "shoe store", jewelry: "jewelry store", furniture: "furniture store", pet: "pet store", pet_grooming: "pet grooming salon",
+  dry_cleaning: "dry cleaner", tailor: "tailor shop", optician: "optician", gift: "gift shop", alcohol: "liquor store", bicycle: "bike shop",
+  electrician: "electrical business", plumber: "plumbing business", carpenter: "carpentry business", painter: "painting business",
+  hvac: "heating and cooling business", roofer: "roofing business", photographer: "photography business", locksmith: "locksmith business",
+};
+const words = (code: string) => {
+  let text = code.toLowerCase().replace(/_/g, " ");
+  // Cuisines of more than one word first ("middle eastern" -> "Middle Eastern"), then single words ("mexican" -> "Mexican").
+  for (const name of nationalities) if (name.includes("_") && text.includes(name.replace(/_/g, " "))) text = text.replace(name.replace(/_/g, " "), titled(name));
+  return text.replace(/\b([a-z])([a-z-]*)/g, (whole, first: string, rest: string) => nationalities.has(whole) ? (whole === "tex-mex" ? "Tex-Mex" : first.toUpperCase() + rest) : whole);
+};
+const titled = (code: string) => code.split("_").map((part) => part[0].toUpperCase() + part.slice(1)).join(" ").replace(/^Tex-mex$/i, "Tex-Mex");
+const family = (text: string) =>
+  /restaurant|food|cafe|coffee|bakery|\bpub\b|\bbar\b|pizza|diner|grill|deli|bistro|eatery|taco|burger|sandwich|ice cream|dessert|juice|tea\b|donut|bagel|steakhouse|sushi|kitchen|place|spot|shop$/i.test(text)
+    && !/tire|auto|car |nail|tattoo|bridal|shoe|jewel|pet|liquor|bike|gift|furniture|flower|tailor/i.test(text) ? "food"
+  : /\bcar\b|auto|tire|tyre|vehicle|motor|mechanic|body shop|oil change|transmission|smog|windshield|brake/i.test(text) ? "car"
+  : /hair|barber|beauty|salon|nail|\bspa\b|lash|brow|tann|massage|cosmetic|wax|skin/i.test(text) ? "beauty" : "other";
+const generic = new Set(["restaurant", "cafe", "bar", "pub", "store", "shop", "salon", "business", "car repair shop", "hair salon", "beauty salon"]);
+
+function cuisineNoun(cuisine: string, category: string) {
+  if (foodNouns[cuisine]) return foodNouns[cuisine];
+  if (nationalities.has(cuisine)) return `${titled(cuisine)} ${/cafe/.test(category) ? "cafe" : "restaurant"}`;
+  return null;
+}
+
+// The most precise kind of business the map supports, checked against the business's own name: Overture's category
+// ("Mexican restaurant"), else the OpenStreetMap cuisine ("pizza place") or trade ("tire shop"), else the broad category.
+export function specificNoun(facts: Pick<DraftFacts, "name" | "category" | "details">) {
+  const base = businessNoun(facts.name, facts.category);
+  const details = facts.details ?? {};
+  const categoryFamily = family((facts.category ?? "").replace(/_/g, " "));
+  const candidates = [
+    details.overture_category ? words(details.overture_category) : null,
+    ...(details.cuisine ?? []).map((cuisine) => cuisineNoun(cuisine, facts.category ?? "")),
+    details.beauty ? tradeNouns[details.beauty] : null, details.shop ? tradeNouns[details.shop] : null, details.craft ? tradeNouns[details.craft] : null,
+  ];
+  for (const found of candidates) {
+    // A cafe that Overture files under "...restaurant" is still a cafe: "Middle Eastern cafe".
+    const candidate = found && /cafe|coffee/.test(facts.category ?? "") ? found.replace(/restaurant$/, "cafe") : found;
+    if (!candidate || generic.has(candidate.toLowerCase())) continue;
+    if (base !== "business" && family(candidate) !== categoryFamily) continue;  // another kind of business than the category says
+    if (!categoryFor(facts.name, candidate)) continue;  // the business's name says otherwise
+    return candidate;
+  }
+  return base;
+}
+
+const list = (items: string[]) => items.length <= 1 ? items.join("") : items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
+// One sentence on what a website could show, from what the map records (nothing is guessed). Only for businesses
+// without a website of their own.
+export function detailFor(facts: Pick<DraftFacts, "name" | "category" | "verdict" | "details">) {
+  if (!["no_website_found", "third_party_only"].includes(facts.verdict)) return "";
+  const details = facts.details ?? {};
+  const kind = family(specificNoun(facts) + " " + (facts.category ?? "").replace(/_/g, " "));
+  if (kind === "food") {
+    const items = ["your menu", ...(details.takeaway ? ["takeaway options"] : []), ...(details.delivery ? ["delivery options"] : []),
+      ...(details.outdoor_seating ? ["outdoor seating"] : []), ...(details.drive_through ? ["drive-through"] : []),
+      ...(details.hours ? ["opening hours"] : [])];
+    return `A simple website could put ${list(items)} in front of people searching nearby on their phones.`;
+  }
+  const services = list(["your services", ...(details.hours ? ["opening hours"] : [])]);
+  if (kind === "car") return `A simple website could show ${services} to drivers looking for help nearby.`;
+  if (kind === "beauty") return `A simple website could show ${services} and make it easy for new clients to find you.`;
+  return details.hours ? `A simple website could show ${services} to customers searching nearby.` : "";
+}
+
+// Map details as short labels for the lead page ("Mexican cuisine · takeaway · lists opening hours").
+export function detailLabels(details: BusinessDetails | null | undefined) {
+  if (!details) return [];
+  return [
+    ...(details.overture_category ? [words(details.overture_category)] : []),
+    ...(details.cuisine ?? []).map((cuisine) => words(cuisine) + " cuisine"),
+    ...[details.shop, details.craft, details.beauty].filter((value): value is string => Boolean(value)).map((value) => tradeNouns[value] ?? words(value)),
+    ...(details.takeaway ? ["takeaway"] : []), ...(details.delivery ? ["delivery"] : []), ...(details.outdoor_seating ? ["outdoor seating"] : []),
+    ...(details.drive_through ? ["drive-through"] : []), ...(details.hours ? ["lists opening hours"] : []),
+  ];
+}
+
 // A check date is named only while it is recent; an older one reads "recently".
 const checkedWhen = (checkedAt: string | null, now = Date.now()) =>
   checkedAt && now - new Date(checkedAt).getTime() < 10 * 86_400_000 ? "on " + friendlyDay(checkedAt) : "recently";
@@ -64,7 +166,7 @@ export const placeName = (city: string) => (city ?? "").replace(/^(town|city|vil
 
 export function observationFor(input: DraftFacts, now = Date.now(), withAddress = true) {
   const facts = { ...input, city: placeName(input.city) };
-  const noun = businessNoun(facts.name, facts.category);
+  const noun = specificNoun(facts);
   const listed = withAddress ? host(facts.listedWebsite) : "";
   const page = platformName(facts.website || facts.listedWebsite);
   const when = checkedWhen(facts.checkedAt, now);
@@ -94,7 +196,7 @@ function upgradeDraft(facts: DraftFacts) {
 
 export function templateDraft(facts: DraftFacts) {
   if (facts.verdict === "upgrade") return upgradeDraft(facts);
-  const observation = observationFor(facts);
+  const observation = [observationFor(facts), detailFor(facts)].filter(Boolean).join(" ");
   const offer = facts.offer || "I build simple, affordable websites for small local businesses — mobile-friendly, quick to launch, and easy for customers to find.";
   return {
     subject: `A website for ${facts.name}`.slice(0, 200),
@@ -111,6 +213,8 @@ const systemPrompt = "You write short, honest, one-to-one cold emails offering w
   "Never guess what the business sells, how it looks, its history or its customers. " +
   "\"observation\" is the one thing you noticed about the business: say it in the first person in your own natural words, keeping " +
   "every fact in it (the business type, the platform, the date) and adding nothing; mention no other place, platform or website. " +
+  "\"detail\", when given, is a second sentence on what a website could show for them: reword it the same way, keeping every " +
+  "item in it and adding none (no other dishes, services, features or opening times). " +
   "Never write a web address, link or URL (no http, no www, no domain names). " +
   "Never say \"today\", \"right now\" or \"at the moment\" about the website: it was checked earlier. " +
   "The \"offer\" is the sender's own text: keep its meaning and any price exactly as written. " +
@@ -228,6 +332,7 @@ const missingWebsiteClaim = /couldn'?t find|could not find|can'?t find|no websit
 export function aiFacts(facts: DraftFacts) {
   return {
     business: facts.name, city: placeName(facts.city), observation: facts.verdict === "upgrade" ? "" : observationFor(facts, Date.now(), false),
+    detail: facts.verdict === "upgrade" ? "" : detailFor(facts),
     improvements: facts.verdict === "upgrade" ? facts.improvements ?? [] : [],
     sender: facts.senderName, senderBusiness: facts.senderBusiness, offer: facts.offer,
   };
@@ -251,6 +356,23 @@ export function draftProblem(draft: { subject: string; body: string }, facts: Dr
   const kind = categoryFor(facts.name, facts.category);
   if (!kind && facts.category && new RegExp(`\\b${facts.category.replace(/_/g, " ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(draft.body)
     && !new RegExp(facts.category.replace(/_/g, " "), "i").test(facts.name)) return `calls it a ${facts.category.replace(/_/g, " ")}, which its name contradicts`;
+  // Dishes, services and times the map does not record for this business.
+  const allowed = [facts.name, observationFor(facts), detailFor(facts), facts.category, facts.offer, facts.senderBusiness].join(" ").toLowerCase()
+    .replace(/_/g, " ");
+  // ("polish" and "southern" are left out: nail polish, southern Oregon; "coffee" too: "a chat over coffee".)
+  const food = [...nationalities].filter((code) => !["polish", "southern", "georgian"].includes(code)).map((code) => code.replace(/_/g, " "))
+    .concat(["pizza", "sushi", "tacos?", "burgers?", "donuts?", "bagels?",
+    "bbq", "barbecue", "seafood", "steaks?", "ramen", "noodles?", "kebabs?", "wings", "vegan", "vegetarian", "pho", "dumplings?", "smoothies?"]);
+  for (const word of food) {
+    const hit = new RegExp(`\\b${word}\\b`, "i").exec(draft.body);
+    if (hit && !new RegExp(`\\b${word}\\b`, "i").test(allowed)) return `mentions ${hit[0].toLowerCase()}, which the map does not record`;
+  }
+  for (const [pattern, recorded] of [[/\b(takeaway|take-?out|to-go)\b/i, "takeaway"], [/\bdeliver(y|ies)\b/i, "delivery"],
+    [/\b(outdoor seating|patio)\b/i, "outdoor seating"], [/\bdrive-?(through|thru)\b/i, "drive-through"]] as const) {
+    const hit = pattern.exec(draft.body);
+    if (hit && !allowed.includes(recorded)) return `mentions ${hit[0].toLowerCase()}, which the map does not record`;
+  }
+  if (/\b\d{1,2}(:\d{2})?\s?(am|pm)\b|\b\d{1,2}:\d{2}\b/i.test(draft.body)) return "quotes opening times";
   if (draft.body.split(/\s+/).length > 170) return "too long";
   return null;
 }

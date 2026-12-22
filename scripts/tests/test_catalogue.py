@@ -4,6 +4,7 @@ keeps those with an email address and those already a lead.
 Needs TEST_DATABASE_URL (the app database, with migrations applied) and TEST_CATALOGUE_URL (an empty database)
 for the database tests.
 """
+import json
 import os
 import subprocess
 import sys
@@ -25,7 +26,8 @@ def place(letter: str, email=None, overture_emails=None, name=None) -> dict:
     row.update(source="osm", source_id=f"node/{letter}", source_url=f"https://www.openstreetmap.org/node/{ord(letter)}",
                identity=letter * 64, name=name or f"Shop {letter}", category="cafe", country="US", address="",
                website_status="unknown", observed_at="2026-12-01T00:00:00Z", email=email, overture_emails=overture_emails,
-               subdivision_code="US-TX", subdivision_name="Texas", city_name="Austin")
+               subdivision_code="US-TX", subdivision_name="Texas", city_name="Austin",
+               details=json.dumps({"cuisine": ["mexican"], "takeaway": True}) if letter in "ac" else None)
     return row
 
 
@@ -81,6 +83,13 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(app, ["a", "b", "d", "e"])
         self.assertEqual(archive, ["a", "b", "c", "d", "e"])
         self.assertEqual((search, record), (4, 4))
+        import psycopg
+        with psycopg.connect(self.app) as conn:
+            self.assertEqual(conn.execute("select details from public.places where identity = %s", ("a" * 64,)).fetchone()[0],
+                             {"cuisine": ["mexican"], "takeaway": True}, "map details reach the app database")
+        with psycopg.connect(self.archive) as conn:
+            self.assertEqual(conn.execute("select details from catalogue_places where identity = %s", ("c" * 64,)).fetchone()[0],
+                             {"cuisine": ["mexican"], "takeaway": True}, "and the catalogue database")
         # A refresh replaces the region in both databases; nothing doubles up.
         self.assertEqual(importer.load(self.app, "us-texas", region, [dict(p) for p in PLACES], None, 0.5), 4)
         app, archive, _, _ = self.counts()

@@ -10,6 +10,7 @@ import { Flash } from "../../flash";
 import { contactStatusLabels, day, findingLabels, money, reviewLabels, stageLabels } from "../../labels";
 import { Shell } from "../../shell";
 import { Folded } from "../../components/folded";
+import { type BusinessDetails, detailLabels } from "../../../lib/outreach";
 import { ContactPanel } from "./contact-panel";
 import { ConfirmButton } from "../../components/confirm-button";
 import { addContact, clearLeads, createDeal, createDraft, googleCheckNow, quickReview, recordFinding, researchLeads, setContactStatus, updateDeal, updateLead, verifyNow } from "../../workflow";
@@ -192,6 +193,8 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       <section className="panel space-y-3">
         <h2>Business record</h2>
         <p>{lead.category} · {[lead.address, lead.city, lead.region, lead.country].filter(Boolean).join(", ")}</p>
+        {detailLabels(lead.details as BusinessDetails | null).length > 0 &&
+          <p className="text-sm">From the map (used in emails): {detailLabels(lead.details as BusinessDetails | null).join(" · ")}</p>}
         <p>Discovered <time dateTime={lead.discovered_at}>{day(lead.discovered_at)}</time></p>
         <p>{lead.email && <>Listed email {lead.email}<br /></>}{lead.phone && <>Listed telephone {lead.phone}</>}</p>
         <p><strong>Evidence coverage {evidenceScore({ ...lead, website_status: status })}/4</strong> — address, telephone, email and a candidate website in the source record.</p>

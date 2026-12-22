@@ -131,7 +131,7 @@ def match_place(place: dict, index) -> dict | None:
         "overture_phones": sorted(candidate.get("phones") or []),
         "overture_emails": sorted({e.strip().lower() for e in (candidate.get("emails") or []) if e and EMAIL.fullmatch(e.strip())}),
         "overture_sources": sorted({s for s in (candidate.get("sources") or []) if s and not s.startswith("Overture")}),
-        "overture_status": candidate.get("operating_status"),
+        "overture_status": candidate.get("operating_status"), "overture_category": candidate.get("category"),
     }
 
 

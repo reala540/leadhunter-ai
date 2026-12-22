@@ -217,6 +217,54 @@ class JobActsAsOwnerTest(unittest.TestCase):
             self.assertEqual(conn.execute("select website_verdict from public.businesses where id = %s", (leads["Old Cafe"],)).fetchone()[0],
                              "no_website_found")
 
+    def test_map_details_reach_the_lead_and_the_draft_step(self):
+        with connect() as conn:
+            fx = Fixture(conn)
+            register(conn)
+            autopilot(conn)
+            conn.execute("delete from public.places; delete from public.place_checks; delete from public.datasets")
+            dataset = conn.execute("""insert into public.datasets (source, region, region_name, status, record_count, license, attribution, source_url)
+                values ('osm_extract', 'us-test', 'Test', 'active', 1, 'ODbL', 'OSM', 'https://x.example') returning id""").fetchone()[0]
+            identity = hashlib.sha256(b"Barber").hexdigest()
+            lead = fx.business("Barber")
+            conn.execute("""insert into public.places (dataset_id, source, source_id, source_url, identity, name, category, country, city_name,
+                address, email, website_status, observed_at, web_status, web_checked_at, details)
+                values (%s, 'osm_extract', 'n1', 'https://www.openstreetmap.org/node/1', %s, 'Barber', 'barber', 'US', 'Dallas', '', 'cut@barber.example',
+                'unknown', now(), 'no_site_found', now(), '{"hours": true}')""", (dataset, identity))
+            as_job(conn, "select public.scheduler_save_evidence(%s, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, %s)", (KEY, [identity]))
+            self.assertEqual(conn.execute("select details from public.businesses where id = %s", (lead,)).fetchone()[0], {"hours": True})
+            conn.execute("update public.businesses set research_at = now() where id = %s", (lead,))
+            conn.execute("""insert into public.business_contacts (owner_id, business_id, kind, value, source, status)
+                values (%s, %s, 'email', 'cut@barber.example', 'listing', 'source_listed') on conflict do nothing""", (OWNER, lead))
+            rows = as_job(conn, "select business_id, details from public.scheduler_draft_candidates(%s, 5)", (KEY,))
+            self.assertIn((lead, {"hours": True}), rows)
+
+    def test_every_unsubscribe_counts_as_a_reply_and_inbox_replies_are_matched(self):
+        with connect() as conn:
+            fx = Fixture(conn)
+            register(conn)
+            autopilot(conn)
+            quiet, stopper, writer = fx.business("Quiet Cafe"), fx.business("Stopper Cafe"), fx.business("Writer Cafe")
+            ids = {}
+            for lead, email, thread in ((quiet, "q@quiet.example", "t-q"), (stopper, "stop@stopper.example", "t-s"), (writer, "w@writer.example", "t-w")):
+                m = fx.message(lead, email, status="sent", sent_at="2026-12-20")
+                conn.execute("select set_config('leadhunter.send', 'on', false)")
+                conn.execute("update public.messages set gmail_thread_id = %s where id = %s", (thread, m))
+                conn.execute("select set_config('leadhunter.send', '', false)")
+                conn.execute("update public.businesses set stage = 'contacted' where id = %s", (lead,))
+                ids[email] = m
+            # The inbox search notices an unsubscribe: the address is blocked AND the reply is counted.
+            self.assertTrue(as_job(conn, "select public.scheduler_stop_emailing(%s, %s)", (KEY, "stop@stopper.example"))[0][0])
+            row = conn.execute("select m.replied_at is not null, b.stage, b.review_status from public.messages m join public.businesses b on b.id = m.business_id where m.id = %s",
+                               (ids["stop@stopper.example"],)).fetchone()
+            self.assertEqual(row, (True, "replied", "do_not_contact"))
+            self.assertEqual(conn.execute("select count(*) from public.lead_events where business_id = %s and kind = 'reply'", (stopper,)).fetchone()[0], 1)
+            # Inbox emails are matched by conversation or by the address written to; answered ones are not returned again.
+            found = as_job(conn, "select id from public.scheduler_messages_for(%s, %s, %s)", (KEY, ["t-q", "other"], ["w@writer.example", "stop@stopper.example"]))
+            self.assertEqual(sorted(str(r[0]) for r in found), sorted([str(ids["q@quiet.example"]), str(ids["w@writer.example"])]))
+            with self.assertRaises(Exception):
+                as_job(conn, "select * from public.scheduler_messages_for(%s, %s, %s)", ("x" * 64, ["t-q"], []))
+
     def test_leads_never_queued_for_research_are_queued_by_the_draft_step(self):
         with connect() as conn:
             fx = Fixture(conn)

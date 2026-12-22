@@ -17,12 +17,15 @@ export default async function Pipeline({ searchParams }: { searchParams: Promise
     db.from("deals").select("id,title,amount_cents,currency,status,created_at,closed_at,business_id,businesses(name)").order("created_at", { ascending: false }).limit(200),
     Promise.all(Object.keys(stageLabels).map((stage) => db.from("businesses").select("id", { count: "exact", head: true }).eq("stage", stage))),
   ]);
+  // Replies that asked not to be emailed again (the lead is marked Do not contact).
+  const unsubscribed = await db.from("businesses").select("id", { count: "exact", head: true }).eq("stage", "replied").eq("review_status", "do_not_contact");
   return <Shell>
     <h1>Deals</h1>
     <Flash error={flash.error} notice={flash.notice} />
     <dl className="grid gap-3 sm:grid-cols-4 lg:grid-cols-7">
       {Object.entries(stageLabels).map(([stage, label], index) => <div key={stage} className="panel"><dt className="text-sm">{label}</dt>
-        <dd className="text-2xl font-semibold">{counts[index].count ?? "Unavailable"}</dd></div>)}
+        <dd className="text-2xl font-semibold">{counts[index].count ?? "Unavailable"}</dd>
+        {stage === "replied" && (unsubscribed.count ?? 0) > 0 && <dd className="text-xs">{unsubscribed.count} asked to unsubscribe</dd>}</div>)}
     </dl>
     {leads.error && <p role="alert" className="notice">Pipeline leads could not be loaded. Refresh to retry.</p>}
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">

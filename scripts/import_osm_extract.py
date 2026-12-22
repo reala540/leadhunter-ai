@@ -244,6 +244,7 @@ def overture_step(region: dict, release: str, limit: int, stats: Counter, loader
             matched.add(match["overture_id"])
             phones.update(d for d in (om.phone_digits(x) for x in match["overture_phones"]) if d)
             place.update({field: match[field] for field in OVERTURE_FIELDS if field in match})
+            place["details"] = with_details(place.get("details"), {"overture_category": match.get("overture_category")})
         return [overture_place(row, region, now) for row in
                 om.discover(rows, matched, phones, region["country"], region["subdivision_code"], limit=limit, allow_builder_sites=True)]
     return run
@@ -273,7 +274,7 @@ def overture_place(row: dict, region: dict, now: str) -> dict:
         "overture_id": row["id"], "overture_name": row["name"], "overture_match": "source", "overture_websites": row.get("builder_sites") or [],
         "overture_socials": row["socials"], "overture_phones": row["clean_phones"], "overture_emails": row["clean_emails"],
         "overture_sources": sorted({s for s in (row.get("sources") or []) if s}), "overture_status": row.get("operating_status"),
-        "overture_checked_at": now,
+        "overture_checked_at": now, "details": with_details(None, {"overture_category": row.get("category")}),
     }
 
 
@@ -352,6 +353,36 @@ def category_for(tags: dict) -> str | None:
         if tags.get(key) == value:
             return name
     return None
+
+
+YES = {"yes", "only", "designated"}
+
+
+def osm_details(props: dict) -> dict | None:
+    """What the map records about the business beyond its contacts, used to make emails specific: the cuisine, the
+    precise kind of shop or trade, and whether it offers takeaway, delivery, outdoor seating or a drive-through, and
+    whether it lists opening hours. Only what is tagged; nothing is guessed."""
+    details: dict = {}
+    cuisine = [part.strip().lower().replace(" ", "_") for part in (props.get("cuisine") or "").split(";") if part.strip()]
+    if cuisine:
+        details["cuisine"] = cuisine[:3]
+    for key in ("shop", "craft", "beauty"):
+        value = (props.get(key) or "").strip().lower()
+        if value and value not in YES and ";" not in value and len(value) <= 40:
+            details[key] = value
+    for key, name in (("takeaway", "takeaway"), ("delivery", "delivery"), ("outdoor_seating", "outdoor_seating"),
+                      ("drive_through", "drive_through")):
+        if (props.get(key) or "").strip().lower() in YES:
+            details[name] = True
+    if (props.get("opening_hours") or "").strip():
+        details["hours"] = True
+    return details or None
+
+
+def with_details(existing: str | None, extra: dict) -> str | None:
+    """Adds to a business's stored details (kept as JSON text so it loads straight into the jsonb column)."""
+    merged = {**(json.loads(existing) if existing else {}), **{key: value for key, value in extra.items() if value}}
+    return json.dumps(merged, sort_keys=True) if merged else None
 
 
 def build_places(features: Path, region: dict, observed_at: str, add_extra=None) -> tuple[list[dict], Counter]:
@@ -436,6 +467,7 @@ def build_places(features: Path, region: dict, observed_at: str, add_extra=None)
             "email": (props.get("contact:email") or props.get("email") or "")[:320] or None,
             "website": website, "website_status": status,
             "lat": round(point.y, 6), "lon": round(point.x, 6), "observed_at": observed_at,
+            "details": with_details(None, osm_details(props) or {}),
         })
         stats["places"] += 1
         stats["status:" + status] += 1
@@ -457,7 +489,7 @@ def build_places(features: Path, region: dict, observed_at: str, add_extra=None)
 
 COLUMNS = ["source", "source_id", "source_url", "identity", "name", "category", "country", "subdivision_code",
            "subdivision_name", "county_name", "city_id", "city_name", "address", "phone", "email", "website",
-           "website_status", "lat", "lon", "observed_at", *OVERTURE_FIELDS]
+           "website_status", "lat", "lon", "observed_at", "details", *OVERTURE_FIELDS]
 
 
 # The free database holds 500 MB; keep the catalogue under this so leads, messages and updates have room.

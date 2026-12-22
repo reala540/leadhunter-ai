@@ -22,7 +22,7 @@ ARCHIVE_COLUMNS = [
     "website_status", "lat", "lon", "observed_at", "overture_id", "overture_name", "overture_match",
     "overture_websites", "overture_socials", "overture_phones", "overture_emails", "overture_sources",
     "overture_status", "overture_checked_at", "web_status", "web_url", "web_reason", "web_checked_at",
-    "research_status", "research_url", "research_note", "research_at",
+    "research_status", "research_url", "research_note", "research_at", "details",
 ]
 
 SCHEMA = """
@@ -71,6 +71,7 @@ create table if not exists catalogue_places (
   research_at timestamptz,
   has_email boolean generated always as (email is not null or coalesce(cardinality(overture_emails), 0) > 0) stored
 );
+alter table catalogue_places add column if not exists details jsonb;
 create index if not exists catalogue_places_region on catalogue_places (region);
 create index if not exists catalogue_places_dataset on catalogue_places (dataset_id);
 create index if not exists catalogue_places_identity on catalogue_places (identity);

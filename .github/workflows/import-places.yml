@@ -14,6 +14,9 @@ on:
       count:
         description: "How many due regions to refresh when no region is named"
         default: "3"
+      refresh_days:
+        description: "A region counts as due when its last import is older than this many days (0 = every region)"
+        default: "30"
       dry_run:
         description: "Process only; do not write to the database"
         type: boolean
@@ -44,11 +47,12 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           REQUESTED_REGION: ${{ inputs.region }}
           COUNT: ${{ inputs.count || '3' }}
+          REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
         run: |
           if [ -n "$REQUESTED_REGION" ]; then
             regions=$(jq -cn --arg r "$REQUESTED_REGION" '[$r]')
           else
-            regions=$(python scripts/import_osm_extract.py --due "$COUNT")
+            regions=$(python scripts/import_osm_extract.py --due "$COUNT" --refresh-days "$REFRESH_DAYS")
           fi
           echo "Regions: $regions"
           echo "regions=$regions" >> "$GITHUB_OUTPUT"

@@ -1,8 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { decrypt } from "./crypto";
 import { evidenceFor, type SavedLead } from "./evidence";
-import { accessToken, inboxBounces, inboxUnsubscribes, threadStates, tokenProblem } from "./gmail";
-import { generateDraft } from "./outreach";
+import { accessToken, asksToUnsubscribe, inboxBounces, inboxMessages, inboxUnsubscribes, threadStates, tokenProblem } from "./gmail";
+import { type BusinessDetails, generateDraft } from "./outreach";
 import { placesToLeadRecords, type Dataset, type Place } from "./stored";
 import { sendTelegram } from "./telegram";
 
@@ -85,13 +85,13 @@ export async function draftAutomatically(db: Db, key: string, perRun = draftsPer
   }
   const leads = (data ?? []) as { business_id: string; name: string; city: string; category: string; verdict: string; verified_website: string | null;
     website: string | null; verified_at: string | null; email: string; improvements: string[] | null; sender_name: string | null;
-    sender_business: string | null; offer: string | null }[];
+    sender_business: string | null; offer: string | null; details: BusinessDetails | null }[];
   const drafts: Record<string, unknown>[] = [];
   for (const lead of leads) {
     if (requestsLeft() < 6) break;  // the rest next run
     const draft = await write({ name: lead.name, city: lead.city, category: lead.category, verdict: lead.verdict, website: lead.verified_website,
       listedWebsite: lead.website, checkedAt: lead.verified_at, senderName: lead.sender_name ?? "", senderBusiness: lead.sender_business ?? "",
-      offer: lead.offer ?? "", improvements: lead.improvements?.length ? lead.improvements : undefined });
+      offer: lead.offer ?? "", improvements: lead.improvements?.length ? lead.improvements : undefined, details: lead.details ?? undefined });
     drafts.push({ business_id: lead.business_id, email: lead.email, subject: draft.subject, body: draft.body, generated_by: draft.generatedBy });
   }
   if (!drafts.length) return outcome;
@@ -133,6 +133,22 @@ export async function checkConversations(db: Db, key: string, perRun = threadsPe
       if (state && state !== "no_reply") results.push({ id: thread.message_id, state });
     }
     outcome.checked = threads.length;
+    // The inbox of the last 3 days, matched to your sent emails by conversation and by address: replies are noticed
+    // within one run, also when they arrive outside the email's conversation. Automatic replies do not count.
+    const inbox = (await inboxMessages(token, Date.now() - 3 * 86_400_000, sender.gmail_address)).filter((message) => !message.auto);
+    if (inbox.length) {
+      const { data: answered, error: answeredError } = await db.rpc("scheduler_messages_for", { scheduler_key: key,
+        thread_ids: [...new Set(inbox.map((message) => message.threadId))], addresses: [...new Set(inbox.map((message) => message.from))] });
+      if (answeredError) console.error(JSON.stringify({ event: "autopilot_inbox_match_failed", message: answeredError.message }));
+      for (const row of (answered ?? []) as { id: string; to_email: string; gmail_thread_id: string | null }[]) {
+        const theirs = inbox.filter((message) => message.threadId === row.gmail_thread_id || message.from === row.to_email.trim().toLowerCase());
+        if (!theirs.length) continue;
+        const state = theirs.some((message) => asksToUnsubscribe(message.subject, message.snippet)) ? "unsubscribed" : "replied";
+        const known = results.find((result) => result.id === row.id);
+        if (!known) results.push({ id: row.id, state });
+        else if (state === "unsubscribed") known.state = state;
+      }
+    }
     bounces = await inboxBounces(token, Date.now() - 14 * 86_400_000);
     for (const address of await inboxUnsubscribes(token, Date.now() - 14 * 86_400_000, 1)) {
       const { data: stopped } = await db.rpc("scheduler_stop_emailing", { scheduler_key: key, address });

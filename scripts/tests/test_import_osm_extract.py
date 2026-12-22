@@ -230,5 +230,17 @@ class ImporterTest(unittest.TestCase):
         self.assertEqual(failed_rows, 0)
 
 
+class DetailsTest(unittest.TestCase):
+    def test_map_details_are_kept_without_guessing(self):
+        details = importer.osm_details({"cuisine": "mexican; tacos", "takeaway": "yes", "delivery": "no", "outdoor_seating": "yes",
+                                        "opening_hours": "Mo-Sa 11:00-21:00", "shop": "yes", "name": "Taco More"})
+        self.assertEqual(details, {"cuisine": ["mexican", "tacos"], "takeaway": True, "outdoor_seating": True, "hours": True})
+        self.assertIsNone(importer.osm_details({"name": "Plain", "amenity": "restaurant"}))
+        self.assertEqual(importer.osm_details({"shop": "tyres"}), {"shop": "tyres"})
+        merged = json.loads(importer.with_details(json.dumps({"cuisine": ["thai"]}), {"overture_category": "thai_restaurant", "x": None}))
+        self.assertEqual(merged, {"cuisine": ["thai"], "overture_category": "thai_restaurant"})
+        self.assertIsNone(importer.with_details(None, {"overture_category": None}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -5,7 +5,7 @@ import { encrypt } from "../lib/crypto";
 import { schedulerKey } from "../lib/scheduler";
 import { checkConversations, draftAutomatically, findAndSave } from "../lib/autopilot";
 import { evidenceFor } from "../lib/evidence";
-import { inboxBounces } from "../lib/gmail";
+import { inboxBounces, isAutoReply } from "../lib/gmail";
 import type { Place } from "../lib/stored";
 
 process.env.LEADHUNTER_SECRET = "s".repeat(48);
@@ -154,4 +154,37 @@ test("evidence: an email of a business that already had its verdict only adds co
   assert.deepEqual(changes, []);
   assert.deepEqual(checks, []);
   assert.ok(contacts.some((contact) => contact.value === "hello@brew.example"));
+});
+
+test("replies are found in the inbox too: by conversation or by address, unsubscribes included, automatic replies ignored", async () => {
+  const inbox = [
+    { id: "a", threadId: "t-9", snippet: "Yes please send examples", payload: { headers: [{ name: "From", value: "Owner <owner@s9.example>" }, { name: "Subject", value: "Re: A website" }] } },
+    { id: "b", threadId: "new-thread", snippet: "Please unsubscribe me", payload: { headers: [{ name: "From", value: "boss@s8.example" }, { name: "Subject", value: "Your email" }] } },
+    { id: "c", threadId: "t-7", snippet: "I am out of the office until January", payload: { headers: [{ name: "From", value: "x@s7.example" },
+      { name: "Subject", value: "Automatic reply: A website" }, { name: "Auto-Submitted", value: "auto-replied" }] } },
+  ];
+  const batch = (parts: unknown[]) => new Response(parts.map((part, index) =>
+    `--batch_x\r\nContent-Type: application/http\r\nContent-ID: <response-m${index}>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(part)}\r\n`).join("") + "--batch_x--",
+  { headers: { "Content-Type": "multipart/mixed; boundary=batch_x" } });
+  let recorded: Record<string, unknown> = {};
+  let asked: Record<string, unknown> = {};
+  await run((path, body, url) => {
+    if (path === "rpc:scheduler_sender") return json([{ gmail_address: "me@example.org", gmail_token: encrypt("refresh") }]);
+    if (path === "rpc:scheduler_threads_to_check") return json([]);
+    if (path === "rpc:scheduler_messages_for") {
+      asked = body;
+      return json([{ id: "m-9", to_email: "owner@s9.example", gmail_thread_id: "t-9" }, { id: "m-8", to_email: "Boss@S8.example", gmail_thread_id: "t-8" },
+        { id: "m-7", to_email: "x@s7.example", gmail_thread_id: "t-7" }]);
+    }
+    if (path === "rpc:scheduler_record_threads") { recorded = body; return json({ replied: ["Shop 9"], unsubscribed: ["Shop 8"], bounced: [] }); }
+    if (path.endsWith("/batch/gmail/v1")) return batch(inbox);
+    if (path.endsWith("/users/me/messages")) return json(url.includes("in%3Ainbox") && url.includes("-from%3Ame") ? { messages: inbox.map(({ id }) => ({ id })) } : { messages: [] });
+  }, (db) => checkConversations(db, schedulerKey()));
+  assert.deepEqual(asked.thread_ids, ["t-9", "new-thread"], "the automatic reply is not even looked up");
+  assert.deepEqual(recorded.results, [{ id: "m-9", state: "replied" }, { id: "m-8", state: "unsubscribed" }],
+    "a reply in its conversation, an unsubscribe sent separately from the same address; the out-of-office counts as nothing");
+  assert.ok(isAutoReply([{ name: "Auto-Submitted", value: "auto-replied" }], "Re: A website"));
+  assert.ok(isAutoReply([], "Out of Office: A website"));
+  assert.ok(!isAutoReply([{ name: "Auto-Submitted", value: "no" }], "Re: A website"));
+  assert.ok(!isAutoReply([], "Re: Thank you for your email about the website"), "a real reply whose subject starts with Re: is a reply");
 });

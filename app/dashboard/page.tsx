@@ -23,6 +23,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     count(db.from("messages").select("id", head).not("replied_at", "is", null)),
     count(db.from("businesses").select("id", head).in("stage", ["interested", "proposal"])),
     count(db.from("deals").select("id", head).eq("status", "won")),
+    count(db.from("suppressions").select("email", head).eq("reason", "unsubscribed")),
   ]), Promise.all([
     db.from("businesses").select("id", head).eq("review_status", "new"),
     db.from("work_jobs").select("id", head).in("status", ["queued", "running"]),
@@ -36,7 +37,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const steps = [
     { title: "1. Find businesses", text: "Search a city or state for businesses that need a website and save the ones you like.", href: "/discover", button: "Find businesses", stat: `${n(0).toLocaleString()} saved so far` },
     { title: "2. Check and qualify", text: "Open each lead, search Google to make sure it has no website, then mark it qualified.", href: "/leads?verdict=prospects&email=1", button: "Open my leads", stat: `${(work[0].count ?? 0).toLocaleString()} new to review · ${n(5).toLocaleString()} qualified` },
-    { title: "3. Send emails", text: "Draft an email from a lead, read it, approve it and send it from your Gmail.", href: "/outreach?status=draft", button: "Go to emails", stat: `${(work[2].count ?? 0).toLocaleString()} drafts waiting · ${n(6).toLocaleString()} sent · ${n(7).toLocaleString()} replies` },
+    { title: "3. Send emails", text: "Draft an email from a lead, read it, approve it and send it from your Gmail.", href: "/outreach?status=draft", button: "Go to emails", stat: `${(work[2].count ?? 0).toLocaleString()} drafts waiting · ${n(6).toLocaleString()} sent · ${n(7).toLocaleString()} replies${n(10) ? ` (${n(10).toLocaleString()} asked to unsubscribe)` : ""}` },
     { title: "4. Close deals", text: "When someone is interested, add a deal with your price and track it to Won.", href: "/pipeline", button: "Open deals", stat: `${n(8).toLocaleString()} interested · ${n(9).toLocaleString()} sold` },
   ];
   return <Shell>
