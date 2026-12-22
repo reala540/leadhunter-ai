@@ -20,19 +20,22 @@ jobs:
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
           set default_transaction_read_only = on;
-          \echo '== approved, unsent first emails written before the fix (Dec 19 13:52 UTC)'
-          select generated_by, case when eligibility->>'auto_approved' = 'true' then 'automatic'
-                 when eligibility ? 'confirmed_in_bulk' then 'you, in bulk' else 'you' end as approved_by,
-                 approved_at::date as approved_on, count(*)
-            from public.messages where sequence_step = 0 and status = 'approved' and created_at < '2026-12-19 13:52:47+00'
-           group by 1, 2, 3 order by 3, 1, 2;
-          \echo '== approved first emails written after the fix'
-          select count(*) from public.messages where sequence_step = 0 and status = 'approved' and created_at >= '2026-12-19 13:52:47+00';
-          \echo '== first emails sent per day, last 4 days'
-          select sent_at::date, count(*) from public.messages where sequence_step = 0 and sent_at > now() - interval '4 days' group by 1 order by 1;
-          \echo '== leads ready to draft now (researched, qualified, no email yet)'
-          select count(*) from public.businesses b where b.stage = 'prospect' and b.review_status = 'qualified' and b.research_at is not null
-             and b.website_verdict <> 'owned' and b.autopilot_skipped_at is null
-             and not exists (select 1 from public.messages m where m.business_id = b.id and m.status in ('draft', 'approved', 'sending', 'sent'));
-          select daily_limit, followup_share, autopilot, auto_approve, auto_send from public.owner_settings;
+          \echo '== sends per day, all steps, since Dec 17'
+          select sent_at::date, sequence_step, count(*) from public.messages where sent_at > '2026-12-17' group by 1, 2 order by 1, 2;
+          \echo '== last send, last heartbeat'
+          select max(sent_at) as last_sent, (select max(ran_at) from public.scheduler_heartbeats) as last_run,
+                 (select count(*) from public.scheduler_heartbeats where ran_at > now() - interval '1 day') as runs_24h from public.messages;
+          \echo '== gmail and settings'
+          select gmail_status, gmail_checked_at, gmail_access_expires_at, daily_limit, per_run_limit, auto_send, followups_sending, count_sends_from
+            from public.owner_settings;
+          \echo '== messages by status now'
+          select status, sequence_step, count(*) from public.messages group by 1, 2 order by 1, 2;
+          \echo '== failed / stuck since Dec 19 (reasons, addresses hidden)'
+          select status, left(regexp_replace(coalesce(error, ''), '[^ ]+@[^ ]+', '<email>', 'g'), 120) as why, count(*)
+            from public.messages where (status in ('failed', 'sending') or error is not null) and coalesce(claimed_at, created_at) > '2026-12-19'
+           group by 1, 2 order by 3 desc limit 15;
+          \echo '== alerts recorded'
+          select key, value from public.owner_settings, jsonb_each_text(coalesce(autopilot_alerts, '{}')) order by value desc limit 12;
+          \echo '== sends counted in the last 24h by the limit'
+          select public.sends_counted(owner_id) from public.owner_settings;
           SQL
